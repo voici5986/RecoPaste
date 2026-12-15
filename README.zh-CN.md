@@ -1,11 +1,11 @@
 <div align="center">
   <img src="./public/logo.png" alt="EcoPaste" width="96" height="96" />
 
-  # EcoPaste
+# EcoPaste
 
-  **适用于 macOS 与 Windows 的本地优先剪贴板管理器。**
+**适用于 macOS 与 Windows 的本地优先剪贴板管理器。**
 
-  [English](./README.md) | 简体中文
+[English](./README.md) | 简体中文
 
   <br />
 
