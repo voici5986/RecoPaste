@@ -15,7 +15,7 @@ const PreferenceCountTag: FC<PreferenceCountTagProps> = (props) => {
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center rounded-full border border-ant-border-secondary bg-ant-fill-quaternary px-2 py-1 text-ant-secondary text-xs leading-none",
+        "border-ant-border-secondary bg-ant-fill-quaternary text-ant-secondary inline-flex shrink-0 items-center rounded-full border px-2 py-1 text-xs leading-none",
         className,
       )}
     >

@@ -136,7 +136,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     <div
       aria-selected={isSelected}
       className={cn(
-        "relative flex flex-col gap-1 overflow-hidden rounded-2 border border-ant-border-secondary p-2 transition-colors duration-150 ease-out motion-reduce:transition-none",
+        "rounded-2 border-ant-border-secondary relative flex flex-col gap-1 overflow-hidden border p-2 transition-colors duration-150 ease-out motion-reduce:transition-none",
         {
           "border-ant-primary bg-ant-blue-1": isSelected,
           "border-ant-primary bg-ant-container": item.isPinned && !isSelected,
@@ -155,7 +155,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
       role="option"
       tabIndex={-1}
     >
-      <div className="flex items-center justify-between text-ant-secondary text-xs">
+      <div className="text-ant-secondary flex items-center justify-between text-xs">
         <div className="flex min-w-0 items-center gap-1 overflow-hidden">
           {hintKey ? (
             <KeyHint hintKey={hintKey} onKeyPress={onQuickPaste}>
@@ -199,7 +199,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
  */
 function renderStatusIndicators(isPinned: boolean, isSensitive: boolean) {
   return (
-    <div className="pointer-events-none absolute right-2 bottom-2 flex items-end gap-1 text-ant-quaternary">
+    <div className="text-ant-quaternary pointer-events-none absolute right-2 bottom-2 flex items-end gap-1">
       {isPinned ? (
         <i aria-hidden="true" className="i-ph:push-pin-bold size-5" />
       ) : null}

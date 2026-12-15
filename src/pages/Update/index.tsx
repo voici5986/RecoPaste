@@ -190,22 +190,22 @@ const Update: FC = () => {
   );
 
   return (
-    <div className="flex h-screen bg-ant-container text-ant-text">
+    <div className="bg-ant-container text-ant-text flex h-screen">
       <main className="flex min-h-0 flex-1 flex-col px-7 pt-12 pb-5">
         <div className="grid min-h-0 grid-cols-[4.5rem_minmax(0,1fr)] gap-5">
           <div className="flex justify-center">
             <img
               alt=""
-              className="size-14 shrink-0 rounded-3 object-contain shadow-sm"
+              className="rounded-3 size-14 shrink-0 object-contain shadow-sm"
               src="/logo.png"
             />
           </div>
 
           <div className="min-w-0">
-            <h1 className="m-0 font-semibold text-ant-text text-base leading-snug">
+            <h1 className="text-ant-text m-0 text-base leading-snug font-semibold">
               {statusText}
             </h1>
-            <p className="mt-2 mb-0 text-ant-secondary text-sm leading-5">
+            <p className="text-ant-secondary mt-2 mb-0 text-sm leading-5">
               {description}
             </p>
 
@@ -220,7 +220,7 @@ const Update: FC = () => {
             ) : null}
 
             {state === "error" && errorMessage ? (
-              <p className="mt-2 mb-0 text-ant-error text-sm leading-5">
+              <p className="text-ant-error mt-2 mb-0 text-sm leading-5">
                 {errorMessage}
               </p>
             ) : null}
@@ -234,7 +234,7 @@ const Update: FC = () => {
                   status={state === "checking" ? "active" : "normal"}
                 />
                 {progressLabel ? (
-                  <p className="mt-2 mb-0 text-ant-secondary text-xs">
+                  <p className="text-ant-secondary mt-2 mb-0 text-xs">
                     {progressLabel}
                   </p>
                 ) : null}

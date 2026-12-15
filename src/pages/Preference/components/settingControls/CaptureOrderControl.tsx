@@ -151,7 +151,7 @@ function renderCaptureTitle(kind: CaptureKind, label: string) {
         aria-hidden="true"
         className={cn(
           resolveCaptureKindIcon(kind),
-          "shrink-0 text-ant-secondary",
+          "text-ant-secondary shrink-0",
         )}
       />
       <span className="min-w-0 truncate">{label}</span>

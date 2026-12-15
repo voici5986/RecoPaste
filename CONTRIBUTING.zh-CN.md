@@ -53,7 +53,7 @@ EcoPaste 采用 Rust-First 的 Tauri 架构：
 ### 环境要求
 
 - macOS 或 Windows。
-- Node.js 20 或更高版本。
+- Node.js 22.22.2+（22.x）、24.15+（24.x）或 26 及以上版本。
 - pnpm 10 或更高版本。
 - `rust-toolchain.toml` 指定的 Rust 工具链（`1.96.0`，包含 `rustfmt` 和 `clippy`）。
 - Tauri v2 所需的系统原生依赖。请参考

@@ -109,7 +109,7 @@ const PreferenceSearchResults: FC<PreferenceSearchResultsProps> = (props) => {
     }
 
     return (
-      <ScrollArea className="max-h-88 w-max min-w-64 max-w-128 overflow-x-hidden overscroll-contain">
+      <ScrollArea className="max-h-88 w-max max-w-128 min-w-64 overflow-x-hidden overscroll-contain">
         {results.map((result) => {
           const handleClick = () => {
             onPick(result);
@@ -117,20 +117,20 @@ const PreferenceSearchResults: FC<PreferenceSearchResultsProps> = (props) => {
 
           return (
             <button
-              className="flex w-full min-w-0 cursor-pointer items-center gap-3 border-0 border-ant-split border-b bg-transparent px-3.5 py-3 text-left text-ant-text transition-colors last:border-b-0 hover:bg-ant-fill-tertiary focus-visible:bg-ant-fill-tertiary motion-reduce:transition-none"
+              className="border-ant-split text-ant-text hover:bg-ant-fill-tertiary focus-visible:bg-ant-fill-tertiary flex w-full min-w-0 cursor-pointer items-center gap-3 border-0 border-b bg-transparent px-3.5 py-3 text-left transition-colors last:border-b-0 motion-reduce:transition-none"
               key={result.setting.id}
               onClick={handleClick}
               type="button"
             >
               <div className="min-w-0 flex-1">
-                <span className="block truncate font-medium text-sm">
+                <span className="block truncate text-sm font-medium">
                   {translatePreferenceSetting(t, result.setting, "title")}
                 </span>
-                <small className="mt-0.5 block truncate text-ant-secondary text-xs leading-snug">
+                <small className="text-ant-secondary mt-0.5 block truncate text-xs leading-snug">
                   {translatePreferenceSetting(t, result.setting, "description")}
                 </small>
               </div>
-              <div className="max-w-56 truncate text-ant-tertiary text-xs">
+              <div className="text-ant-tertiary max-w-56 truncate text-xs">
                 {translatePreferenceTab(t, result.tab)} /{" "}
                 {translatePreferenceSection(t, result.section, "title")}
               </div>
@@ -162,7 +162,7 @@ const PreferenceSearchResults: FC<PreferenceSearchResultsProps> = (props) => {
               width: panelSize.width,
               y: 0,
             }}
-            className="absolute top-full right-0 z-10 mt-2 overflow-hidden rounded-2 border border-ant-border-secondary bg-ant-elevated shadow-sm"
+            className="rounded-2 border-ant-border-secondary bg-ant-elevated absolute top-full right-0 z-10 mt-2 overflow-hidden border shadow-sm"
             exit={{
               height: panelSize.height,
               opacity: 0,

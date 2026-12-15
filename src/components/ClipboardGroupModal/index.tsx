@@ -199,7 +199,7 @@ const ClipboardGroupModal: FC<ClipboardGroupModalProps> = (props) => {
                 return (
                   <button
                     className={cn(
-                      "flex size-9 cursor-pointer items-center justify-center rounded-2 border border-ant-border bg-ant-container transition-colors",
+                      "rounded-2 border-ant-border bg-ant-container flex size-9 cursor-pointer items-center justify-center border transition-colors",
                       {
                         "border-ant-primary bg-ant-primary": selected,
                         "hover:bg-ant-fill-tertiary": !selected,

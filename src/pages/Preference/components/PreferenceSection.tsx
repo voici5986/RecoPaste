@@ -61,7 +61,7 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
     return (
       <motion.section
         animate={{ opacity: 1 }}
-        className="relative flex min-h-0 flex-1 scroll-mt-5 flex-col rounded-2 border border-ant-border-secondary bg-ant-container p-4"
+        className="rounded-2 border-ant-border-secondary bg-ant-container relative flex min-h-0 flex-1 scroll-mt-5 flex-col border p-4"
         id={section.id}
         initial={{ opacity: 0 }}
         transition={{
@@ -81,7 +81,7 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
   return (
     <motion.section
       animate={{ opacity: 1 }}
-      className="relative scroll-mt-5 overflow-hidden rounded-2 border border-ant-border-secondary bg-ant-container"
+      className="rounded-2 border-ant-border-secondary bg-ant-container relative scroll-mt-5 overflow-hidden border"
       id={section.id}
       initial={{ opacity: 0 }}
       transition={{
@@ -89,14 +89,14 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
         ease: "easeOut",
       }}
     >
-      <div className="relative flex items-center justify-between gap-4 border-ant-split border-b bg-ant-container px-4 py-3.5">
+      <div className="border-ant-split bg-ant-container relative flex items-center justify-between gap-4 border-b px-4 py-3.5">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center text-ant-primary text-xl">
+          <span className="text-ant-primary flex size-9 shrink-0 items-center justify-center text-xl">
             <i aria-hidden="true" className={visual.icon} />
           </span>
 
           <div className="min-w-0">
-            <h2 className="m-0 truncate font-semibold text-ant-text text-sm leading-tight">
+            <h2 className="text-ant-text m-0 truncate text-sm leading-tight font-semibold">
               {translatePreferenceSection(t, section, "title")}
             </h2>
           </div>

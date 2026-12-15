@@ -43,7 +43,7 @@ const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
 
   return (
     <header
-      className="shrink-0 border-ant-border-secondary border-b bg-ant-container px-6 pt-4 pb-2"
+      className="border-ant-border-secondary bg-ant-container shrink-0 border-b px-6 pt-4 pb-2"
       data-tauri-drag-region
     >
       <div
@@ -51,7 +51,7 @@ const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
         data-tauri-drag-region
       >
         <div className="min-w-0">
-          <h1 className="m-0 flex items-center gap-2 font-semibold text-ant-text text-lg leading-snug">
+          <h1 className="text-ant-text m-0 flex items-center gap-2 text-lg leading-snug font-semibold">
             <i
               aria-hidden="true"
               className={cn(
@@ -129,7 +129,7 @@ const SectionTabs: FC<SectionTabsProps> = (props) => {
         return (
           <button
             className={cn(
-              "relative h-7.5 cursor-pointer whitespace-nowrap border-0 bg-transparent px-0.5 font-medium text-sm transition-colors focus-visible:ring-1 focus-visible:ring-ant-primary motion-reduce:transition-none",
+              "focus-visible:ring-ant-primary relative h-7.5 cursor-pointer border-0 bg-transparent px-0.5 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-1 motion-reduce:transition-none",
               selected
                 ? "text-ant-text"
                 : "text-ant-secondary hover:text-ant-text",

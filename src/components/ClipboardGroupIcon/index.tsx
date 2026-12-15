@@ -70,7 +70,7 @@ const ClipboardGroupIcon: FC<ClipboardGroupIconProps> = (props) => {
       <i
         aria-hidden
         className={cn(
-          "inline-block shrink-0 bg-current text-base [-webkit-mask-image:var(--clipboard-group-icon-mask)] [-webkit-mask-position:center] [-webkit-mask-repeat:no-repeat] [-webkit-mask-size:contain] [height:1em] [mask-image:var(--clipboard-group-icon-mask)] [mask-position:center] [mask-repeat:no-repeat] [mask-size:contain] [width:1em]",
+          "inline-block [height:1em] [width:1em] shrink-0 bg-current [mask-image:var(--clipboard-group-icon-mask)] [mask-size:contain] [mask-position:center] [mask-repeat:no-repeat] text-base [-webkit-mask-image:var(--clipboard-group-icon-mask)] [-webkit-mask-position:center] [-webkit-mask-repeat:no-repeat] [-webkit-mask-size:contain]",
           stateClassName,
           className,
         )}

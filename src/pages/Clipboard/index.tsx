@@ -9,7 +9,7 @@ const Clipboard = () => {
 
   return (
     <div
-      className="flex size-screen flex-col overflow-hidden bg-ant-container"
+      className="size-screen bg-ant-container flex flex-col overflow-hidden"
       data-tauri-drag-region
     >
       <Header />

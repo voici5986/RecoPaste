@@ -36,7 +36,7 @@ const OnboardingCard: FC<OnboardingCardProps> = (props) => {
           >
             <span
               className={cn(
-                "flex shrink-0 items-center justify-center rounded-2 bg-ant-fill-quaternary text-ant-primary",
+                "rounded-2 bg-ant-fill-quaternary text-ant-primary flex shrink-0 items-center justify-center",
                 {
                   "size-8": compact,
                   "size-9": !compact,
@@ -52,7 +52,7 @@ const OnboardingCard: FC<OnboardingCardProps> = (props) => {
               />
             </span>
             <h2
-              className={cn("m-0 font-semibold text-ant-text", {
+              className={cn("text-ant-text m-0 font-semibold", {
                 "text-base": compact,
                 "text-lg": !compact,
               })}
@@ -61,7 +61,7 @@ const OnboardingCard: FC<OnboardingCardProps> = (props) => {
             </h2>
           </div>
 
-          <p className="m-0 text-ant-secondary text-sm leading-relaxed">
+          <p className="text-ant-secondary m-0 text-sm leading-relaxed">
             {description}
           </p>
         </div>

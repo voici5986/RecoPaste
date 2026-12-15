@@ -529,7 +529,7 @@ const WindowLifecycleSnapshotTable: FC<WindowLifecycleSnapshotTableProps> = (
           >
             <i
               aria-hidden="true"
-              className="i-lucide:circle-help shrink-0 text-ant-tertiary"
+              className="i-lucide:circle-help text-ant-tertiary shrink-0"
             />
           </Tooltip>
         </span>
@@ -548,7 +548,7 @@ const WindowLifecycleSnapshotTable: FC<WindowLifecycleSnapshotTableProps> = (
           >
             <i
               aria-hidden="true"
-              className="i-lucide:circle-help shrink-0 text-ant-tertiary"
+              className="i-lucide:circle-help text-ant-tertiary shrink-0"
             />
           </Tooltip>
         </span>

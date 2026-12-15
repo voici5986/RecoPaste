@@ -39,7 +39,7 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
 
   return (
     <aside
-      className="flex w-56 shrink-0 flex-col border-ant-border-secondary border-r bg-ant-container"
+      className="border-ant-border-secondary bg-ant-container flex w-56 shrink-0 flex-col border-r"
       data-tauri-drag-region
     >
       <div
@@ -54,7 +54,7 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
           src="/logo.png"
         />
         <div className="flex h-full flex-col justify-between">
-          <div className="font-semibold text-ant-text text-base leading-none">
+          <div className="text-ant-text text-base leading-none font-semibold">
             {appNameLabel}
           </div>
           {appVersionLabel.length > 0 && (
@@ -77,7 +77,7 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
           return (
             <button
               className={cn(
-                "group relative flex h-10 w-full cursor-pointer items-center gap-2 rounded-1.75 border-0 bg-transparent px-2 text-left transition-colors focus-visible:ring-1 focus-visible:ring-ant-primary motion-reduce:transition-none",
+                "group rounded-1.75 focus-visible:ring-ant-primary relative flex h-10 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2 text-left transition-colors focus-visible:ring-1 motion-reduce:transition-none",
                 selected
                   ? meta.activeClass
                   : "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text",
@@ -96,7 +96,7 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
               >
                 <i aria-hidden="true" className={meta.icon} />
               </span>
-              <span className="min-w-0 flex-1 truncate font-medium text-sm leading-tight">
+              <span className="min-w-0 flex-1 truncate text-sm leading-tight font-medium">
                 {translatePreferenceTab(t, tab)}
               </span>
               <span

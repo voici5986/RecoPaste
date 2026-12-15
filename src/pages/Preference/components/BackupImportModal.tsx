@@ -172,8 +172,8 @@ const BackupImportModal: FC<BackupImportModalProps> = (props) => {
         }}
         layout="vertical"
       >
-        <div className="mb-4 rounded-2 border border-ant-border-secondary bg-ant-fill-quaternary px-3 py-2.5">
-          <div className="font-semibold text-sm">
+        <div className="rounded-2 border-ant-border-secondary bg-ant-fill-quaternary mb-4 border px-3 py-2.5">
+          <div className="text-sm font-semibold">
             {backupName || t("preferences:backup.import.fileFallback")}
           </div>
           <div className="text-ant-secondary text-xs">

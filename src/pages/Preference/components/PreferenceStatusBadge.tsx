@@ -39,7 +39,7 @@ const PreferenceStatusBadge: FC<PreferenceStatusBadgeProps> = (props) => {
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-ant-border-secondary bg-ant-fill-quaternary text-ant-secondary leading-none",
+        "border-ant-border-secondary bg-ant-fill-quaternary text-ant-secondary inline-flex shrink-0 items-center gap-1 rounded-full border leading-none whitespace-nowrap",
         compact ? "px-1.5 py-0.75 text-xs" : "px-1.75 py-1 text-xs",
       )}
     >

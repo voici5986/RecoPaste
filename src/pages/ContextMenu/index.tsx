@@ -41,7 +41,7 @@ const MenuSurface: FC<MenuSurfaceProps> = (props) => {
 
   return (
     <div className="fixed inset-0 box-border overflow-hidden">
-      <div className="box-border h-full w-full select-none rounded-2 border border-ant-border-secondary bg-ant-elevated p-1 shadow-lg">
+      <div className="rounded-2 border-ant-border-secondary bg-ant-elevated box-border h-full w-full border p-1 shadow-lg select-none">
         {children}
       </div>
     </div>
@@ -119,7 +119,7 @@ const ContextMenu: FC = () => {
         return (
           // biome-ignore lint/suspicious/noArrayIndexKey: backend-defined group order is stable.
           <Fragment key={groupIndex}>
-            {groupIndex > 0 && <div className="my-1 h-px bg-ant-split" />}
+            {groupIndex > 0 && <div className="bg-ant-split my-1 h-px" />}
             {group.map((item) => {
               return (
                 <ContextMenuItem
@@ -205,11 +205,12 @@ const ContextMenuItem: FC<ContextMenuItemProps> = (props) => {
   return (
     <button
       className={cn(
-        "flex h-8 w-full cursor-pointer items-center justify-between rounded-1.5 border-0 bg-transparent px-3 text-sm transition-colors",
+        "rounded-1.5 flex h-8 w-full cursor-pointer items-center justify-between border-0 bg-transparent px-3 text-sm transition-colors",
         {
           "bg-ant-text-hover": isActive && !isDanger,
-          "hover:(text-ant-light-solid bg-ant-error) text-ant-error": isDanger,
           "hover:bg-ant-text-hover": !isDanger,
+          "text-ant-error hover:bg-ant-error hover:text-ant-light-solid":
+            isDanger,
         },
       )}
       onClick={handleClick}
@@ -218,10 +219,10 @@ const ContextMenuItem: FC<ContextMenuItemProps> = (props) => {
     >
       <span className="truncate">{label}</span>
       {hasGroups ? (
-        <span className="i-lucide:chevron-right ml-3 size-4 text-ant-description" />
+        <span className="i-lucide:chevron-right text-ant-description ml-3 size-4" />
       ) : (
         accelerator && (
-          <span className="ml-3 whitespace-nowrap text-ant-description text-xs">
+          <span className="text-ant-description ml-3 text-xs whitespace-nowrap">
             {formatShortcutDisplay(accelerator)}
           </span>
         )
@@ -289,14 +290,14 @@ export const ContextSubmenu: FC = () => {
       {payload.groups.map((group) => {
         return (
           <button
-            className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-1.5 border-0 bg-transparent px-3 text-left text-sm transition-colors hover:bg-ant-text-hover"
+            className="rounded-1.5 hover:bg-ant-text-hover flex h-8 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-3 text-left text-sm transition-colors"
             data-group-id={group.id}
             key={group.id}
             onClick={handleGroupClick}
             type="button"
           >
             <span
-              className={cn("size-4 text-ant-primary", {
+              className={cn("text-ant-primary size-4", {
                 "i-lucide:check": group.checked,
               })}
             />

@@ -21,7 +21,7 @@ const DoneStep: FC = () => {
       icon={
         <img
           alt={t("done.logoAlt")}
-          className="size-full rounded-3 object-contain"
+          className="rounded-3 size-full object-contain"
           src="/logo.png"
         />
       }

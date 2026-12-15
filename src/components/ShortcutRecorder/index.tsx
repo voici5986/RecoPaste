@@ -323,7 +323,7 @@ const ShortcutRecorder: FC<ShortcutRecorderProps> = (props) => {
     >
       <span
         aria-hidden
-        className="invisible block h-8 min-w-32 whitespace-pre px-3 text-center font-bold text-sm"
+        className="invisible block h-8 min-w-32 px-3 text-center text-sm font-bold whitespace-pre"
       >
         {displayValue}
       </span>
@@ -341,8 +341,8 @@ const ShortcutRecorder: FC<ShortcutRecorderProps> = (props) => {
         <motion.span
           animate={{ opacity: 1, scale: 1 }}
           className={cn(
-            "pointer-events-none absolute inset-0 flex items-center justify-center whitespace-pre px-3 text-center text-sm",
-            draft === "" ? "text-ant-tertiary" : "font-bold text-ant-primary",
+            "pointer-events-none absolute inset-0 flex items-center justify-center px-3 text-center text-sm whitespace-pre",
+            draft === "" ? "text-ant-tertiary" : "text-ant-primary font-bold",
           )}
           exit={{ opacity: 0, scale: 0.98 }}
           initial={{ opacity: 0, scale: 0.98 }}
@@ -355,7 +355,7 @@ const ShortcutRecorder: FC<ShortcutRecorderProps> = (props) => {
       {showClearIcon && (
         <button
           aria-label={t("shortcutRecorder.clear")}
-          className="pointer-events-none absolute top-1/2 right-2 z-1 inline-flex size-4 -translate-y-1/2 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-ant-tertiary opacity-0 transition hover:text-ant-error group-hover/shortcut-recorder:pointer-events-auto group-hover/shortcut-recorder:opacity-100"
+          className="text-ant-tertiary hover:text-ant-error pointer-events-none absolute top-1/2 right-2 z-1 inline-flex size-4 -translate-y-1/2 cursor-pointer items-center justify-center border-0 bg-transparent p-0 opacity-0 transition group-hover/shortcut-recorder:pointer-events-auto group-hover/shortcut-recorder:opacity-100"
           data-shortcut-recorder-clear
           onClick={handleClearClick}
           onMouseDown={preventClearMouseDown}

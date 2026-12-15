@@ -63,7 +63,7 @@ and `window://visibility`.
 ### Prerequisites
 
 - macOS or Windows.
-- Node.js 20 or newer.
+- Node.js 22.22.2+ (22.x), 24.15+ (24.x), or 26+.
 - pnpm 10 or newer.
 - Rust toolchain from `rust-toolchain.toml` (`1.96.0`, with `rustfmt` and
   `clippy`).

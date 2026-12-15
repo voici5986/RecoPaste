@@ -42,9 +42,9 @@ const SwitchControl: FC<SwitchControlProps> = (props) => {
               <button
                 aria-label={t("schema.settings.copy.sound.preview")}
                 className={cn(
-                  "flex cursor-pointer appearance-none items-center justify-center border-0 bg-transparent p-0 text-ant-tertiary text-xl transition-colors hover:text-ant-primary focus-visible:text-ant-primary motion-reduce:transition-none",
+                  "text-ant-tertiary hover:text-ant-primary focus-visible:text-ant-primary flex cursor-pointer appearance-none items-center justify-center border-0 bg-transparent p-0 text-xl transition-colors motion-reduce:transition-none",
                   {
-                    "cursor-not-allowed text-ant-disabled hover:text-ant-disabled focus-visible:text-ant-disabled":
+                    "text-ant-disabled hover:text-ant-disabled focus-visible:text-ant-disabled cursor-not-allowed":
                       disabled,
                   },
                 )}

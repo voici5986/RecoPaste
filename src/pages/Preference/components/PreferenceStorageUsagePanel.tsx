@@ -41,7 +41,7 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
 
   return (
     <div className="px-3 pb-3">
-      <div className="rounded-2 border border-ant-border-secondary bg-ant-fill-quaternary px-3 py-3">
+      <div className="rounded-2 border-ant-border-secondary bg-ant-fill-quaternary border px-3 py-3">
         <div className="flex min-w-0 items-start gap-2.5">
           <span
             className={cn(
@@ -52,12 +52,12 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
             <i aria-hidden="true" className="i-lucide:hard-drive" />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="truncate font-medium text-ant-text text-sm leading-tight">
+            <div className="text-ant-text truncate text-sm leading-tight font-medium">
               {t("storage.title")}
             </div>
             <div
               className={cn(
-                "mt-1 truncate font-medium text-xs leading-tight",
+                "mt-1 truncate text-xs leading-tight font-medium",
                 state === "error" ? "text-ant-error" : "text-ant-secondary",
               )}
             >
@@ -66,7 +66,7 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
           </div>
         </div>
 
-        <div className="mt-3 h-1 overflow-hidden rounded-full bg-ant-fill-secondary">
+        <div className="bg-ant-fill-secondary mt-3 h-1 overflow-hidden rounded-full">
           <span
             className={cn(
               "block h-full rounded-full transition-all motion-reduce:transition-none",

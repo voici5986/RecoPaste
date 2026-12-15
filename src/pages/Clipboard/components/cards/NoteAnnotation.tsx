@@ -21,7 +21,7 @@ const NoteAnnotation: FC<NoteAnnotationProps> = (props) => {
     <div className="w-full whitespace-pre-wrap">
       <i
         aria-hidden="true"
-        className="i-lucide:notebook-pen mr-0.5 inline-block size-3.5 translate-y-0.5 text-ant-primary"
+        className="i-lucide:notebook-pen text-ant-primary mr-0.5 inline-block size-3.5 translate-y-0.5"
       />
 
       <Highlight className="break-words" keyword={keyword} text={note} />

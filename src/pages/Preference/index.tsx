@@ -337,10 +337,10 @@ const Preference: FC = () => {
   if (!activeTab) return null;
 
   return (
-    <div className="h-screen overflow-hidden bg-ant-layout text-ant-text">
+    <div className="bg-ant-layout text-ant-text h-screen overflow-hidden">
       <motion.div
         animate={{ opacity: 1, y: 0 }}
-        className="flex h-full overflow-hidden bg-ant-layout"
+        className="bg-ant-layout flex h-full overflow-hidden"
         data-tauri-drag-region
         initial={{ opacity: 0, y: reduceMotion ? 0 : 6 }}
         transition={{ duration: reduceMotion ? 0 : 0.18, ease: "easeOut" }}
@@ -354,7 +354,7 @@ const Preference: FC = () => {
           storageUsage={storageUsage}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-ant-layout">
+        <main className="bg-ant-layout flex min-w-0 flex-1 flex-col overflow-hidden">
           <PreferenceHeader
             activeSectionId={activeSectionId}
             activeTab={activeTab}

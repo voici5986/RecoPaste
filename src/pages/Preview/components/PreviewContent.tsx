@@ -53,14 +53,14 @@ export const PreviewHeader: FC<PreviewHeaderProps> = (props) => {
   const typeLabel = typeKey ? t(`clipboard:types.${typeKey}`) : "";
 
   return (
-    <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-ant-border border-b px-4">
+    <div className="border-ant-border flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4">
       <div className="min-w-0">
-        <div className="truncate font-medium text-sm">{title}</div>
-        <div className="truncate text-ant-secondary text-xs">{meta}</div>
+        <div className="truncate text-sm font-medium">{title}</div>
+        <div className="text-ant-secondary truncate text-xs">{meta}</div>
       </div>
 
       {payload && (
-        <span className="shrink-0 rounded-1 bg-ant-fill-secondary px-2 py-0.5 text-ant-secondary text-xs">
+        <span className="rounded-1 bg-ant-fill-secondary text-ant-secondary shrink-0 px-2 py-0.5 text-xs">
           {typeLabel}
         </span>
       )}
@@ -139,7 +139,7 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
     const row = rows[index] ?? "";
 
     return (
-      <div className="min-h-5.5 whitespace-pre px-4 font-mono text-xs leading-5.5">
+      <div className="min-h-5.5 px-4 font-mono text-xs leading-5.5 whitespace-pre">
         {row.length === 0 ? " " : row}
       </div>
     );
@@ -238,7 +238,7 @@ const FilesViewer: FC<PayloadViewerProps> = (props) => {
 
   function renderFilesFooter() {
     return (
-      <div className="px-4 py-2 text-ant-secondary text-xs">
+      <div className="text-ant-secondary px-4 py-2 text-xs">
         {t("file.shownCount", {
           shown: payload.files.length,
           total: payload.totalFiles,
@@ -274,7 +274,7 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
   return (
     <div
       className={cn(
-        "flex min-h-10 items-center gap-2 rounded-1.5 px-2 py-1.5",
+        "rounded-1.5 flex min-h-10 items-center gap-2 px-2 py-1.5",
         { "opacity-50": !file.exists },
       )}
       title={file.path}
@@ -284,7 +284,7 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
       ) : (
         <i
           aria-hidden
-          className="i-lucide:file size-5 shrink-0 text-ant-secondary"
+          className="i-lucide:file text-ant-secondary size-5 shrink-0"
         />
       )}
 
@@ -296,12 +296,12 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
         >
           {file.name}
         </div>
-        <div className="truncate text-ant-secondary text-xs">
+        <div className="text-ant-secondary truncate text-xs">
           {file.exists ? file.path : t("file.missingPath")}
         </div>
       </div>
 
-      <span className="shrink-0 text-ant-secondary text-xs">{sizeLabel}</span>
+      <span className="text-ant-secondary shrink-0 text-xs">{sizeLabel}</span>
     </div>
   );
 };

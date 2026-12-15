@@ -171,7 +171,7 @@ const Preview: FC = () => {
 
       <div
         aria-hidden="true"
-        className="pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit min-w-72 max-w-120 flex-col overflow-visible rounded-2 border border-ant-border bg-ant-container/95 shadow-lg backdrop-blur"
+        className="rounded-2 border-ant-border bg-ant-container/95 pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-72 flex-col overflow-visible border shadow-lg backdrop-blur"
         ref={panelMeasureRef}
         style={panelMeasureStyle}
       >
@@ -186,7 +186,7 @@ const Preview: FC = () => {
 
       <motion.div
         animate={active ? "open" : "closed"}
-        className="absolute z-5 flex max-h-120 min-w-72 max-w-120 flex-col overflow-hidden rounded-2 border border-ant-border bg-ant-container/95 shadow-lg backdrop-blur"
+        className="rounded-2 border-ant-border bg-ant-container/95 absolute z-5 flex max-h-120 max-w-120 min-w-72 flex-col overflow-hidden border shadow-lg backdrop-blur"
         initial="closed"
         style={motionLayout.panelStyle}
         transition={PREVIEW_PANEL_TRANSITION}
@@ -205,7 +205,7 @@ const Preview: FC = () => {
         </PreviewContentTransition>
 
         {isLoading && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-ant-mask/10">
+          <div className="bg-ant-mask/10 pointer-events-none absolute inset-0 flex items-center justify-center">
             <Spin size="small" />
           </div>
         )}

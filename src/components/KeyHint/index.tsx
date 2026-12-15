@@ -121,7 +121,7 @@ const KeyHint: FC<KeyHintProps> = (props) => {
 
       <span
         className={cn(
-          "-translate-1/2 absolute top-1/2 left-1/2 inline-flex size-4 items-center justify-center rounded-1 bg-ant-bg-spotlight font-bold font-mono text-ant-light-solid text-xs",
+          "rounded-1 bg-ant-bg-spotlight text-ant-light-solid absolute top-1/2 left-1/2 inline-flex size-4 -translate-1/2 items-center justify-center font-mono text-xs font-bold",
           {
             "opacity-0": !active,
           },

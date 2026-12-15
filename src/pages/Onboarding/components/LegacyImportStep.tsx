@@ -117,13 +117,13 @@ const LegacyImportStep: FC<OnboardingStepProps> = (props) => {
       icon={<i aria-hidden="true" className="i-lucide:database-backup" />}
       title={t("legacyImport.title")}
     >
-      <section className="flex flex-col gap-3 rounded-2 border border-ant-border-secondary bg-ant-container p-4">
+      <section className="rounded-2 border-ant-border-secondary bg-ant-container flex flex-col gap-3 border p-4">
         <div className="flex items-center justify-between gap-4">
           <div>
-            <h2 className="m-0 font-semibold text-ant-text text-lg">
+            <h2 className="text-ant-text m-0 text-lg font-semibold">
               {t("legacyImport.cardTitle")}
             </h2>
-            <p className="m-0 mt-1 text-ant-secondary text-sm">
+            <p className="text-ant-secondary m-0 mt-1 text-sm">
               {t("legacyImport.cardDescription")}
             </p>
           </div>
@@ -138,8 +138,8 @@ const LegacyImportStep: FC<OnboardingStepProps> = (props) => {
 
         {detection?.found ? (
           <>
-            <div className="rounded-2 border border-ant-border-secondary bg-ant-bg-layout/30 px-4 py-3 text-ant-secondary text-sm">
-              <span className="font-medium text-ant-text">
+            <div className="rounded-2 border-ant-border-secondary bg-ant-bg-layout/30 text-ant-secondary border px-4 py-3 text-sm">
+              <span className="text-ant-text font-medium">
                 {t("legacyImport.summary.detectedValue")}
               </span>
               <span className="mx-2">·</span>
@@ -151,7 +151,7 @@ const LegacyImportStep: FC<OnboardingStepProps> = (props) => {
             </div>
 
             {hasLegacyDataWithoutImportableItems ? (
-              <p className="m-0 rounded-2 border border-ant-border-secondary/70 bg-ant-bg-layout/30 px-4 py-3 text-ant-secondary text-sm">
+              <p className="rounded-2 border-ant-border-secondary/70 bg-ant-bg-layout/30 text-ant-secondary m-0 border px-4 py-3 text-sm">
                 {t("legacyImport.noImportableNote")}
               </p>
             ) : null}
@@ -168,8 +168,8 @@ const LegacyImportStep: FC<OnboardingStepProps> = (props) => {
         )}
 
         {hasImportableData && detection ? (
-          <section className="flex flex-col gap-2 rounded-2 border border-ant-border-secondary/70 bg-ant-bg-layout/30 p-3">
-            <span className="font-medium text-ant-text text-sm">
+          <section className="rounded-2 border-ant-border-secondary/70 bg-ant-bg-layout/30 flex flex-col gap-2 border p-3">
+            <span className="text-ant-text text-sm font-medium">
               {t("legacyImport.importSectionTitle")}
             </span>
             <Checkbox.Group
@@ -179,19 +179,19 @@ const LegacyImportStep: FC<OnboardingStepProps> = (props) => {
               }}
               value={selectedTypes}
             >
-              <div className="flex items-center justify-between rounded-2 border border-ant-border-secondary bg-ant-container px-3 py-2.5">
+              <div className="rounded-2 border-ant-border-secondary bg-ant-container flex items-center justify-between border px-3 py-2.5">
                 <Checkbox value="normal">
                   {t("legacyImport.types.normal")}
                 </Checkbox>
-                <span className="font-semibold text-ant-text text-sm">
+                <span className="text-ant-text text-sm font-semibold">
                   {detection.normalItemCount}
                 </span>
               </div>
-              <div className="flex items-center justify-between rounded-2 border border-ant-border-secondary bg-ant-container px-3 py-2.5">
+              <div className="rounded-2 border-ant-border-secondary bg-ant-container flex items-center justify-between border px-3 py-2.5">
                 <Checkbox value="favorite">
                   {t("legacyImport.types.favorite")}
                 </Checkbox>
-                <span className="font-semibold text-ant-text text-sm">
+                <span className="text-ant-text text-sm font-semibold">
                   {detection.favoriteItemCount}
                 </span>
               </div>

@@ -36,14 +36,14 @@ const OnboardingShell: FC<OnboardingShellProps> = (props) => {
 
   return (
     <main
-      className={cn("h-screen overflow-hidden text-ant-text", {
+      className={cn("text-ant-text h-screen overflow-hidden", {
         "bg-ant-container": !isMac,
         "bg-transparent": isMac,
       })}
     >
       <section
         className={cn(
-          "relative flex h-full min-h-0 flex-col overflow-hidden bg-ant-bg-layout",
+          "bg-ant-bg-layout relative flex h-full min-h-0 flex-col overflow-hidden",
           {
             "rounded-4": isMac,
           },
@@ -61,7 +61,7 @@ const OnboardingShell: FC<OnboardingShellProps> = (props) => {
                 size="small"
               />
             </div>
-            <span className="flex items-center whitespace-nowrap font-medium text-ant-text text-sm">
+            <span className="text-ant-text flex items-center text-sm font-medium whitespace-nowrap">
               <AnimatePresence initial={false} mode="popLayout">
                 <motion.span
                   animate={{ opacity: 1, y: 0 }}

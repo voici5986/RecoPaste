@@ -38,7 +38,7 @@ const TextCard: FC<TextCardProps> = (props) => {
     return (
       <div className="flex items-center gap-2 text-sm">
         <span
-          className="size-4.5 shrink-0 rounded-1 border border-ant-border-secondary"
+          className="rounded-1 border-ant-border-secondary size-4.5 shrink-0 border"
           style={style}
         />
         <span className="font-mono leading-5">{colorPreview}</span>
@@ -62,7 +62,7 @@ const TextCard: FC<TextCardProps> = (props) => {
     return (
       <button
         className={cn(
-          "block w-full cursor-pointer whitespace-pre-wrap border-0 bg-transparent p-0 text-left text-ant-primary underline underline-offset-2",
+          "text-ant-primary block w-full cursor-pointer border-0 bg-transparent p-0 text-left whitespace-pre-wrap underline underline-offset-2",
           lineClampClass,
         )}
         onClick={handleLinkClick}

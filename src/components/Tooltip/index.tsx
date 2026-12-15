@@ -3,8 +3,7 @@ import type { FC } from "react";
 import { isValidElement } from "react";
 
 export type OverlayTooltipConfig =
-  | TooltipProps["title"]
-  | Omit<TooltipProps, "children">;
+  TooltipProps["title"] | Omit<TooltipProps, "children">;
 
 /**
  * 判断浮层封装收到的是 Tooltip 配置对象，还是直接作为 title 使用的内容。

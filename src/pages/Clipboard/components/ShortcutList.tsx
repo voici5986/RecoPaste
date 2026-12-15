@@ -16,7 +16,7 @@ const Kbd: FC<{ children: ReactNode }> = (props) => {
   const { children } = props;
 
   return (
-    <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-1.5 bg-ant-fill-secondary px-1.5 font-mono text-ant-secondary text-xs">
+    <span className="rounded-1.5 bg-ant-fill-secondary text-ant-secondary inline-flex h-6 min-w-6 items-center justify-center px-1.5 font-mono text-xs">
       {children}
     </span>
   );

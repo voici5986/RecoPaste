@@ -216,7 +216,7 @@ function renderActionTitle(value: string, label: string) {
     <span className="flex min-w-0 items-center gap-2">
       <i
         aria-hidden="true"
-        className={cn(iconClass, "shrink-0 text-ant-secondary")}
+        className={cn(iconClass, "text-ant-secondary shrink-0")}
       />
       <span className="min-w-0 truncate">{label}</span>
     </span>

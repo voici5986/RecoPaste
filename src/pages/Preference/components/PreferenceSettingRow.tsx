@@ -76,7 +76,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
         paddingTop: collapsed ? 0 : "0.6875rem",
       }}
       className={cn(
-        "group relative flex items-center gap-5 overflow-hidden border-ant-split border-b px-4 transition-colors last:border-b-0 hover:bg-ant-fill-quaternary motion-reduce:transition-none",
+        "group border-ant-split hover:bg-ant-fill-quaternary relative flex items-center gap-5 overflow-hidden border-b px-4 transition-colors last:border-b-0 motion-reduce:transition-none",
         { "pl-12": childSetting, "pointer-events-none": collapsed },
       )}
       data-preference-setting-id={setting.id}
@@ -86,7 +86,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
       {highlighted ? (
         <motion.span
           animate={{ opacity: highlightOpacity }}
-          className="pointer-events-none absolute inset-0 bg-ant-primary"
+          className="bg-ant-primary pointer-events-none absolute inset-0"
           initial={{ opacity: 0 }}
           key={highlightToken}
           transition={{
@@ -104,7 +104,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
           "absolute top-3 bottom-3 left-0 w-0.5 rounded-full transition-colors motion-reduce:transition-none",
           highlighted
             ? "bg-ant-primary"
-            : "bg-transparent group-hover:bg-ant-primary",
+            : "group-hover:bg-ant-primary bg-transparent",
         )}
       />
 
@@ -125,7 +125,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
         >
           <span
             className={cn(
-              "truncate font-medium text-sm leading-snug",
+              "truncate text-sm leading-snug font-medium",
               disabled ? "text-ant-secondary" : "text-ant-text",
             )}
           >

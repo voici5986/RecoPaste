@@ -1039,14 +1039,14 @@ const List: FC = () => {
   function renderPlaceholderItem(index: number) {
     return (
       <div aria-hidden="true" className={cn("px-3", { "pt-3": index !== 0 })}>
-        <div className="min-h-24 rounded-2 border border-ant-border-secondary bg-ant-fill-quaternary p-2">
-          <div className="flex items-center gap-1 text-ant-secondary text-xs">
-            <span className="size-4 rounded-1 bg-ant-fill-secondary" />
-            <span className="h-3 w-16 rounded-1 bg-ant-fill-secondary" />
+        <div className="rounded-2 border-ant-border-secondary bg-ant-fill-quaternary min-h-24 border p-2">
+          <div className="text-ant-secondary flex items-center gap-1 text-xs">
+            <span className="rounded-1 bg-ant-fill-secondary size-4" />
+            <span className="rounded-1 bg-ant-fill-secondary h-3 w-16" />
           </div>
           <div className="mt-3 flex flex-col gap-2">
-            <span className="h-3 w-9/12 rounded-1 bg-ant-fill-secondary" />
-            <span className="h-3 w-6/12 rounded-1 bg-ant-fill-secondary" />
+            <span className="rounded-1 bg-ant-fill-secondary h-3 w-9/12" />
+            <span className="rounded-1 bg-ant-fill-secondary h-3 w-6/12" />
           </div>
         </div>
       </div>
@@ -1364,7 +1364,7 @@ const TopItemList: FC<TopItemListProps> = (props) => {
   const { children, style } = props;
 
   return (
-    <div className="relative z-10 bg-ant-container" style={style}>
+    <div className="bg-ant-container relative z-10" style={style}>
       {children}
     </div>
   );

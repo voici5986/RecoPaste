@@ -274,7 +274,7 @@ function renderTransferItem(item: SourceAppTransferItem) {
   return {
     label: (
       <div className="flex min-w-0 items-center gap-2">
-        <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-1.5 bg-ant-fill-quaternary text-ant-secondary">
+        <span className="rounded-1.5 bg-ant-fill-quaternary text-ant-secondary flex size-7 shrink-0 items-center justify-center overflow-hidden">
           {item.iconPath ? (
             <AssetImage
               alt={item.title}
@@ -286,7 +286,7 @@ function renderTransferItem(item: SourceAppTransferItem) {
           )}
         </span>
         <span className="min-w-0">
-          <span className="block truncate font-medium text-sm">
+          <span className="block truncate text-sm font-medium">
             {item.title}
           </span>
         </span>

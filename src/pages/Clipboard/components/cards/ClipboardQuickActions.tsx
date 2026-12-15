@@ -176,7 +176,7 @@ const QuickActionButton: FC<QuickActionButtonProps> = (props) => {
       <button
         aria-label={presentation.label}
         className={cn(
-          "flex size-5 items-center justify-center rounded-1.5 border-0 bg-transparent text-ant-secondary transition-colors hover:bg-ant-fill-tertiary hover:text-ant-text motion-reduce:transition-none",
+          "rounded-1.5 text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text flex size-5 items-center justify-center border-0 bg-transparent transition-colors motion-reduce:transition-none",
           {
             "text-ant-error hover:text-ant-error": presentation.danger,
             "text-ant-primary hover:text-ant-primary": activePrimary,

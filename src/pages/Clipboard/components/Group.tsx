@@ -698,7 +698,7 @@ const GroupSeparator: FC<GroupSeparatorProps> = (props) => {
   return (
     <span
       aria-hidden
-      className="mx-1 h-4 w-px shrink-0 bg-ant-split"
+      className="bg-ant-split mx-1 h-4 w-px shrink-0"
       ref={separatorRef}
     />
   );

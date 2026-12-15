@@ -6,12 +6,7 @@
 export type ClipboardKind = "text" | "image" | "files";
 
 export type ClipboardSubKind =
-  | "rtf"
-  | "html"
-  | "url"
-  | "email"
-  | "color"
-  | "path";
+  "rtf" | "html" | "url" | "email" | "color" | "path";
 
 export type ClipboardPlatform = "macos" | "windows";
 
@@ -100,9 +95,7 @@ export interface FileEntry {
 }
 
 export type ClipboardItemSort =
-  | "createdAtDesc"
-  | "updatedAtDesc"
-  | "useCountDesc";
+  "createdAtDesc" | "updatedAtDesc" | "useCountDesc";
 
 export type ClipboardGroup = "all" | "text" | "image" | "files" | "favorite";
 

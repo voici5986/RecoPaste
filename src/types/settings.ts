@@ -57,9 +57,7 @@ export type WindowPosition = "remember" | "followCursor" | "center";
 export type WindowOpenRangeSelection = "preserve" | ClipboardRange;
 
 export type WindowOpenCategorySelection =
-  | "preserve"
-  | "all"
-  | ClipboardCategory;
+  "preserve" | "all" | ClipboardCategory;
 
 export type WindowOpenGroupSelection = "preserve" | "all" | `group:${string}`;
 

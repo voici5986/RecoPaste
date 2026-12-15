@@ -21,7 +21,7 @@ const WelcomeStep: FC = () => {
       icon={
         <img
           alt={t("welcome.logoAlt")}
-          className="size-full rounded-3 object-contain"
+          className="rounded-3 size-full object-contain"
           src="/logo.png"
         />
       }
