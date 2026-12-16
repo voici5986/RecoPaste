@@ -1,4 +1,4 @@
-//! 备份相关命令：导出 `.ecopastebak` 与接收壳识别。
+//! 备份相关命令：导出 `.recopastebak` 与接收壳识别。
 
 use std::path::PathBuf;
 
@@ -37,7 +37,7 @@ impl From<BackupReceiveSourceInput> for BackupReceiveSource {
     }
 }
 
-/// 导出当前历史数据为 `.ecopastebak` 备份包。
+/// 导出当前历史数据为 `.recopastebak` 备份包。
 #[tauri::command]
 pub async fn export_history_backup(
     app: AppHandle,
@@ -45,8 +45,8 @@ pub async fn export_history_backup(
     target_path: String,
     options: ExportHistoryBackupOptions,
 ) -> Result<ExportHistoryBackupResult> {
-    let pool = db.pool().await;
-    crate::backup::export_history_backup(&app, &pool, target_path, options).await
+    let _task = super::track_operation(&app, "backup-export")?;
+    crate::backup::export_history_backup(&app, db.inner(), target_path, options).await
 }
 
 /// 识别备份文件并广播给偏好页；不解密、不导入。
@@ -74,7 +74,7 @@ pub async fn take_pending_backup() -> Option<BackupReceivedPayload> {
     crate::backup::take_pending_backup()
 }
 
-/// 导入 `.ecopastebak` 备份包；合并立即写入，覆盖热替换当前数据。
+/// 导入 `.recopastebak` 备份包；合并立即写入，覆盖热替换当前数据。
 #[tauri::command]
 pub async fn import_history_backup(
     app: AppHandle,
@@ -82,5 +82,6 @@ pub async fn import_history_backup(
     input: ImportHistoryBackupInput,
     options: ImportHistoryBackupOptions,
 ) -> Result<ImportHistoryBackupResult> {
+    let _task = super::track_operation(&app, "backup-import")?;
     crate::backup::import_history_backup(&app, &db, input, options).await
 }

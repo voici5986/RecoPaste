@@ -14,7 +14,9 @@ pub async fn get_run_as_admin_status(app: AppHandle) -> Result<AdminLaunchStatus
 
 #[tauri::command]
 pub async fn set_run_as_admin(app: AppHandle, enabled: bool) -> Result<Settings> {
-    let next = app.state::<SettingsStore>().update(json!({
+    let (_task, _settings_guard) = super::begin_settings_update(&app).await?;
+    let settings_store = app.state::<SettingsStore>();
+    let next = settings_store.update(json!({
         "general": {
             "runAsAdmin": enabled,
         },

@@ -18,14 +18,13 @@ pub struct Settings {
     pub shortcuts: Shortcuts,
     pub clipboard: Clipboard,
     pub onboarding: Onboarding,
-    pub update: Update,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct General {
     pub auto_start: bool,
-    /// Windows: persist the user's intent to run EcoPaste with administrator privileges.
+    /// Windows: persist the user's intent to run RecoPaste with administrator privileges.
     pub run_as_admin: bool,
     /// macOS 菜单栏 / Windows 系统托盘图标。
     pub tray_icon: bool,
@@ -50,24 +49,6 @@ impl Default for General {
 pub struct Onboarding {
     pub completed: bool,
     pub last_step: u32,
-    pub legacy_import: OnboardingLegacyImport,
-}
-
-/// 旧版数据导入的轻量状态记录；真实历史数据导入由 onboarding 导入流程负责。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct OnboardingLegacyImport {
-    pub checked: bool,
-    pub imported: bool,
-    pub import_types: Vec<OnboardingLegacyImportType>,
-    pub imported_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum OnboardingLegacyImportType {
-    Normal,
-    Favorite,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -131,8 +112,8 @@ pub struct Shortcuts {
 impl Default for Shortcuts {
     fn default() -> Self {
         Self {
-            open_clipboard: "Alt+C".into(),
-            open_preference: "Alt+X".into(),
+            open_clipboard: "Alt+Shift+C".into(),
+            open_preference: "Alt+Shift+X".into(),
             win_v: false,
         }
     }
@@ -264,7 +245,7 @@ pub struct Sensitive {
 impl Default for Sensitive {
     fn default() -> Self {
         Self {
-            collect_secrets: true,
+            collect_secrets: false,
             redact_secrets: true,
         }
     }
@@ -623,24 +604,4 @@ pub enum WindowPosition {
 #[serde(default, rename_all = "camelCase")]
 pub struct Feedback {
     pub copy_sound: bool,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, rename_all = "camelCase")]
-pub struct Update {
-    pub auto_check: bool,
-    pub frequency: UpdateFrequency,
-    pub include_beta: bool,
-    pub include_nightly: bool,
-    pub last_checked_at: Option<String>,
-    pub skipped_version: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum UpdateFrequency {
-    #[default]
-    Daily,
-    Weekly,
-    Monthly,
 }

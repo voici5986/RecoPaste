@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::clipboard::WatcherPause;
+use crate::core::logging::safe_path_basename;
 use crate::core::Result;
 use crate::i18n::tray as tray_i18n;
 use crate::i18n::tray::Key;
@@ -24,12 +25,11 @@ use crate::window::CLIPBOARD_WINDOW_LABEL;
 use crate::window::{self, PREFERENCE_WINDOW_LABEL};
 
 const TRAY_ID: &str = "app-tray";
-const GITHUB_URL: &str = "https://github.com/EcoPasteHub/EcoPaste";
+const GITHUB_URL: &str = "https://github.com/voici5986/RecoPaste";
 
 const MENU_PREFERENCE: &str = "tray::preference";
 const MENU_TOGGLE_LISTEN: &str = "tray::toggle_listen";
 const MENU_OPEN_SOURCE: &str = "tray::open_source";
-const MENU_CHECK_FOR_UPDATES: &str = "tray::check_for_updates";
 const MENU_RELAUNCH: &str = "tray::relaunch";
 const MENU_EXIT: &str = "tray::exit";
 
@@ -45,10 +45,9 @@ pub fn init(app: &AppHandle, settings: &Settings) -> Result<()> {
     let menu = build_menu(app, lang, &version, paused)?;
 
     let tray = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
+        .icon_templated(icon)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
-        .tooltip(format!("EcoPaste v{version}"))
+        .tooltip(format!("RecoPaste v{version}"))
         .menu(&menu)
         .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
         .on_tray_icon_event(|tray, event| {
@@ -125,7 +124,8 @@ fn load_icon(app: &AppHandle) -> Result<Image<'static>> {
         .path()
         .resolve(relative, BaseDirectory::Resource)
         .with_context(|| format!("resolve tray icon resource {relative}"))?;
-    Ok(Image::from_path(&path).with_context(|| format!("load tray icon from {path:?}"))?)
+    Ok(Image::from_path(&path)
+        .with_context(|| format!("load tray icon from {}", safe_path_basename(&path)))?)
 }
 
 fn build_menu(
@@ -165,14 +165,6 @@ fn build_menu(
         None::<&str>,
     )
     .context("build open_source menu item")?;
-    let check_for_updates = MenuItem::with_id(
-        app,
-        MENU_CHECK_FOR_UPDATES,
-        tray_i18n::label(lang, Key::CheckForUpdates),
-        true,
-        None::<&str>,
-    )
-    .context("build check_for_updates menu item")?;
     let version_item = MenuItem::with_id(
         app,
         "tray::version",
@@ -206,7 +198,6 @@ fn build_menu(
             &toggle_listen,
             &sep1,
             &open_source,
-            &check_for_updates,
             &sep2,
             &version_item,
             &relaunch,
@@ -239,12 +230,9 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 log::error!("tray open url failed: {err:?}");
             }
         }
-        MENU_CHECK_FOR_UPDATES => {
-            if let Err(err) = window::show_window(app, window::UPDATE_WINDOW_LABEL) {
-                log::error!("tray open update window failed: {err:?}");
-            }
+        MENU_RELAUNCH => {
+            crate::begin_app_shutdown(app, tauri::RESTART_EXIT_CODE);
         }
-        MENU_RELAUNCH => app.restart(),
         MENU_EXIT => app.exit(0),
         _ => {}
     }

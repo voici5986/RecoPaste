@@ -2,7 +2,7 @@
 //! 统一物化为可展示的应用记录，并维护一份 id → 应用的内存缓存。
 //! 运行中应用只进缓存；复制捕获、手动添加和默认忽略物化的应用才写入 `clipboard_apps` 表。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -33,6 +33,15 @@ impl AppsRegistry {
         }
     }
 
+    /// 枚举完成后再锁定资源目录，避免与清缓存或目录迁移交错。
+    async fn reserve_icons(&self) -> Result<super::IngestMaintenanceGuard> {
+        self.app
+            .state::<super::IngestCoordinator>()
+            .reserve_maintenance()
+            .await
+            .ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))
+    }
+
     /// 读取当前热替换后的数据库连接池。
     async fn pool(&self) -> SqlitePool {
         self.app.state::<crate::db::DatabaseState>().pool().await
@@ -50,13 +59,14 @@ impl AppsRegistry {
         Ok(())
     }
 
-    /// 按 id 从内存缓存读取来源应用记录。
+    /// 仅复用图标仍可读的应用，缺失时让捕获和枚举路径重新提取图标。
     pub fn get(&self, id: &str) -> Option<ClipboardApp> {
-        self.cache
-            .read()
-            .expect("apps registry cache poisoned")
-            .get(id)
-            .cloned()
+        cached_app_with_icon(&self.cache, &self.icon_store, id)
+    }
+
+    /// 运行中应用可能只存在于内存，清理资源时也要保留它们的图标。
+    pub fn referenced_icon_files(&self) -> HashSet<String> {
+        cached_icon_files(&self.cache)
     }
 
     /// 写入或替换内存缓存中的来源应用记录。
@@ -76,13 +86,45 @@ impl AppsRegistry {
     }
 }
 
-/// 刷新当前运行中的用户应用，并返回本次枚举到的应用列表。
-pub async fn refresh_running_apps(registry: AppsRegistry) -> Result<Vec<ClipboardApp>> {
+/// 在释放注册表读锁后检查文件，避免磁盘访问阻塞缓存写入。
+fn cached_app_with_icon(
+    cache: &RwLock<HashMap<String, ClipboardApp>>,
+    store: &AppIconStore,
+    id: &str,
+) -> Option<ClipboardApp> {
+    let app = cache
+        .read()
+        .expect("apps registry cache poisoned")
+        .get(id)
+        .cloned()?;
+    store
+        .icon_path(app.icon_file.as_deref()?)
+        .is_file()
+        .then_some(app)
+}
+
+fn cached_icon_files(cache: &RwLock<HashMap<String, ClipboardApp>>) -> HashSet<String> {
+    cache
+        .read()
+        .expect("apps registry cache poisoned")
+        .values()
+        .filter_map(|app| app.icon_file.clone())
+        .collect()
+}
+
+/// 枚举运行中应用并在同一维护锁内修复已知应用的图标。
+pub async fn refresh_running_apps(
+    registry: AppsRegistry,
+) -> Result<Vec<super::query::ClipboardAppView>> {
     let metas = tauri::async_runtime::spawn_blocking(running_app_metas)
         .await
         .map_err(|err| AppError::Other(anyhow!("running app refresh task join failed: {err}")))?;
 
-    Ok(materialize_metas(&registry, metas))
+    let _guard = registry.reserve_icons().await?;
+    let pool = registry.pool().await;
+    let running = materialize_metas(&registry, metas);
+    let known = apps::list_all_apps(&pool).await?;
+    super::query::merge_clipboard_apps(&pool, &registry.icon_store, known, running).await
 }
 
 /// 从用户选择的应用路径构建来源应用并写入注册表。
@@ -145,7 +187,13 @@ fn materialize_metas(registry: &AppsRegistry, metas: Vec<ScannedAppMeta>) -> Vec
                 .and_then(|bytes| match registry.icon_store.store(bytes) {
                     Ok(name) => Some(name),
                     Err(err) => {
-                        log::warn!("app icon store failed for {}: {err}", meta.id);
+                        log::warn!(
+                            "app icon store failed for {}: {}",
+                            crate::core::logging::safe_path_basename(std::path::Path::new(
+                                &meta.id
+                            )),
+                            crate::core::logging::root_cause(&err)
+                        );
                         None
                     }
                 }),
@@ -170,6 +218,7 @@ async fn upsert_metas(
     registry: &AppsRegistry,
     metas: Vec<ScannedAppMeta>,
 ) -> Result<Vec<ClipboardApp>> {
+    let _guard = registry.reserve_icons().await?;
     let apps = materialize_metas(registry, metas);
     let pool = registry.pool().await;
 
@@ -317,7 +366,10 @@ mod macos {
         let info = match plist::Value::from_file(&info_path) {
             Ok(value) => value,
             Err(err) => {
-                log::debug!("app meta: parse {} failed: {err}", info_path.display());
+                log::debug!(
+                    "app meta: parse {} failed: {err}",
+                    crate::core::logging::safe_path_basename(&info_path)
+                );
                 return None;
             }
         };
@@ -577,5 +629,38 @@ mod windows {
         }
 
         path.to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn running_app_icon_is_retained_and_missing_file_forces_rematerialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AppIconStore::for_test(dir.path().join("app-icons"));
+        let name = store.store(b"icon").unwrap();
+        let now = Utc::now();
+        let app = ClipboardApp {
+            id: "running".into(),
+            name: "Running".into(),
+            icon_file: Some(name.clone()),
+            platform: Platform::Windows,
+            created_at: now,
+            updated_at: now,
+        };
+        let cache = RwLock::new(HashMap::from([(app.id.clone(), app)]));
+        assert_eq!(cached_icon_files(&cache), HashSet::from([name.clone()]));
+        assert!(cached_app_with_icon(&cache, &store, "running").is_some());
+
+        std::fs::remove_file(store.icon_path(&name)).unwrap();
+        assert!(cached_app_with_icon(&cache, &store, "running").is_none());
+        assert_eq!(store.store(b"icon").unwrap(), name);
+        assert!(cached_app_with_icon(&cache, &store, "running").is_some());
+
+        cache.write().unwrap().get_mut("running").unwrap().icon_file = None;
+        assert!(cached_icon_files(&cache).is_empty());
+        assert!(cached_app_with_icon(&cache, &store, "running").is_none());
     }
 }

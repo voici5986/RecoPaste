@@ -46,7 +46,7 @@ fn current_platform() -> Platform {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        compile_error!("EcoPaste only supports macOS and Windows")
+        compile_error!("RecoPaste only supports macOS and Windows")
     }
 }
 
@@ -697,7 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn default_sensitive_settings_collect_and_mark_token_text() {
+    fn default_sensitive_settings_do_not_collect_token_text() {
         let (_d, s) = store();
         let item = build_item_with_settings(
             &s,
@@ -706,10 +706,9 @@ mod tests {
             &Sensitive::default(),
             false,
         )
-        .unwrap()
         .unwrap();
 
-        assert!(item.is_sensitive);
+        assert!(item.is_none());
     }
 
     #[test]
@@ -778,7 +777,7 @@ mod tests {
             content_hash(ClipboardKind::Image, &item.content)
         );
         // 原图确实落盘。
-        assert!(s.origin_path(&item.content).exists());
+        assert!(s.origin_path(&item.content).unwrap().exists());
     }
 
     #[test]
@@ -817,6 +816,7 @@ mod tests {
         assert!(item.is_none());
         assert!(!s
             .origin_path(&format!("{}.png", blake3::hash(&bytes).to_hex()))
+            .unwrap()
             .exists());
     }
 
@@ -856,7 +856,7 @@ mod tests {
     struct TempDir(std::path::PathBuf);
     impl TempDir {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("ecopaste-ingest-{}", uuid::Uuid::new_v4()));
+            let p = std::env::temp_dir().join(format!("recopaste-ingest-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&p).unwrap();
             Self(p)
         }

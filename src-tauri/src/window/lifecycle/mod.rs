@@ -15,11 +15,11 @@ pub use descriptor::{descriptor_for, descriptors, RetainPolicy};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::core::events::{WINDOW_BEFORE_DESTROY_EVENT, WINDOW_LIFECYCLE_EVENT};
 use crate::settings::SettingsStore;
 
 /// 非剪贴板窗口隐藏空闲超过此时长后销毁 WebView。
@@ -147,11 +147,6 @@ impl RuntimeState {
         !self.dirty_owners.is_empty() || !self.keepalive_leases.is_empty()
     }
 }
-
-/// 生命周期事件名。与 `window://visibility` 并存：visibility 只表达布尔可见性，
-/// lifecycle 表达完整阶段。
-const WINDOW_LIFECYCLE_EVENT: &str = "window://lifecycle";
-const WINDOW_BEFORE_DESTROY_EVENT: &str = "window://before-destroy";
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -479,20 +474,14 @@ pub fn rebuild_fn(label: &str) -> Option<fn(&AppHandle) -> crate::core::Result<(
 
 /// 启动一次性剪贴板窗口 dormant 计时器。捕获进入隐藏态时的 `generation`，到点回主线程校验。
 fn schedule_clipboard_dormant(app: &AppHandle, label: &str, generation: u64) {
-    let app = app.clone();
     let label = label.to_owned();
 
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs(CLIPBOARD_DORMANT_SECS));
-
-        let main_app = app.clone();
-        let main_label = label.clone();
-        if let Err(err) = app.run_on_main_thread(move || {
-            try_enter_dormant(&main_app, &main_label, generation);
-        }) {
-            log::warn!("main dormant main-thread dispatch failed for {label}: {err}");
-        }
-    });
+    schedule_main_thread_after(
+        app,
+        Duration::from_secs(CLIPBOARD_DORMANT_SECS),
+        "enter clipboard dormant",
+        move |main_app| try_enter_dormant(&main_app, &label, generation),
+    );
 }
 
 /// 计时器到点的 dormant 判定：剪贴板窗口仍隐藏且代次未变才进入 dormant。
@@ -518,22 +507,16 @@ fn try_enter_dormant(app: &AppHandle, label: &str, generation: u64) {
 }
 
 /// 启动一次性空闲销毁计时器。捕获进入隐藏态时的 `generation`，到点回主线程校验后销毁。
-/// 用独立线程 + `thread::sleep`（与 `preview.rs` 同模式），不依赖 async runtime。
+/// 计时由 app supervisor 跟踪，退出信号会唤醒并取消等待。
 fn schedule_idle_destroy(app: &AppHandle, label: &str, generation: u64, timeout_secs: u64) {
-    let app = app.clone();
     let label = label.to_owned();
 
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs(timeout_secs));
-
-        let main_app = app.clone();
-        let main_label = label.clone();
-        if let Err(err) = app.run_on_main_thread(move || {
-            try_destroy_idle(&main_app, &main_label, generation);
-        }) {
-            log::warn!("idle destroy main-thread dispatch failed for {label}: {err}");
-        }
-    });
+    schedule_main_thread_after(
+        app,
+        Duration::from_secs(timeout_secs),
+        "idle destroy",
+        move |main_app| try_destroy_idle(&main_app, &label, generation),
+    );
 }
 
 /// 计时器到点的销毁判定（主线程）：代次未变且仍处于 HiddenWarm 才进入 DestroyPending，
@@ -592,18 +575,52 @@ fn emit_before_destroy(app: &AppHandle, label: &str, generation: u64) {
 
 /// 销毁前宽限到期后回主线程完成最终校验与释放。
 fn schedule_destroy_after_deadline(app: &AppHandle, label: &str, generation: u64) {
-    let app = app.clone();
     let label = label.to_owned();
 
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(BEFORE_DESTROY_DEADLINE_MS));
+    schedule_main_thread_after(
+        app,
+        Duration::from_millis(BEFORE_DESTROY_DEADLINE_MS),
+        "finish idle destroy",
+        move |main_app| finish_destroy_idle(&main_app, &label, generation),
+    );
+}
+
+fn schedule_main_thread_after(
+    app: &AppHandle,
+    delay: Duration,
+    operation: &'static str,
+    action: impl FnOnce(AppHandle) + Send + 'static,
+) {
+    let Some(supervisor) = app.try_state::<crate::core::supervisor::AppSupervisor>() else {
+        return;
+    };
+    let supervisor = supervisor.inner().clone();
+    let mut shutdown = supervisor.subscribe();
+    let app = app.clone();
+
+    supervisor.spawn(operation, async move {
+        if crate::core::supervisor::race_cancelled(&mut shutdown, tokio::time::sleep(delay))
+            .await
+            .is_none()
+        {
+            return;
+        }
+
+        if shutdown.is_shutdown_requested() {
+            return;
+        }
 
         let main_app = app.clone();
-        let main_label = label.clone();
         if let Err(err) = app.run_on_main_thread(move || {
-            finish_destroy_idle(&main_app, &main_label, generation);
+            if main_app
+                .try_state::<crate::core::supervisor::AppSupervisor>()
+                .is_some_and(|supervisor| supervisor.is_shutdown_requested())
+            {
+                return;
+            }
+            action(main_app);
         }) {
-            log::warn!("finish destroy main-thread dispatch failed for {label}: {err}");
+            log::warn!("{operation} main-thread dispatch failed: {err}");
         }
     });
 }
@@ -644,7 +661,10 @@ fn finish_destroy_idle(app: &AppHandle, label: &str, generation: u64) {
 
     // 销毁前落盘几何，重建时可恢复上次位置与尺寸。
     if let Err(err) = super::state::save_window_state(app, label) {
-        log::warn!("save window state before idle destroy failed for {label}: {err}");
+        log::warn!(
+            "save window state before idle destroy failed for {label}: {}",
+            crate::core::logging::root_cause(&err)
+        );
     }
 
     // nspanel 的 to_panel 用 object_setClass 把 NSWindow 改成动态生成的 panel 子类，再额外

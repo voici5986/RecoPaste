@@ -83,6 +83,26 @@ pub async fn delete_unreferenced_apps(pool: &SqlitePool, ids: &[String]) -> Resu
     Ok(deleted)
 }
 
+/// 仅修复仍指向旧图标的已知应用，不覆盖并发捕获写入的新引用。
+pub(crate) async fn repair_icon(
+    pool: &SqlitePool,
+    id: &str,
+    previous: Option<&str>,
+    next: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE clipboard_apps SET icon_file = ?, updated_at = ? WHERE id = ? AND icon_file IS ?",
+    )
+    .bind(next)
+    .bind(Utc::now())
+    .bind(id)
+    .bind(previous)
+    .execute(pool)
+    .await
+    .context("failed to repair clipboard app icon")?;
+    Ok(())
+}
+
 /// upsert：id 已存在则只刷新 name / icon_file / updated_at；不存在则全量插入。
 /// 显式分两路而非依赖 `INSERT OR REPLACE`：后者会重置 created_at 与（潜在的）外键级联。
 pub async fn upsert_app(pool: &SqlitePool, app: &ClipboardApp) -> Result<()> {

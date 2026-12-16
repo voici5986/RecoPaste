@@ -1,7 +1,6 @@
 //! Windows drag-out 实现。
 //!
-//! - **文件**（`start_drag_files`）：直接复用 `drag` crate v2.1.1
-//!   （`IDataObject(CF_HDROP)` + `DoDragDrop`），稳定且自带 `IDragSourceHelper` 预览。
+//! - **文件**：使用 Shell 文件数据对象提供 CF_HDROP 和原生拖拽预览。
 //! - **文本 / 富文本**（`start_drag_text`）：自实现 `IDataObject`，支持
 //!   `CF_UNICODETEXT` + `CF_HTML`（注册名 "HTML Format"）+ `Rich Text Format`，
 //!   接收方按偏好选格式（Word 优先 RTF，浏览器优先 HTML，纯文本退回 plain）。
@@ -21,10 +20,10 @@ use std::path::PathBuf;
 use std::sync::{Once, OnceLock};
 
 use tauri::WebviewWindow;
-use windows::core::{implement, Error as WinError, HRESULT, HSTRING, PCWSTR};
+use windows::core::{implement, Error as WinError, Ref, BOOL, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
-    BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
-    E_NOTIMPL, OLE_E_ADVISENOTSUPPORTED, S_OK,
+    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, E_NOTIMPL,
+    OLE_E_ADVISENOTSUPPORTED, S_OK,
 };
 use windows::Win32::System::Com::{
     IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DVASPECT_CONTENT,
@@ -48,9 +47,7 @@ static CF_RTF: OnceLock<u16> = OnceLock::new();
 
 fn ensure_ole_init() {
     OLE_INIT.call_once(|| unsafe {
-        // 与 drag-rs 一致：传 Some(null_mut)。windows v0.52 的 OleInitialize 签名为
-        // Option<*mut c_void>；进程级一次性初始化，全程不 Uninitialize。
-        let _ = OleInitialize(Some(std::ptr::null_mut()));
+        let _ = OleInitialize(None);
     });
 }
 
@@ -138,7 +135,7 @@ unsafe fn clone_hglobal_medium(src: &STGMEDIUM) -> windows::core::Result<STGMEDI
     let size = GlobalSize(src_handle);
     let src_ptr = GlobalLock(src_handle) as *const u8;
     if src_ptr.is_null() {
-        return Err(WinError::new(E_NOTIMPL, HSTRING::new()));
+        return Err(WinError::from_hresult(E_NOTIMPL));
     }
 
     let new_handle = match GlobalAlloc(GMEM_FIXED, size) {
@@ -183,7 +180,7 @@ impl Drop for StoredEntry {
     }
 }
 
-#[implement(IDataObject)]
+#[implement(IDataObject, Agile = false)]
 struct RichDataObject {
     /// UTF-16 with trailing NUL，CF_UNICODETEXT 用。
     text_utf16: Vec<u16>,
@@ -247,12 +244,12 @@ impl RichDataObject {
                 return bytes_to_stgmedium(b);
             }
         }
-        Err(WinError::new(DV_E_FORMATETC, HSTRING::new()))
+        Err(WinError::from_hresult(DV_E_FORMATETC))
     }
 }
 
 #[allow(non_snake_case)]
-impl IDataObject_Impl for RichDataObject {
+impl IDataObject_Impl for RichDataObject_Impl {
     fn GetData(&self, pformatetc: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
         if let Some(cf) = self.supported_format(pformatetc) {
             return self.alloc_for(cf);
@@ -264,13 +261,13 @@ impl IDataObject_Impl for RichDataObject {
         let req = unsafe {
             match pformatetc.as_ref() {
                 Some(f) => *f,
-                None => return Err(WinError::new(DV_E_FORMATETC, HSTRING::new())),
+                None => return Err(WinError::from_hresult(DV_E_FORMATETC)),
             }
         };
         let extras = self
             .extras
             .lock()
-            .map_err(|_| WinError::new(E_NOTIMPL, HSTRING::new()))?;
+            .map_err(|_| WinError::from_hresult(E_NOTIMPL))?;
         for entry in extras.iter() {
             if entry.format.cfFormat == req.cfFormat
                 && (entry.format.tymed & req.tymed) != 0
@@ -279,10 +276,10 @@ impl IDataObject_Impl for RichDataObject {
                 if entry.medium.tymed == TYMED_HGLOBAL.0 as u32 {
                     return unsafe { clone_hglobal_medium(&entry.medium) };
                 }
-                return Err(WinError::new(DV_E_FORMATETC, HSTRING::new()));
+                return Err(WinError::from_hresult(DV_E_FORMATETC));
             }
         }
-        Err(WinError::new(DV_E_FORMATETC, HSTRING::new()))
+        Err(WinError::from_hresult(DV_E_FORMATETC))
     }
 
     fn GetDataHere(
@@ -290,7 +287,7 @@ impl IDataObject_Impl for RichDataObject {
         _pformatetc: *const FORMATETC,
         _pmedium: *mut STGMEDIUM,
     ) -> windows::core::Result<()> {
-        Err(WinError::new(E_NOTIMPL, HSTRING::new()))
+        Err(WinError::from_hresult(E_NOTIMPL))
     }
 
     fn QueryGetData(&self, pformatetc: *const FORMATETC) -> HRESULT {
@@ -328,24 +325,24 @@ impl IDataObject_Impl for RichDataObject {
         // Shell helper 总是 fRelease=TRUE：把 medium 所有权转给我们，由 StoredEntry::drop 释放。
         // fRelease=FALSE 极少见，简单起见拒绝（Shell helper 不会走这条）。
         if !frelease.as_bool() {
-            return Err(WinError::new(E_NOTIMPL, HSTRING::new()));
+            return Err(WinError::from_hresult(E_NOTIMPL));
         }
         let format = unsafe {
             match pformatetc.as_ref() {
                 Some(f) => *f,
-                None => return Err(WinError::new(E_NOTIMPL, HSTRING::new())),
+                None => return Err(WinError::from_hresult(E_NOTIMPL)),
             }
         };
         let medium = unsafe {
             match pmedium.as_ref() {
                 Some(m) => std::ptr::read(m),
-                None => return Err(WinError::new(E_NOTIMPL, HSTRING::new())),
+                None => return Err(WinError::from_hresult(E_NOTIMPL)),
             }
         };
         let mut extras = self
             .extras
             .lock()
-            .map_err(|_| WinError::new(E_NOTIMPL, HSTRING::new()))?;
+            .map_err(|_| WinError::from_hresult(E_NOTIMPL))?;
         // 同格式覆盖：先删旧的（Drop 会 ReleaseStgMedium）。
         extras.retain(|e| {
             !(e.format.cfFormat == format.cfFormat && e.format.dwAspect == format.dwAspect)
@@ -356,24 +353,24 @@ impl IDataObject_Impl for RichDataObject {
 
     fn EnumFormatEtc(&self, _dwdirection: u32) -> windows::core::Result<IEnumFORMATETC> {
         // 不实现枚举：多数接收方先 QueryGetData 探测，不依赖 enumerator。
-        Err(WinError::new(E_NOTIMPL, HSTRING::new()))
+        Err(WinError::from_hresult(E_NOTIMPL))
     }
 
     fn DAdvise(
         &self,
         _pformatetc: *const FORMATETC,
         _advf: u32,
-        _padvsink: Option<&IAdviseSink>,
+        _padvsink: Ref<'_, IAdviseSink>,
     ) -> windows::core::Result<u32> {
-        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, HSTRING::new()))
+        Err(WinError::from_hresult(OLE_E_ADVISENOTSUPPORTED))
     }
 
     fn DUnadvise(&self, _dwconnection: u32) -> windows::core::Result<()> {
-        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, HSTRING::new()))
+        Err(WinError::from_hresult(OLE_E_ADVISENOTSUPPORTED))
     }
 
     fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
-        Err(WinError::new(OLE_E_ADVISENOTSUPPORTED, HSTRING::new()))
+        Err(WinError::from_hresult(OLE_E_ADVISENOTSUPPORTED))
     }
 }
 
@@ -381,7 +378,7 @@ impl IDataObject_Impl for RichDataObject {
 struct DropSource;
 
 #[allow(non_snake_case)]
-impl IDropSource_Impl for DropSource {
+impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
         if fescapepressed.as_bool() {
             DRAGDROP_S_CANCEL
@@ -414,46 +411,147 @@ pub fn start_drag_text(
     super::windows_ghost::install_for_window(window);
 
     let data_object: IDataObject = RichDataObject::new(plain, html, rtf).into();
-    let drop_source: IDropSource = DropSource.into();
-
-    let mut out = DROPEFFECT::default();
-    let hr = unsafe { DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut out) };
-
-    if hr == DRAGDROP_S_DROP {
-        log::debug!("drag-out text finished: Dropped");
-    } else {
-        log::debug!("drag-out text finished: {hr:?}");
-    }
-
-    Ok(())
+    drag_copy(&data_object)
 }
 
-/// 启动一次文件 drag-out。直接转发到 `drag` crate（其 `CF_HDROP` 实现稳定），
-/// 仅做参数适配与错误包装。
+/// 文件和文本只允许复制，用户取消拖动也算正常结束。
+fn drag_copy(data_object: &IDataObject) -> Result<()> {
+    let drop_source: IDropSource = DropSource.into();
+    let mut out = DROPEFFECT::default();
+    unsafe { DoDragDrop(data_object, &drop_source, DROPEFFECT_COPY, &mut out) }
+        .ok()
+        .map_err(|err| AppError::Clipboard(err.to_string()))
+}
+
+/// 使用 Shell 的数据对象，保留资源管理器和第三方接收方需要的文件格式。
 pub fn start_drag_files(
     window: &WebviewWindow,
     paths: Vec<PathBuf>,
     preview_png: Option<Vec<u8>>,
 ) -> Result<()> {
-    use drag::{DragItem, Image, Options};
-
+    ensure_ole_init();
     super::windows_ghost::install_for_window(window);
 
-    let image = match preview_png {
-        Some(bytes) => Image::Raw(bytes),
-        None => Image::File(paths[0].clone()),
+    let data = file_data_object(&paths)?;
+    if let Some(bytes) = preview_png {
+        if let Err(err) = set_drag_preview(&data, &bytes) {
+            log::debug!("drag preview unavailable: {err}");
+        }
+    }
+    drag_copy(&data)
+}
+
+/// Shell 在创建数组时复制 PIDL。中途解析失败时也必须释放之前分配的列表。
+fn file_data_object(paths: &[PathBuf]) -> anyhow::Result<IDataObject> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        BHID_DataObject, Common::ITEMIDLIST, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
     };
 
-    drag::start_drag(
-        window,
-        DragItem::Files(paths),
-        image,
-        |result, _cursor| {
-            log::debug!("drag-out files finished: {result:?}");
-        },
-        Options::default(),
-    )
-    .map_err(|err| AppError::Clipboard(format!("drag-out failed: {err}")))?;
+    struct Pidl(*mut ITEMIDLIST);
+    impl Drop for Pidl {
+        fn drop(&mut self) {
+            unsafe { CoTaskMemFree(Some(self.0.cast())) };
+        }
+    }
 
+    let mut ids = Vec::with_capacity(paths.len());
+    for path in paths {
+        let absolute = std::path::absolute(path)?;
+        let wide: Vec<_> = absolute.as_os_str().encode_wide().chain(once(0)).collect();
+        let mut id = std::ptr::null_mut();
+        unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut id, 0, None)? };
+        ids.push(Pidl(id));
+    }
+
+    let pointers: Vec<_> = ids.iter().map(|id| id.0.cast_const()).collect();
+    unsafe {
+        let items = SHCreateShellItemArrayFromIDLists(&pointers)?;
+        Ok(items.BindToHandler(None, &BHID_DataObject)?)
+    }
+}
+
+/// Shell 预览要求预乘透明度的 BGRA 像素。成功后位图所有权交给拖拽助手。
+fn set_drag_preview(data: &IDataObject, bytes: &[u8]) -> anyhow::Result<()> {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, SHDRAGIMAGE};
+
+    let mut pixels =
+        image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let scale = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+        pixel.0 = [scale(b), scale(g), scale(r), a];
+    }
+    let size = SIZE {
+        cx: pixels.width().try_into()?,
+        cy: pixels.height().try_into()?,
+    };
+    unsafe {
+        let helper: IDragSourceHelper =
+            CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
+        let bitmap = CreateBitmap(size.cx, size.cy, 1, 32, Some(pixels.as_ptr().cast()));
+        anyhow::ensure!(!bitmap.is_invalid(), "could not create drag bitmap");
+        let preview = SHDRAGIMAGE {
+            sizeDragImage: size,
+            hbmpDragImage: bitmap,
+            ..Default::default()
+        };
+        if let Err(err) = helper.InitializeFromBitmap(&preview, data) {
+            let _ = DeleteObject(bitmap.into());
+            return Err(err.into());
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Ole::{OleUninitialize, CF_HDROP};
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+    #[test]
+    fn shell_drag_keeps_unicode_paths_and_file_order() {
+        unsafe { OleInitialize(None).unwrap() };
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = [
+                dir.path().join("文件 一.txt"),
+                dir.path().join("second.txt"),
+            ];
+            for path in &paths {
+                std::fs::write(path, []).unwrap();
+            }
+            let data = file_data_object(&paths).unwrap();
+            assert!(set_drag_preview(&data, b"invalid").is_err());
+            set_drag_preview(&data, include_bytes!("../../assets/logo.png")).unwrap();
+            let format = FORMATETC {
+                cfFormat: CF_HDROP.0,
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+                ..Default::default()
+            };
+            unsafe {
+                let mut medium = data.GetData(&format).unwrap();
+                let drop = HDROP(medium.u.hGlobal.0);
+                assert_eq!(DragQueryFileW(drop, u32::MAX, None), 2);
+                for (index, path) in paths.iter().enumerate() {
+                    let mut buffer = [0u16; 1024];
+                    let len = DragQueryFileW(drop, index as u32, Some(&mut buffer));
+                    let received = String::from_utf16(&buffer[..len as usize]).unwrap();
+                    assert_eq!(
+                        std::fs::canonicalize(received).unwrap(),
+                        path.canonicalize().unwrap()
+                    );
+                }
+                ReleaseStgMedium(&mut medium);
+            }
+            assert!(file_data_object(&[paths[0].clone(), dir.path().join("missing.txt")]).is_err());
+        }
+        unsafe { OleUninitialize() };
+    }
 }

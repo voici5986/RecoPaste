@@ -16,13 +16,12 @@
 //! 必须在拥有窗口的线程（= Tauri 主线程）上调用——`RegisterDragDrop` /
 //! `RevokeDragDrop` 都有线程亲和性。
 
-use std::ffi::c_void;
 use std::iter::once;
 use std::sync::{Mutex, OnceLock};
 
 use tauri::WebviewWindow;
-use windows::core::{implement, ComInterface, IUnknown, Interface, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, POINTL};
+use windows::core::{implement, IUnknown, Interface, Ref, BOOL, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, POINTL};
 use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Ole::{
     IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop, DROPEFFECT,
@@ -35,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetPropW};
 /// 文档化于多个 MS 内部头文件 / Shell sample，世面上的 drop target wrapper 都依赖这个约定。
 const PROP_DROP_TARGET: &str = "OleDropTargetInterface";
 
-#[implement(IDropTarget)]
+#[implement(IDropTarget, Agile = false)]
 struct ForwardingDropTarget {
     inner: IDropTarget,
     helper: IDropTargetHelper,
@@ -43,10 +42,10 @@ struct ForwardingDropTarget {
 }
 
 #[allow(non_snake_case)]
-impl IDropTarget_Impl for ForwardingDropTarget {
+impl IDropTarget_Impl for ForwardingDropTarget_Impl {
     fn DragEnter(
         &self,
-        pdataobj: Option<&IDataObject>,
+        pdataobj: Ref<'_, IDataObject>,
         grfkeystate: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
@@ -54,6 +53,7 @@ impl IDropTarget_Impl for ForwardingDropTarget {
         unsafe {
             let p = POINT { x: pt.x, y: pt.y };
             let effect = *pdweffect;
+            let pdataobj = pdataobj.as_ref();
             let _ = self.helper.DragEnter(self.hwnd, pdataobj, &p, effect);
 
             self.inner.DragEnter(pdataobj, grfkeystate, *pt, pdweffect)
@@ -85,7 +85,7 @@ impl IDropTarget_Impl for ForwardingDropTarget {
 
     fn Drop(
         &self,
-        pdataobj: Option<&IDataObject>,
+        pdataobj: Ref<'_, IDataObject>,
         grfkeystate: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
@@ -93,6 +93,7 @@ impl IDropTarget_Impl for ForwardingDropTarget {
         unsafe {
             let p = POINT { x: pt.x, y: pt.y };
             let effect = *pdweffect;
+            let pdataobj = pdataobj.as_ref();
             let _ = self.helper.Drop(pdataobj, &p, effect);
 
             self.inner.Drop(pdataobj, grfkeystate, *pt, pdweffect)
@@ -122,14 +123,12 @@ pub fn install_for_window(window: &WebviewWindow) {
     let Ok(raw_hwnd) = window.hwnd() else {
         return;
     };
-    // Tauri 暴露的 HWND 来自更新版 `windows` crate（内部是 *mut c_void），
-    // 我们这里依赖的是 windows 0.52（HWND 内部是 isize）——按裸指针的整数值平转换即可。
-    let hwnd = HWND(raw_hwnd.0 as isize);
+    let hwnd = HWND(raw_hwnd.0);
 
     unsafe {
         try_wrap_hwnd(hwnd);
         // EnumChildWindows 默认会遍历整棵后代树（不仅是直接子窗）。
-        let _ = EnumChildWindows(hwnd, Some(enum_child_proc), LPARAM(0));
+        let _ = EnumChildWindows(Some(hwnd), Some(enum_child_proc), LPARAM(0));
     }
 
     let mut installed = GHOST_INSTALL_RESULT.lock().unwrap();
@@ -151,14 +150,11 @@ extern "system" fn enum_child_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
 unsafe fn try_wrap_hwnd(hwnd: HWND) {
     let prop_w: Vec<u16> = PROP_DROP_TARGET.encode_utf16().chain(once(0)).collect();
     let handle = GetPropW(hwnd, PCWSTR(prop_w.as_ptr()));
-    if handle.is_invalid() || handle.0 == 0 {
+    if handle.is_invalid() {
         return;
     }
 
-    let raw = handle.0 as *mut c_void;
-    if raw.is_null() {
-        return;
-    }
+    let raw = handle.0;
 
     // 已经包装过的 inner 不要再二次包装（每个 inner 只允许出现一次）。
     {

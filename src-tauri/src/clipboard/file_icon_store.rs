@@ -11,6 +11,7 @@ use anyhow::Context;
 use blake3::Hasher;
 use tauri::AppHandle;
 
+use crate::core::logging::safe_path_basename;
 use crate::core::Result;
 
 const FILE_ICONS_DIR: &str = "file-icons";
@@ -70,9 +71,14 @@ fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create file-icons dir {parent:?}"))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create file-icons dir {}",
+                safe_path_basename(parent)
+            )
+        })?;
     }
-    std::fs::write(path, bytes).with_context(|| format!("failed to write file icon {path:?}"))?;
+    std::fs::write(path, bytes)
+        .with_context(|| format!("failed to write file icon {}", safe_path_basename(path)))?;
     Ok(())
 }

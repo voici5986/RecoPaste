@@ -8,9 +8,7 @@
 //! - macOS：自实现于 [`macos`]，vendor 自 `drag` v2.1.1 但解耦了预览图像素与显示尺寸——
 //!   `drag` crate 用 `NSImage::size()` 原样作显示尺寸，高分辨率 PNG 飞起来就有那么大；
 //!   我们固定 `NSImage::setSize(POINT_SIZE)`。
-//! - Windows：文件复用 `drag` crate（`IDataObject(CF_HDROP)` + `DoDragDrop`）；
-//!   文本自实现于 [`windows`]（`drag` 的 `DragItem::Data` 在 Windows 是 dummy 实现，
-//!   永远拖一个 "./" 目录而不是真实数据）。
+//! - Windows：由 Shell 构造文件数据对象，文本实现多格式 `IDataObject`，共用 OLE 拖放。
 //!
 //! 线程模型：
 //! - macOS：`beginDraggingSession` 必须在主线程。命令层用 `app.run_on_main_thread` 派发。

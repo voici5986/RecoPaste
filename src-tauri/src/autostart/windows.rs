@@ -25,8 +25,9 @@ impl PlatformAutostart {
             .set_windows_enable_mode(WindowsEnableMode::CurrentUser);
 
         let inner = builder.build().map_err(|err| {
+            let err = super::app_error(err);
             log::error!("autostart init: build AutoLaunch failed: {err}");
-            AppError::Other(anyhow::anyhow!("{err}"))
+            err
         })?;
 
         Ok(Self { inner })
@@ -34,8 +35,9 @@ impl PlatformAutostart {
 
     pub(super) fn is_enabled(&self) -> Result<bool> {
         self.inner.is_enabled().map_err(|err| {
+            let err = super::app_error(err);
             log::error!("autostart is_enabled failed: {err}");
-            AppError::Other(anyhow::anyhow!("{err}"))
+            err
         })
     }
 
@@ -46,8 +48,9 @@ impl PlatformAutostart {
             }
 
             return self.inner.enable().map_err(|err| {
+                let err = super::app_error(err);
                 log::error!("autostart enable failed: {err}");
-                AppError::Other(anyhow::anyhow!("{err}"))
+                err
             });
         }
 
@@ -105,6 +108,10 @@ fn cleanup_current_user_run_entry(app_name: &str) -> Result<()> {
 
 fn cleanup_windows_run_entries(app_name: &str) -> Result<()> {
     cleanup_current_user_run_entry(app_name)?;
+    // 普通用户不能写 HKLM。没有旧版系统启动项时无需申请写权限。
+    if !system_run_entry_exists(app_name)? {
+        return Ok(());
+    }
     cleanup_system_run_entry(app_name)
         .map_err(|err| registry_app_error("remove system autostart entry", err))
 }
@@ -141,11 +148,13 @@ fn cleanup_startup_approved_entry(root_key: &windows_registry::Key, app_name: &s
 }
 
 fn registry_error_is_access_denied(err: &windows_result::Error) -> bool {
-    err.code() == windows_result::HRESULT::from_win32(WIN32_ERROR_ACCESS_DENIED)
+    err.code()
+        == windows_result::HRESULT::from(windows_result::WIN32_ERROR(WIN32_ERROR_ACCESS_DENIED))
 }
 
 fn registry_error_is_file_not_found(err: &windows_result::Error) -> bool {
-    err.code() == windows_result::HRESULT::from_win32(WIN32_ERROR_FILE_NOT_FOUND)
+    err.code()
+        == windows_result::HRESULT::from(windows_result::WIN32_ERROR(WIN32_ERROR_FILE_NOT_FOUND))
 }
 
 fn registry_app_error(action: &str, err: windows_result::Error) -> AppError {

@@ -63,26 +63,55 @@ fn kind_tag(kind: ClipboardKind) -> &'static str {
     }
 }
 
-/// 入库主入口：按 `item.content_hash` 去重。
-/// 命中已有记录 → 复用 [`increment_item_use_count`] 累加并刷新 `updated_at`，不插入新行；
-/// 未命中 → 调用 [`insert_item`] 插入。返回生效行 id 与是否去重。
+/// 入库主入口：按 `item.content_hash` 原子去重。
+///
+/// 唯一索引与单条 `INSERT ... ON CONFLICT DO UPDATE` 共同保证并发监听下
+/// 不会产生重复行，也不会丢失 `use_count` 增量。
 pub async fn upsert_item(pool: &SqlitePool, item: &ClipboardItem) -> Result<UpsertResult> {
-    if let Some(existing) = find_item_by_content_hash(pool, &item.content_hash).await? {
-        increment_item_use_count(pool, &existing.id).await?;
-        return Ok(UpsertResult {
-            id: existing.id,
-            deduplicated: true,
-        });
-    }
+    let now = Utc::now();
+    let effective_id: String = sqlx::query_scalar(
+        "INSERT INTO clipboard_items \
+         (id, kind, sub_kind, group_id, source_app_id, content, content_hash, search_text, \
+          summary, file_types, size, width, height, use_count, is_favorite, is_pinned, is_sensitive, platform, note, \
+          created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(content_hash) DO UPDATE \
+         SET use_count = clipboard_items.use_count + 1, updated_at = excluded.updated_at \
+         RETURNING id",
+    )
+    .bind(item.id.as_str())
+    .bind(item.kind)
+    .bind(item.sub_kind)
+    .bind(item.group_id.as_deref())
+    .bind(item.source_app_id.as_deref())
+    .bind(item.content.as_str())
+    .bind(item.content_hash.as_str())
+    .bind(item.search_text.as_deref())
+    .bind(item.summary.as_deref())
+    .bind(item.file_types.as_deref())
+    .bind(item.size)
+    .bind(item.width)
+    .bind(item.height)
+    .bind(item.use_count)
+    .bind(item.is_favorite)
+    .bind(item.is_pinned)
+    .bind(item.is_sensitive)
+    .bind(item.platform)
+    .bind(item.note.as_deref())
+    .bind(item.created_at)
+    .bind(now)
+    .fetch_one(pool)
+    .await
+    .context("failed to atomically upsert clipboard item")?;
 
-    insert_item(pool, item).await?;
     Ok(UpsertResult {
-        id: item.id.clone(),
-        deduplicated: false,
+        deduplicated: effective_id != item.id,
+        id: effective_id,
     })
 }
 
-/// 按 `content_hash` 查最近一条同内容记录（命中 `idx_clipboard_items_content_hash` 索引）。
+/// 按 `content_hash` 查最近一条同内容记录（命中唯一索引）。
+#[cfg(test)]
 pub async fn find_item_by_content_hash(
     pool: &SqlitePool,
     hash: &str,
@@ -101,6 +130,7 @@ pub async fn find_item_by_content_hash(
 }
 
 /// 插入一条剪贴板记录（不做去重；去重请走 [`upsert_item`]）。
+#[cfg(test)]
 pub async fn insert_item(pool: &SqlitePool, item: &ClipboardItem) -> Result<()> {
     sqlx::query(
         "INSERT INTO clipboard_items \
@@ -566,6 +596,8 @@ mod tests {
     use crate::db::models::{ClipboardGroup, ClipboardKind, Platform};
     use crate::db::test_support::memory_pool;
     use chrono::DateTime;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use tempfile::tempdir;
 
     fn sample_item(id: &str) -> ClipboardItem {
         let ts = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
@@ -684,6 +716,133 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_upserts_keep_one_row_and_count_each_use() {
+        let temp = tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(temp.path().join("concurrent.sqlite"))
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let first = sample_item("first");
+        let mut duplicate = sample_item("second");
+        duplicate.content = first.content.clone();
+        duplicate.content_hash = first.content_hash.clone();
+
+        let (left, right) =
+            tokio::join!(upsert_item(&pool, &first), upsert_item(&pool, &duplicate));
+
+        assert!(left.is_ok());
+        assert!(right.is_ok());
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clipboard_items")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let stored = find_item_by_content_hash(&pool, &first.content_hash)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.use_count, 2);
+    }
+
+    #[tokio::test]
+    async fn migration_collapses_existing_duplicate_hashes_before_unique_index() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0001_init.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO clipboard_groups (id, name, icon, created_at, updated_at)
+                     VALUES ('a', 'A', '', '1', '1'), ('b', 'B', '', '2', '2')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let first = sample_item("duplicate-a");
+        let duplicate = sample_item("duplicate-b");
+        let hash = first.content_hash.clone();
+        let mut legacy_item = first.clone();
+        legacy_item.id = "duplicate-a".to_owned();
+        legacy_item.use_count = 4;
+        legacy_item.is_favorite = false;
+        legacy_item.note = Some("z-first".into());
+        legacy_item.group_id = Some("a".into());
+        let mut duplicate = duplicate;
+        duplicate.id = "duplicate-b".to_owned();
+        duplicate.content = legacy_item.content.clone();
+        duplicate.content_hash = hash.clone();
+        duplicate.use_count = 3;
+        duplicate.is_favorite = true;
+        duplicate.note = Some("second".into());
+        duplicate.group_id = Some("b".into());
+        duplicate.updated_at += chrono::Duration::seconds(1);
+        insert_item(&pool, &legacy_item).await.unwrap();
+        insert_item(&pool, &duplicate).await.unwrap();
+        let mut repeated = legacy_item.clone();
+        repeated.id = "duplicate-c".into();
+        repeated.group_id = None;
+        repeated.updated_at += chrono::Duration::seconds(2);
+        insert_item(&pool, &repeated).await.unwrap();
+
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0002_unique_clipboard_content_hash.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM clipboard_items WHERE content_hash = ?")
+                .bind(&hash)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 1);
+
+        let use_count: i64 =
+            sqlx::query_scalar("SELECT use_count FROM clipboard_items WHERE content_hash = ?")
+                .bind(&hash)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(use_count, 11);
+        let merged = find_item_by_id(&pool, &legacy_item.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(merged.note.as_deref(), Some("z-first\nsecond"));
+        assert_eq!(merged.group_id.as_deref(), Some("b"));
+        assert_eq!(merged.updated_at, repeated.updated_at);
+        assert!(insert_item(&pool, &duplicate).await.is_err());
+        let matches: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM clipboard_items_fts WHERE clipboard_items_fts MATCH 'second'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(matches, 1);
+
+        let favorite: bool =
+            sqlx::query_scalar("SELECT is_favorite FROM clipboard_items WHERE content_hash = ?")
+                .bind(&hash)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(favorite);
     }
 
     #[test]

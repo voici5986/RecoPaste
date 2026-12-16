@@ -15,15 +15,17 @@ mod menu;
 mod mouse;
 mod settings;
 mod shortcut;
+mod storage;
 mod tray;
-mod update;
 mod window;
 
 use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    admin::handle_startup_auto_elevation();
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    admin::handle_startup_auto_elevation(&context.config().identifier);
 
     // Webview target 把日志回灌到前端 devtools console，只在 dev 启用；
     // 生产环境只落 LogDir 文件；Stdout 仅在 debug 启用，避免 Windows Release stdout 缓冲区阻塞，也避免向用户的 webview console 喷日志。
@@ -45,6 +47,8 @@ pub fn run() {
         } else {
             log::LevelFilter::Info
         })
+        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+        .max_file_size(40_000)
         .targets(log_targets)
         .build();
 
@@ -57,7 +61,10 @@ pub fn run() {
                         path,
                         backup::BackupReceiveSource::OpenFile,
                     ) {
-                        log::error!("receive backup from second instance failed: {err:?}");
+                        log::error!(
+                            "receive backup from second instance failed: {}",
+                            crate::core::logging::root_cause(&err)
+                        );
                     }
                     return;
                 }
@@ -69,7 +76,10 @@ pub fn run() {
                 }
 
                 if let Err(err) = show_default_foreground_window(app_handle) {
-                    log::error!("show foreground window on second instance failed: {err:?}");
+                    log::error!(
+                        "show foreground window on second instance failed: {}",
+                        crate::core::logging::root_cause(&err)
+                    );
                 }
             },
         ))
@@ -80,19 +90,9 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_plugin_macos_permissions::init());
 
-    let updater_plugin = match std::env::var("TAURI_UPDATER_PUBLIC_KEY")
-        .or_else(|_| std::env::var("TAURI_SIGNING_PUBLIC_KEY"))
-    {
-        Ok(pubkey) if !pubkey.trim().is_empty() => {
-            tauri_plugin_updater::Builder::new().pubkey(pubkey).build()
-        }
-        _ => tauri_plugin_updater::Builder::new().build(),
-    };
-
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(updater_plugin)
         .plugin(core::prevent_default::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_run_as_admin_status,
@@ -144,15 +144,13 @@ pub fn run() {
             commands::get_window_lifecycle_snapshot,
             commands::open_preference_with_highlight,
             commands::take_pending_preference_highlight,
-            commands::open_update_window,
             commands::open_onboarding,
             commands::set_onboarding_step,
             commands::finish_onboarding,
-            commands::detect_legacy_data,
-            commands::import_legacy_data,
             commands::show_taskbar_icon,
             commands::position_window,
             commands::set_clipboard_window_pinned,
+            commands::get_clipboard_window_pinned,
             commands::set_clipboard_window_auto_hide_suspended,
             commands::set_clipboard_window_editing,
             commands::show_clipboard_preview,
@@ -175,11 +173,6 @@ pub fn run() {
             commands::open_preference_directory,
             commands::get_autostart,
             commands::set_autostart,
-            commands::get_update_status,
-            commands::check_for_updates,
-            commands::download_update,
-            commands::install_update,
-            commands::skip_update_version,
             menu::clipboard_item::popup_clipboard_item_menu,
         ])
         .on_menu_event(|app, event| {
@@ -188,56 +181,81 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
+            backup::recover_pending_overwrite_import(&handle)?;
+            handle.manage(core::supervisor::AppSupervisor::new());
+
+            crate::core::paths::allow_resource_assets(&handle)?;
+
             // macOS：plugin 必须在 to_panel 前注册。
             #[cfg(target_os = "macos")]
             window::macos::register_plugin(&handle);
 
-            let window_state_store = window::WindowStateStore::new(&handle).map_err(|err| {
-                log::error!("window state store initialization failed: {err:?}");
-                err
+            let window_state_store = window::WindowStateStore::new(&handle).inspect_err(|err| {
+                log::error!(
+                    "window state store initialization failed: {}",
+                    crate::core::logging::root_cause(err)
+                );
             })?;
             handle.manage(window_state_store);
 
             handle.manage(window::lifecycle::WindowLifecycleManager::new());
-            update::init(&handle);
 
-            let settings = settings::init(&handle).map_err(|err| {
-                log::error!("settings initialization failed: {err:?}");
-                err
+            settings::init(&handle).inspect_err(|err| {
+                log::error!(
+                    "settings initialization failed: {}",
+                    crate::core::logging::root_cause(err)
+                );
             })?;
 
             let handle_db = handle.clone();
             tauri::async_runtime::block_on(async move {
-                let pool = db::init(&handle_db).await.map_err(|err| {
-                    log::error!("database initialization failed: {err:?}");
-                    err
+                let pool = db::init(&handle_db).await.inspect_err(|err| {
+                    log::error!(
+                        "database initialization failed: {}",
+                        crate::core::logging::root_cause(err)
+                    );
                 })?;
+                backup::recover_pending_merge_import_settings(&handle_db, &pool).await?;
                 handle_db.manage(db::DatabaseState::new(pool));
                 clipboard::init(&handle_db)?;
                 Ok::<_, anyhow::Error>(())
             })?;
+            let settings = handle.state::<settings::SettingsStore>().snapshot();
 
-            shortcut::init(&handle, &settings.shortcuts).map_err(|err| {
-                log::error!("global shortcut initialization failed: {err:?}");
-                err
+            shortcut::init(&handle, &settings.shortcuts).inspect_err(|err| {
+                log::error!(
+                    "global shortcut initialization failed: {}",
+                    crate::core::logging::root_cause(err)
+                );
             })?;
 
-            autostart::init(&handle).map_err(|err| {
-                log::error!("autostart initialization failed: {err:?}");
-                err
+            autostart::init(&handle).inspect_err(|err| {
+                log::error!(
+                    "autostart initialization failed: {}",
+                    crate::core::logging::root_cause(err)
+                );
             })?;
             if let Err(err) = autostart::sync_enabled(&handle, settings.general.auto_start) {
-                log::warn!("autostart setting sync failed: {err}");
+                log::warn!(
+                    "autostart setting sync failed: {}",
+                    crate::core::logging::root_cause(&err)
+                );
             }
 
             if let Err(err) = tray::init(&handle, &settings) {
-                log::error!("tray initialization failed: {err:?}");
+                log::error!(
+                    "tray initialization failed: {}",
+                    crate::core::logging::root_cause(&err)
+                );
             }
 
             // 平台剪贴板窗口初始化：macOS 转 NSPanel
             #[cfg(target_os = "macos")]
             if let Err(err) = window::macos::setup_clipboard_panel(&handle) {
-                log::error!("setup clipboard NSPanel failed: {err:?}");
+                log::error!(
+                    "setup clipboard NSPanel failed: {}",
+                    crate::core::logging::root_cause(&err)
+                );
             }
 
             menu::clipboard_item::init(&handle);
@@ -247,13 +265,14 @@ pub fn run() {
 
             if !settings.onboarding.completed {
                 if let Err(err) = window::open_onboarding(&handle) {
-                    log::error!("open onboarding window failed: {err:?}");
+                    log::error!(
+                        "open onboarding window failed: {}",
+                        crate::core::logging::root_cause(&err)
+                    );
                 }
             }
 
-            update::schedule_auto_check(&handle);
-
-            // Windows 冷启动文件关联：第一个实例从自身启动参数里取 `.ecopastebak` 路径。
+            // Windows 冷启动文件关联：第一个实例从自身启动参数里取 `.recopastebak` 路径。
             // 已运行时双击由 `single_instance` 回调处理；此处覆盖应用未启动时双击的冷启动场景，
             // 否则路径会被丢弃——程序被唤起但偏好窗口不弹。macOS 走 `RunEvent::Opened`，不经此路。
             #[cfg(target_os = "windows")]
@@ -264,7 +283,10 @@ pub fn run() {
                     path,
                     backup::BackupReceiveSource::OpenFile,
                 ) {
-                    log::error!("receive backup from launch args failed: {err:?}");
+                    log::error!(
+                        "receive backup from launch args failed: {}",
+                        crate::core::logging::root_cause(&err)
+                    );
                 }
             }
 
@@ -277,7 +299,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|app_handle, event| {
             // macOS 冷启动文件关联：`RunEvent::Ready` 早于系统投递的 `Opened`（多数情况），
@@ -326,11 +348,64 @@ pub fn run() {
                 }
             }
 
-            // 退出前保存所有窗口几何，兜住「调整大小后不关窗直接退出」的场景。
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                window::save_all_window_states(app_handle);
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                if app_handle
+                    .try_state::<core::supervisor::AppSupervisor>()
+                    .is_some_and(|supervisor| !supervisor.is_shutdown_complete())
+                {
+                    api.prevent_exit();
+                    begin_app_shutdown(app_handle, code.unwrap_or(0));
+                }
             }
         });
+}
+
+/// Keeps the main event loop running while native workers and accepted ingest finish.
+pub(crate) fn begin_app_shutdown(app_handle: &tauri::AppHandle, exit_code: i32) {
+    let supervisor = app_handle
+        .state::<core::supervisor::AppSupervisor>()
+        .inner()
+        .clone();
+    if supervisor.is_shutdown_requested() {
+        return;
+    }
+
+    window::save_all_window_states(app_handle);
+
+    let ingest = app_handle
+        .try_state::<clipboard::IngestCoordinator>()
+        .map(|state| state.inner().clone());
+    if let Some(ingest) = &ingest {
+        ingest.stop_accepting();
+    }
+
+    if !supervisor.request_shutdown() {
+        return;
+    }
+
+    shortcut::shutdown();
+
+    #[cfg(target_os = "windows")]
+    {
+        keyboard::shutdown();
+        mouse::shutdown();
+    }
+
+    let app_handle = app_handle.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(ingest) = ingest {
+            ingest.stop_and_drain().await;
+        }
+
+        supervisor.drain().await;
+        supervisor.complete_shutdown();
+
+        if exit_code == tauri::RESTART_EXIT_CODE {
+            app_handle.request_restart();
+        } else {
+            app_handle.exit(exit_code);
+        }
+    });
 }
 
 fn show_default_foreground_window(app_handle: &tauri::AppHandle) -> core::Result<()> {

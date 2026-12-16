@@ -17,7 +17,7 @@ use crate::window::{self, CLIPBOARD_WINDOW_LABEL, PREFERENCE_WINDOW_LABEL};
 #[cfg(target_os = "windows")]
 mod win_v;
 
-pub const CONFLICT_EVENT: &str = "shortcut://conflict";
+pub use crate::core::events::SHORTCUT_CONFLICT_EVENT as CONFLICT_EVENT;
 const RESUME_DEBOUNCE: Duration = Duration::from_millis(160);
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +79,12 @@ impl ShortcutPause {
 pub fn init(app: &AppHandle, shortcuts: &Shortcuts) -> Result<()> {
     app.manage(ShortcutManager::default());
     apply(app, shortcuts)
+}
+
+/// Stops native shortcut hooks before the app-level task supervisor drains workers.
+pub fn shutdown() {
+    #[cfg(target_os = "windows")]
+    win_v::shutdown();
 }
 
 /// 暂停所有已注册的全局快捷键；用于前端录入快捷键期间避免旧绑定被触发。

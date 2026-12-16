@@ -1,37 +1,34 @@
 //! 剪贴板相关命令：手动重新读取、解析图片路径。供前端按需触发。
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::clipboard::query::{
+    self, build_clipboard_app_view, build_clipboard_preview_payload, enrich_clipboard_item,
+    resolve_file_icon_path, ClipboardAppView, ClipboardPreviewPayload, FileIconResult,
+};
 use crate::clipboard::{
     add_app_from_path, build_item_with_settings, delete_unreferenced_apps, detect_frontmost,
-    materialize_source, persist_and_notify, refresh_running_apps, sanitize_css_color, AppIconStore,
-    AppsRegistry, ClipboardReader, FileIconStore, ImageStore, WritebackGuard,
+    materialize_source, persist_and_notify, refresh_running_apps, AppIconStore, AppsRegistry,
+    ClipboardReader, FileIconStore, ImageStore, WritebackGuard,
 };
+use crate::core::events::{CLIPBOARD_GROUPS_UPDATED_EVENT, CLIPBOARD_UPDATED_EVENT};
 use crate::core::{AppError, Result};
 use crate::db::items::{
     clear_items, find_item_by_id, find_item_for_list_by_id, increment_item_use_count,
 };
 use crate::db::models::{
-    ClipboardAction, ClipboardApp, ClipboardGroup, ClipboardItem, ClipboardItemPage,
-    ClipboardItemQuery, ClipboardKind, ClipboardSubKind, FileEntry, Platform,
+    ClipboardGroup, ClipboardItem, ClipboardItemPage, ClipboardItemQuery, ClipboardKind,
 };
 use crate::db::DatabaseState;
 use crate::settings::SettingsStore;
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
-
-/// 与前端 `src/constants/events.ts` 的 `TAURI_EVENT.CLIPBOARD_UPDATED` 一一对应。
-const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
-
-/// 与前端 `src/constants/events.ts` 的 `TAURI_EVENT.CLIPBOARD_GROUPS_UPDATED` 一一对应。
-const CLIPBOARD_GROUPS_UPDATED_EVENT: &str = "clipboard-groups://updated";
 
 const DEFAULT_CLIPBOARD_GROUP_ICON: &str = "i-lets-icons:folder";
 const MAX_GROUP_NAME_CHARS: usize = 32;
@@ -80,10 +77,17 @@ pub async fn read_clipboard(
     app_icon_store: State<'_, AppIconStore>,
     registry: State<'_, AppsRegistry>,
 ) -> Result<Option<ReadClipboardResult>> {
+    let Some(_permit) = app
+        .state::<crate::clipboard::IngestCoordinator>()
+        .try_start()
+    else {
+        return Ok(None);
+    };
+
     // 先在同步段抓前台应用 + 读取剪贴板。
-    // 注意：手动「重新读取」时前台应用就是 EcoPaste 自己，不像 OS 监听场景能拿到原应用——
+    // 注意：手动「重新读取」时前台应用就是 RecoPaste 自己，不像 OS 监听场景能拿到原应用——
     // 这里仍保留探测：若用户在外部应用复制后立刻命令式触发，多少能捕获到正确来源；
-    // 命中我们自己也无害（apps 表只是多记一条「EcoPaste」）。
+    // 命中我们自己也无害（apps 表只是多记一条「RecoPaste」）。
     let (item_opt, source) = {
         let source = detect_frontmost();
         let reader = ClipboardReader::new()?;
@@ -136,7 +140,7 @@ pub async fn get_clipboard_image_path(
     file_name: String,
     thumbnail: bool,
 ) -> Result<String> {
-    validate_image_file_name(&file_name)?;
+    ImageStore::validate_file_name(&file_name)?;
 
     let path = if thumbnail {
         let store = store.inner().clone();
@@ -144,7 +148,7 @@ pub async fn get_clipboard_image_path(
             .await
             .map_err(|err| AppError::Clipboard(format!("thumbnail task join failed: {err}")))??
     } else {
-        store.origin_path(&file_name)
+        store.origin_path(&file_name)?
     };
 
     path.to_str()
@@ -159,7 +163,7 @@ pub async fn get_clipboard_app_icon_path(
     store: State<'_, AppIconStore>,
     file_name: String,
 ) -> Result<String> {
-    validate_image_file_name(&file_name)?;
+    ImageStore::validate_file_name(&file_name)?;
     store
         .icon_path(&file_name)
         .to_str()
@@ -188,9 +192,9 @@ pub async fn save_clipboard_image_to_file(
         ));
     }
 
-    validate_image_file_name(&item.content)?;
+    ImageStore::validate_file_name(&item.content)?;
 
-    let source = store.origin_path(&item.content);
+    let source = store.origin_path(&item.content)?;
     if !source.is_file() {
         return Err(AppError::Clipboard("image file does not exist".to_owned()));
     }
@@ -212,7 +216,10 @@ pub async fn save_clipboard_image_to_file(
             dialog = dialog.set_directory(download_dir);
         }
         Err(err) => {
-            log::warn!("resolve download directory for image save failed: {err}");
+            log::warn!(
+                "resolve download directory for image save failed: {}",
+                crate::core::logging::root_cause(&err)
+            );
         }
     }
 
@@ -238,66 +245,6 @@ pub async fn save_clipboard_image_to_file(
         .ok_or_else(|| AppError::Clipboard("save path is not valid utf-8".to_owned()))
 }
 
-/// `get_file_icon_path` 的返回：icon 绝对路径 + 文件当前是否存在于磁盘。
-/// 前端据 `exists = false` 给已删除的文件显示弱化样式 / 提示。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileIconResult {
-    /// icon 文件磁盘绝对路径；抽取失败 / 路径已删除且未缓存时为 `None`。
-    pub icon_path: Option<String>,
-    /// 当前路径是否仍存在于磁盘。
-    pub exists: bool,
-}
-
-/// 偏好页来源应用列表项：在 DB 模型基础上补齐前端可直接渲染的 icon 绝对路径。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClipboardAppView {
-    pub id: String,
-    pub name: String,
-    pub icon_file: Option<String>,
-    pub icon_path: Option<String>,
-    pub platform: Platform,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-const PREVIEW_FILE_ENTRY_LIMIT: usize = 64;
-
-/// 预览窗口专用 payload：只暴露 Content Viewer 渲染所需的归一化字段。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClipboardPreviewPayload {
-    pub id: String,
-    pub kind: ClipboardKind,
-    pub sub_kind: Option<ClipboardSubKind>,
-    pub updated_at: DateTime<Utc>,
-    /// 预览窗口展示用纯文本。HTML / RTF 条目返回 `search_text`，不返回富文本源。
-    pub text: Option<String>,
-    pub image_path: Option<String>,
-    pub image_width: Option<i64>,
-    pub image_height: Option<i64>,
-    pub size: Option<i64>,
-    pub is_sensitive: bool,
-    pub image_exists: bool,
-    pub files: Vec<ClipboardPreviewFileEntry>,
-    pub total_files: usize,
-}
-
-/// 预览窗口里的单个文件条目，比列表卡片保留更多文件并带上 size。
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClipboardPreviewFileEntry {
-    pub path: String,
-    pub name: String,
-    pub is_dir: bool,
-    pub is_image: bool,
-    pub exists: bool,
-    pub size: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub icon_path: Option<String>,
-}
-
 /// 获取文件类型 icon 的磁盘绝对路径，供前端 FilesCard 渲染。
 ///
 /// 懒加载：缓存 miss 时，若路径存在则抽取 icon 并缓存；路径已删除则 `iconPath = None`（前端显示弱化态）。
@@ -311,11 +258,7 @@ pub async fn get_file_icon_path(
     index: usize,
 ) -> Result<FileIconResult> {
     let pool = db.pool().await;
-    let (icon_path, exists) =
-        resolve_file_icon_path(&pool, &file_icon_store, &path, file_types.as_deref(), index)
-            .await?;
-
-    Ok(FileIconResult { icon_path, exists })
+    resolve_file_icon_path(&pool, &file_icon_store, &path, file_types.as_deref(), index).await
 }
 
 /// 读取单条剪贴板记录的完整预览 payload。
@@ -527,26 +470,19 @@ pub async fn list_clipboard_items(
 ) -> Result<ClipboardItemPage> {
     let pool = db.pool().await;
     let q = query.unwrap_or_default();
-    let (mut items, total) = crate::db::items::query_items_page(&pool, &q).await?;
-    let now = Local::now();
     let settings = app.state::<SettingsStore>().snapshot();
     let file_entry_limit = settings.clipboard.display.file_entry_limit();
     let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
-    for item in &mut items {
-        attach_image_thumbnail_path(&image_store, item).await?;
-        attach_source_app_icon_path(&app_icon_store, item);
-        attach_file_entries(&pool, &file_icon_store, item, file_entry_limit).await?;
-        attach_color_preview(item);
-        attach_display_created_at(item, &now);
-        redact_sensitive_list_item(item, redact_sensitive);
-        item.available_actions = compute_available_actions(item);
-    }
-    let has_more = q.offset + (items.len() as i64) < total;
-    Ok(ClipboardItemPage {
-        list: items,
-        total,
-        has_more,
-    })
+    query::list_clipboard_items(
+        &pool,
+        &image_store,
+        &app_icon_store,
+        &file_icon_store,
+        &q,
+        file_entry_limit,
+        redact_sensitive,
+    )
+    .await
 }
 
 /// 单条查询命令：监听到 `clipboard://updated` 后前端按 id 拉单条，
@@ -569,222 +505,25 @@ pub async fn get_clipboard_item(
         let settings = app.state::<SettingsStore>().snapshot();
         let file_entry_limit = settings.clipboard.display.file_entry_limit();
         let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
-        attach_image_thumbnail_path(&image_store, item).await?;
-        attach_source_app_icon_path(&app_icon_store, item);
-        attach_file_entries(&pool, &file_icon_store, item, file_entry_limit).await?;
-        attach_color_preview(item);
-        attach_display_created_at(item, &Local::now());
-        redact_sensitive_list_item(item, redact_sensitive);
-        item.available_actions = compute_available_actions(item);
+        enrich_clipboard_item(
+            &pool,
+            &image_store,
+            &app_icon_store,
+            &file_icon_store,
+            item,
+            file_entry_limit,
+            redact_sensitive,
+        )
+        .await?;
     }
     Ok(item)
-}
-
-/// 为 image 条目补齐缩略图绝对路径，前端可直接渲染。
-/// 历史脏数据（非 `<hash>.png`）或缩略图生成失败时降级为 `None`，不影响列表返回。
-async fn attach_image_thumbnail_path(store: &ImageStore, item: &mut ClipboardItem) -> Result<()> {
-    if item.kind != ClipboardKind::Image {
-        return Ok(());
-    }
-
-    if validate_image_file_name(&item.content).is_err() {
-        item.image_thumbnail_path = None;
-        return Ok(());
-    }
-
-    let file_name = item.content.clone();
-    let thumb_path = store.thumbnail_path(&file_name);
-    let thumb_exists = thumb_path.exists();
-
-    let immediate_path = if thumb_exists {
-        thumb_path
-    } else {
-        store.origin_path(&file_name)
-    };
-
-    item.image_thumbnail_path = immediate_path.to_str().map(str::to_owned);
-
-    // 缩略图不存在时后台异步预热，避免把大图缩放阻塞在列表/单条查询的返回路径上。
-    if !thumb_exists {
-        let store = store.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if let Err(err) = store.ensure_thumbnail(&file_name) {
-                log::warn!("ensure image thumbnail failed for {:?}: {err}", file_name);
-            }
-        });
-    }
-
-    Ok(())
-}
-
-/// 把 `clipboard_apps.icon_file` 解析为磁盘绝对路径写回 [`ClipboardItem::source_app_icon_path`]，
-/// utf-8 转换失败时直接置 `None`（前端可降级到首字母占位）。
-fn attach_source_app_icon_path(store: &AppIconStore, item: &mut ClipboardItem) {
-    item.source_app_icon_path = item
-        .source_app_icon_file
-        .as_deref()
-        .and_then(|name| store.icon_path(name).to_str().map(str::to_owned));
-}
-
-/// 把来源应用 DB 模型转换为偏好页列表可直接渲染的视图模型。
-fn build_clipboard_app_view(store: &AppIconStore, app: ClipboardApp) -> ClipboardAppView {
-    let icon_path = app
-        .icon_file
-        .as_deref()
-        .and_then(|name| store.icon_path(name).to_str().map(str::to_owned));
-
-    ClipboardAppView {
-        id: app.id,
-        name: app.name,
-        icon_file: app.icon_file,
-        icon_path,
-        platform: app.platform,
-        created_at: app.created_at,
-        updated_at: app.updated_at,
-    }
-}
-
-/// 仅当 `sub_kind = Color` 时，把 `summary`（或 `content` 兜底）规范化为可信 CSS 颜色串
-/// 写入 `color_preview`，前端无需再自行校验即可塞 `style.background`。
-fn attach_color_preview(item: &mut ClipboardItem) {
-    if item.sub_kind != Some(ClipboardSubKind::Color) {
-        return;
-    }
-
-    let source = item.summary.as_deref().unwrap_or(&item.content);
-    item.color_preview = sanitize_css_color(source);
-}
-
-/// 按当前设置对敏感文本列表项返回脱敏摘要，避免前端列表暴露完整凭据。
-fn redact_sensitive_list_item(item: &mut ClipboardItem, redact_sensitive: bool) {
-    if !redact_sensitive || !item.is_sensitive || item.kind != ClipboardKind::Text {
-        return;
-    }
-
-    if let Some(summary) = item.summary.as_mut() {
-        *summary = mask_sensitive_text(summary);
-    }
-    item.color_preview = None;
-}
-
-/// 生成敏感文本遮罩：每行保留头尾少量字符，中间以星号替换。
-fn mask_sensitive_text(text: &str) -> String {
-    text.split('\n')
-        .map(mask_sensitive_line)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// 遮罩单行敏感文本；短文本全量替换，长文本保留前后 4 个字符。
-fn mask_sensitive_line(line: &str) -> String {
-    const VISIBLE_EDGE_CHARS: usize = 4;
-    const MAX_MASK_CHARS: usize = 8;
-
-    let chars: Vec<char> = line.chars().collect();
-    let len = chars.len();
-    if len == 0 {
-        return String::new();
-    }
-    if len <= VISIBLE_EDGE_CHARS * 2 {
-        return "*".repeat(len);
-    }
-
-    let head = chars[..VISIBLE_EDGE_CHARS].iter().collect::<String>();
-    let tail = chars[len - VISIBLE_EDGE_CHARS..].iter().collect::<String>();
-    let mask_len = (len - VISIBLE_EDGE_CHARS * 2).min(MAX_MASK_CHARS);
-
-    [head, "*".repeat(mask_len), tail].concat()
-}
-
-/// 返回预览 payload 的文本子类型；脱敏展示时敏感内容强制按纯文本展示。
-fn preview_sub_kind(item: &ClipboardItem, redact_sensitive: bool) -> Option<ClipboardSubKind> {
-    if redact_sensitive && item.is_sensitive && item.kind == ClipboardKind::Text {
-        return None;
-    }
-
-    item.sub_kind
-}
-
-/// 返回预览窗口展示用文本；HTML / RTF 使用 OS 提供的纯文本表示，避免前端渲染富文本源。
-fn preview_text(item: &ClipboardItem, redact_sensitive: bool) -> String {
-    let source = match item.sub_kind {
-        Some(ClipboardSubKind::Html | ClipboardSubKind::Rtf) => {
-            item.search_text.as_deref().unwrap_or(&item.content)
-        }
-        _ => &item.content,
-    };
-
-    if redact_sensitive && item.is_sensitive {
-        return mask_sensitive_text(source);
-    }
-
-    source.to_owned()
-}
-
-/// 把 `created_at`（UTC）按本地时区做三档展示格式化：
-/// 今天 → `HH:mm:ss`，今年内 → `MM-DD HH:mm`，跨年 → `YYYY-MM-DD HH:mm`。
-/// `now` 由调用方在批处理外取一次，避免列表内逐条 syscall。
-fn attach_display_created_at(item: &mut ClipboardItem, now: &chrono::DateTime<Local>) {
-    let local = item.created_at.with_timezone(&Local);
-    let today = now.date_naive() == local.date_naive();
-    let same_year = now.year() == local.year();
-
-    item.display_created_at = if today {
-        local.format("%H:%M").to_string()
-    } else if same_year {
-        local.format("%m-%d %H:%M").to_string()
-    } else {
-        local.format("%Y-%m-%d %H:%M").to_string()
-    };
-}
-
-/// 按 `kind` / `sub_kind` 计算右键菜单可用动作，按建议展示顺序返回。
-/// 前端只负责把每个动作映射成 `MenuItemOptions`（文案 + 快捷键），
-/// 不再自行判定「能否打开链接 / 是否文件可揭示」等业务规则。
-fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAction> {
-    let mut actions = Vec::with_capacity(10);
-
-    actions.push(ClipboardAction::Paste);
-
-    match item.kind {
-        ClipboardKind::Text => actions.push(ClipboardAction::PasteAsPlainText),
-        ClipboardKind::Files => actions.push(ClipboardAction::PasteAsPath),
-        ClipboardKind::Image => {}
-    }
-
-    actions.push(ClipboardAction::Copy);
-    if item.kind == ClipboardKind::Image {
-        actions.push(ClipboardAction::SaveImage);
-    }
-
-    match item.sub_kind {
-        Some(ClipboardSubKind::Url) => actions.push(ClipboardAction::OpenLink),
-        Some(ClipboardSubKind::Email) => actions.push(ClipboardAction::SendEmail),
-        _ => {}
-    }
-
-    let can_reveal =
-        item.kind == ClipboardKind::Files || item.sub_kind == Some(ClipboardSubKind::Path);
-    if can_reveal {
-        #[cfg(target_os = "macos")]
-        actions.push(ClipboardAction::RevealInFinder);
-        #[cfg(target_os = "windows")]
-        actions.push(ClipboardAction::RevealInExplorer);
-    }
-
-    actions.push(ClipboardAction::ToggleFavorite);
-    actions.push(ClipboardAction::TogglePinned);
-    actions.push(ClipboardAction::EditNote);
-    actions.push(ClipboardAction::Delete);
-
-    actions
 }
 
 /// 生成图片另存为对话框默认文件名。
 fn default_saved_image_file_name(item: &ClipboardItem) -> String {
     let local = item.created_at.with_timezone(&Local);
 
-    format!("EcoPaste-image-{}.png", local.format("%Y%m%d-%H%M%S"))
+    format!("RecoPaste-image-{}.png", local.format("%Y%m%d-%H%M%S"))
 }
 
 /// 保存文件对话框会短暂转移焦点；期间暂停剪贴板窗口失焦/外部点击自动隐藏。
@@ -804,273 +543,6 @@ impl Drop for ClipboardAutoHideSuspendGuard {
     }
 }
 
-/// 为 files 条目按设置组装前若干项 [`FileEntry`]：
-/// 路径 / 文件名 / 目录标记 / 图片标记 / icon 绝对路径，前端直接渲染。
-/// 非 files 条目或无路径时保持 `file_entries = None`。
-async fn attach_file_entries(
-    pool: &SqlitePool,
-    store: &FileIconStore,
-    item: &mut ClipboardItem,
-    limit: usize,
-) -> Result<()> {
-    if item.kind != ClipboardKind::Files {
-        return Ok(());
-    }
-
-    let paths: Vec<&str> = item
-        .content
-        .split('\n')
-        .filter(|p| !p.is_empty())
-        .take(limit)
-        .collect();
-    if paths.is_empty() {
-        return Ok(());
-    }
-
-    let types: Vec<&str> = item
-        .file_types
-        .as_deref()
-        .unwrap_or("")
-        .split(',')
-        .collect();
-
-    let mut entries = Vec::with_capacity(paths.len());
-    for (index, path) in paths.iter().enumerate() {
-        let (icon_path, exists) =
-            resolve_file_icon_path(pool, store, path, item.file_types.as_deref(), index).await?;
-        let is_dir = types.get(index).copied() == Some("d");
-        let name = std::path::Path::new(path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| (*path).to_owned());
-        let is_image = !is_dir && is_image_path(path);
-
-        entries.push(FileEntry {
-            path: (*path).to_owned(),
-            name,
-            is_dir,
-            is_image,
-            exists,
-            icon_path,
-        });
-    }
-
-    item.file_entries = Some(entries);
-    item.files_preview_kind = Some(match item.file_entries.as_deref() {
-        Some([only]) if only.is_image && only.exists => {
-            crate::db::models::FilesPreviewKind::ImagePreview
-        }
-        _ => crate::db::models::FilesPreviewKind::List,
-    });
-    Ok(())
-}
-
-/// 将完整 `ClipboardItem` 转为预览窗口的轻量数据模型。
-async fn build_clipboard_preview_payload(
-    pool: &SqlitePool,
-    image_store: &ImageStore,
-    file_icon_store: &FileIconStore,
-    item: ClipboardItem,
-    redact_sensitive: bool,
-) -> Result<ClipboardPreviewPayload> {
-    let mut text = None;
-    let mut image_path = None;
-    let mut image_exists = false;
-    let mut files = Vec::new();
-    let mut total_files = 0;
-
-    match item.kind {
-        ClipboardKind::Text => {
-            text = Some(preview_text(&item, redact_sensitive));
-        }
-        ClipboardKind::Image => {
-            validate_image_file_name(&item.content)?;
-            let path = image_store.origin_path(&item.content);
-            image_exists = path.exists();
-            image_path = Some(path_to_string(&path, "image path")?);
-        }
-        ClipboardKind::Files => {
-            total_files = count_file_paths(&item.content);
-            files = build_preview_file_entries(pool, file_icon_store, &item).await?;
-        }
-    }
-    let preview_sub_kind = preview_sub_kind(&item, redact_sensitive);
-
-    Ok(ClipboardPreviewPayload {
-        id: item.id,
-        kind: item.kind,
-        sub_kind: preview_sub_kind,
-        updated_at: item.updated_at,
-        text,
-        image_path,
-        image_width: item.width,
-        image_height: item.height,
-        size: item.size,
-        is_sensitive: item.is_sensitive,
-        image_exists,
-        files,
-        total_files,
-    })
-}
-
-/// 解析 files 类型记录中的路径列表，最多返回前 64 项以控制 IPC 与 icon 抽取成本。
-async fn build_preview_file_entries(
-    pool: &SqlitePool,
-    store: &FileIconStore,
-    item: &ClipboardItem,
-) -> Result<Vec<ClipboardPreviewFileEntry>> {
-    let paths: Vec<&str> = item
-        .content
-        .split('\n')
-        .filter(|path| !path.is_empty())
-        .take(PREVIEW_FILE_ENTRY_LIMIT)
-        .collect();
-
-    let mut entries = Vec::with_capacity(paths.len());
-    for (index, path) in paths.iter().enumerate() {
-        let (icon_path, exists) =
-            resolve_file_icon_path(pool, store, path, item.file_types.as_deref(), index).await?;
-        let path_obj = Path::new(path);
-        let is_dir = resolve_preview_file_is_dir(path_obj, item.file_types.as_deref(), index);
-        let is_image = !is_dir && is_image_path(path);
-        let size = resolve_preview_file_size(path_obj, is_dir);
-        let name = path_obj
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| (*path).to_owned());
-
-        entries.push(ClipboardPreviewFileEntry {
-            path: (*path).to_owned(),
-            name,
-            is_dir,
-            is_image,
-            exists,
-            size,
-            icon_path,
-        });
-    }
-
-    Ok(entries)
-}
-
-/// 统计 files payload 中的有效路径数量。
-fn count_file_paths(content: &str) -> usize {
-    content.split('\n').filter(|path| !path.is_empty()).count()
-}
-
-/// 解析文件是否为目录：存在时信任实时 metadata，缺失时回退到入库时保存的 file_types。
-fn resolve_preview_file_is_dir(path: &Path, file_types: Option<&str>, index: usize) -> bool {
-    if let Ok(metadata) = path.metadata() {
-        return metadata.is_dir();
-    }
-
-    file_types
-        .and_then(|types| types.split(',').nth(index))
-        .map(|file_type| file_type == "d")
-        .unwrap_or(false)
-}
-
-/// 解析普通文件大小；目录或缺失路径不显示 size。
-fn resolve_preview_file_size(path: &Path, is_dir: bool) -> Option<i64> {
-    if is_dir {
-        return None;
-    }
-
-    path.metadata().ok().map(|metadata| metadata.len() as i64)
-}
-
-/// 将本地路径转为 UTF-8 字符串，失败时返回面向用户的 clipboard 错误。
-fn path_to_string(path: &Path, label: &str) -> Result<String> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| AppError::Clipboard(format!("{label} is not valid utf-8")))
-}
-
-/// 与前端 `utils/is.ts` 的 `isImage` 同义：按扩展名（大小写不敏感）判断常见图片格式。
-fn is_image_path(path: &str) -> bool {
-    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "jpg"
-            | "jpeg"
-            | "png"
-            | "webp"
-            | "avif"
-            | "gif"
-            | "svg"
-            | "bmp"
-            | "ico"
-            | "tif"
-            | "tiff"
-            | "heic"
-            | "apng"
-    )
-}
-
-/// 解析文件 icon 路径：优先命中缓存，未命中时在路径存在的前提下抽取并落盘缓存。
-/// 返回 `(icon_path, exists)`，其中 `icon_path` 可能为 `None`（抽取失败或已删除且无缓存）。
-async fn resolve_file_icon_path(
-    pool: &SqlitePool,
-    file_icon_store: &FileIconStore,
-    path: &str,
-    file_types: Option<&str>,
-    index: usize,
-) -> Result<(Option<String>, bool)> {
-    let path_obj = Path::new(path);
-    let exists = path_obj.exists();
-    let platform = if cfg!(target_os = "macos") {
-        Platform::Macos
-    } else {
-        Platform::Windows
-    };
-
-    let is_directory = file_types
-        .and_then(|types| types.split(',').nth(index))
-        .map(|t| t == "d");
-
-    let cache_key = if is_directory == Some(true) {
-        crate::clipboard::DIR_CACHE_KEY.to_string()
-    } else {
-        // 路径存在时实时判断（覆盖入库后类型变化的情况）；已删除时按扩展名推断。
-        crate::clipboard::get_icon_cache_key(path_obj)
-    };
-
-    // DB 命中后还要确认 icon 文件仍在磁盘上：用户清缓存 / 手动删 file-icons 目录后，
-    // 表里的 <hash>.png 映射就成了死引用，落到前端 convertFileSrc 会 404。缺了就当 miss 重抽。
-    if let Some(icon_file) = crate::db::file_icons::get_icon(pool, &cache_key, platform).await? {
-        let icon_path = file_icon_store.icon_path(&icon_file);
-        if icon_path.exists() {
-            return Ok((icon_path.to_str().map(str::to_owned), exists));
-        }
-    }
-
-    if !exists {
-        return Ok((None, false));
-    }
-
-    let path_for_extract = path_obj.to_path_buf();
-    let png_bytes = tauri::async_runtime::spawn_blocking(move || {
-        crate::clipboard::icon_png(&path_for_extract, None)
-    })
-    .await
-    .map_err(|err| AppError::Clipboard(format!("icon extract task join failed: {err}")))?;
-
-    let Some(png) = png_bytes else {
-        return Ok((None, exists));
-    };
-
-    let icon_file = file_icon_store.store(&png)?;
-    crate::db::file_icons::upsert_icon(pool, &cache_key, platform, &icon_file).await?;
-
-    let icon_path = file_icon_store.icon_path(&icon_file);
-    Ok((icon_path.to_str().map(str::to_owned), exists))
-}
-
 /// 按 id 列表批量取来源应用——前端渲染卡片时一次性补齐图标/名称。
 #[tauri::command]
 pub async fn list_clipboard_apps(
@@ -1083,21 +555,8 @@ pub async fn list_clipboard_apps(
 
 /// 列出可过滤应用：DB 已知应用加上本次运行中枚举到的临时应用。
 #[tauri::command]
-pub async fn list_all_apps(
-    app_icon_store: State<'_, AppIconStore>,
-    db: State<'_, DatabaseState>,
-    registry: State<'_, AppsRegistry>,
-) -> Result<Vec<ClipboardAppView>> {
-    let pool = db.pool().await;
-    let running_apps = refresh_running_apps(registry.inner().clone()).await?;
-    let known_apps = crate::db::apps::list_all_apps(&pool).await?;
-    let mut apps = merge_clipboard_apps(known_apps, running_apps);
-
-    sort_clipboard_apps(&mut apps);
-    Ok(apps
-        .into_iter()
-        .map(|app| build_clipboard_app_view(&app_icon_store, app))
-        .collect())
+pub async fn list_all_apps(registry: State<'_, AppsRegistry>) -> Result<Vec<ClipboardAppView>> {
+    refresh_running_apps(registry.inner().clone()).await
 }
 
 /// 从用户手动选择的应用路径写入来源应用注册表。
@@ -1119,38 +578,6 @@ pub async fn delete_unreferenced_clipboard_apps(
     ids: Vec<String>,
 ) -> Result<Vec<String>> {
     delete_unreferenced_apps(registry.inner().clone(), ids).await
-}
-
-/// 合并 DB 已知应用与运行中临时应用，同 id 时保留 DB 行。
-fn merge_clipboard_apps(
-    known_apps: Vec<ClipboardApp>,
-    running_apps: Vec<ClipboardApp>,
-) -> Vec<ClipboardApp> {
-    let mut merged = HashMap::with_capacity(known_apps.len() + running_apps.len());
-
-    for app in running_apps {
-        merged.insert(app.id.clone(), app);
-    }
-    for mut app in known_apps {
-        if app.icon_file.is_none() {
-            app.icon_file = merged
-                .get(&app.id)
-                .and_then(|running| running.icon_file.clone());
-        }
-        merged.insert(app.id.clone(), app);
-    }
-
-    merged.into_values().collect()
-}
-
-/// 按名称和 id 稳定排序来源应用列表。
-fn sort_clipboard_apps(apps: &mut [ClipboardApp]) {
-    apps.sort_by(|left, right| {
-        left.name
-            .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-            .then_with(|| left.id.cmp(&right.id))
-    });
 }
 
 /// 归一化分组名称，保证持久化前去除首尾空白并限制长度。
@@ -1343,14 +770,22 @@ pub async fn toggle_clipboard_item_pinned(
 /// 行已删成功，删文件失败仅记日志、不回滚——残留文件最坏占用磁盘，不影响功能。
 #[tauri::command]
 pub async fn delete_clipboard_item(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     store: State<'_, ImageStore>,
     id: String,
 ) -> Result<()> {
+    let Some(_ingest_guard) = crate::storage::service::pause_ingest(&app).await else {
+        return Err(anyhow::anyhow!("application is shutting down").into());
+    };
     let pool = db.pool().await;
     if let Some(file_name) = crate::db::items::delete_item(&pool, &id).await? {
         if let Err(err) = store.remove(&file_name) {
-            log::warn!("remove deleted image {file_name} failed: {err}");
+            log::warn!(
+                "remove deleted image {} failed: {}",
+                crate::core::logging::safe_path_basename(std::path::Path::new(&file_name)),
+                crate::core::logging::root_cause(&err)
+            );
         }
     }
     Ok(())
@@ -1365,12 +800,19 @@ pub async fn clear_clipboard_items(
     delete_favorites: bool,
     delete_pinned: bool,
 ) -> Result<u64> {
+    let Some(_ingest_guard) = crate::storage::service::pause_ingest(&app).await else {
+        return Err(anyhow::anyhow!("application is shutting down").into());
+    };
     let pool = db.pool().await;
     let outcome = clear_items(&pool, delete_favorites, delete_pinned).await?;
 
     for file_name in &outcome.image_files {
         if let Err(err) = store.remove(file_name) {
-            log::warn!("remove cleared image {file_name} failed: {err}");
+            log::warn!(
+                "remove cleared image {} failed: {}",
+                crate::core::logging::safe_path_basename(std::path::Path::new(file_name)),
+                crate::core::logging::root_cause(&err)
+            );
         }
     }
 
@@ -1523,27 +965,15 @@ pub async fn reveal_clipboard_item(
         .map_err(|err| AppError::Clipboard(err.to_string()))
 }
 
-/// 校验图片文件名：必须是单层 `<name>.png`，不含路径分隔符 / 父目录引用。
-fn validate_image_file_name(file_name: &str) -> Result<()> {
-    let invalid = file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains("..")
-        || !file_name.ends_with(".png");
-
-    if invalid {
-        return Err(AppError::Clipboard(format!(
-            "invalid image file name: {file_name:?}"
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clipboard::query::{
+        compute_available_actions, mask_sensitive_text, preview_sub_kind, preview_text,
+        redact_sensitive_list_item,
+    };
     use crate::db::items::content_hash;
-    use crate::db::models::Platform;
+    use crate::db::models::{ClipboardAction, ClipboardSubKind, Platform};
     use chrono::Utc;
 
     fn text_item(sub_kind: Option<ClipboardSubKind>, is_sensitive: bool) -> ClipboardItem {
@@ -1785,7 +1215,7 @@ mod tests {
 
     #[test]
     fn accepts_plain_png_file_name() {
-        assert!(validate_image_file_name("abcdef0123.png").is_ok());
+        assert!(ImageStore::validate_file_name(&format!("{}.png", "a".repeat(64))).is_ok());
     }
 
     #[test]
@@ -1798,10 +1228,12 @@ mod tests {
             "sub/dir.png",
             "a/b.png",
             "/abs.png",
-            "name..png", // 含 ".." 序列，保守拒绝
+            "name..png",
+            "abcdef0123456789.png",
+            &format!("{}g.png", "a".repeat(63)),
         ] {
             assert!(
-                validate_image_file_name(bad).is_err(),
+                ImageStore::validate_file_name(bad).is_err(),
                 "should reject: {bad:?}"
             );
         }

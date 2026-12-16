@@ -7,6 +7,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
 
+use crate::core::logging::safe_path_basename;
 use crate::core::Result;
 
 const STATE_FILENAME: &str = "window-state.json";
@@ -28,18 +29,25 @@ impl WindowStateStore {
     pub fn new(app: &AppHandle) -> Result<Self> {
         let dir = crate::core::paths::state_dir(app)?;
 
-        fs::create_dir_all(&dir).with_context(|| format!("failed to create dir at {dir:?}"))?;
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create dir at {}", safe_path_basename(&dir)))?;
 
         let path = dir.join(STATE_FILENAME);
 
         let states = if path.exists() {
             match fs::read_to_string(&path) {
                 Ok(content) => serde_json::from_str(&content).unwrap_or_else(|e| {
-                    log::warn!("failed to parse window state at {path:?}, using defaults: {e}");
+                    log::warn!(
+                        "failed to parse window state file {}, using defaults: {e}",
+                        crate::core::logging::safe_path_basename(&path)
+                    );
                     HashMap::new()
                 }),
                 Err(e) => {
-                    log::warn!("failed to read window state at {path:?}, using defaults: {e}");
+                    log::warn!(
+                        "failed to read window state file {}, using defaults: {e}",
+                        crate::core::logging::safe_path_basename(&path)
+                    );
                     HashMap::new()
                 }
             }
@@ -47,7 +55,10 @@ impl WindowStateStore {
             HashMap::new()
         };
 
-        log::info!("window state store ready at {path:?}");
+        log::info!(
+            "window state store ready ({})",
+            crate::core::logging::safe_path_basename(&path)
+        );
         Ok(Self {
             path: RwLock::new(path),
             states: Mutex::new(states),
@@ -63,8 +74,12 @@ impl WindowStateStore {
         let json =
             serde_json::to_string_pretty(&*states).context("failed to serialize window states")?;
         let path = self.path();
-        fs::write(&path, json)
-            .with_context(|| format!("failed to write window state to {:?}", path))?;
+        fs::write(&path, json).with_context(|| {
+            format!(
+                "failed to write window state to {}",
+                safe_path_basename(&path)
+            )
+        })?;
         Ok(())
     }
 
@@ -79,7 +94,8 @@ impl WindowStateStore {
     /// 数据目录热切换后重新绑定窗口状态文件，并重新读取新目录里的状态。
     pub fn rebase(&self, app: &AppHandle) -> Result<()> {
         let dir = crate::core::paths::state_dir(app)?;
-        fs::create_dir_all(&dir).with_context(|| format!("failed to create dir at {dir:?}"))?;
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create dir at {}", safe_path_basename(&dir)))?;
         let path = dir.join(STATE_FILENAME);
         let next_states = load_states(&path);
 
@@ -106,11 +122,17 @@ fn load_states(path: &PathBuf) -> HashMap<String, WindowState> {
 
     match fs::read_to_string(path) {
         Ok(content) => serde_json::from_str(&content).unwrap_or_else(|e| {
-            log::warn!("failed to parse window state at {path:?}, using defaults: {e}");
+            log::warn!(
+                "failed to parse window state file {}, using defaults: {e}",
+                crate::core::logging::safe_path_basename(path)
+            );
             HashMap::new()
         }),
         Err(e) => {
-            log::warn!("failed to read window state at {path:?}, using defaults: {e}");
+            log::warn!(
+                "failed to read window state file {}, using defaults: {e}",
+                crate::core::logging::safe_path_basename(path)
+            );
             HashMap::new()
         }
     }

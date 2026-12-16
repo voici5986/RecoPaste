@@ -1,11 +1,9 @@
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::core::events::SETTINGS_UPDATED_EVENT;
 use crate::core::Result;
 use crate::settings::{Settings, SettingsStore};
 use crate::{admin, autostart, shortcut, tray, window};
-
-/// 与前端 `src/constants/events.ts` 的 `TAURI_EVENT.SETTINGS_UPDATED` 一一对应。
-const SETTINGS_UPDATED_EVENT: &str = "settings://updated";
 
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> Result<Settings> {
@@ -29,6 +27,8 @@ pub async fn resume_global_shortcuts(app: AppHandle) -> Result<()> {
 /// 若 `general.trayIcon` 或 `appearance.language` 被改动，重建托盘菜单/显隐。
 #[tauri::command]
 pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result<Settings> {
+    let (_task, _settings_guard) = super::begin_settings_update(&app).await?;
+    let settings_store = app.state::<SettingsStore>();
     let patch_obj = patch.as_object();
     let touches_shortcuts = patch_obj
         .map(|m| m.contains_key("shortcuts"))
@@ -51,7 +51,7 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
         })
         .unwrap_or(false);
 
-    let next = app.state::<SettingsStore>().update(patch)?;
+    let next = settings_store.update(patch)?;
 
     if touches_shortcuts {
         if let Err(err) = shortcut::apply(&app, &next.shortcuts) {
@@ -77,7 +77,9 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
 /// 恢复所有设置默认值，保留历史记录与资源文件。
 #[tauri::command]
 pub async fn reset_settings(app: AppHandle) -> Result<Settings> {
-    let next = app.state::<SettingsStore>().reset()?;
+    let (_task, _settings_guard) = super::begin_settings_update(&app).await?;
+    let settings_store = app.state::<SettingsStore>();
+    let next = settings_store.reset()?;
 
     apply_reset_side_effects(&app, &next);
     emit_settings_updated(&app, &next);

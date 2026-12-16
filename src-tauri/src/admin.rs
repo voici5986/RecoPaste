@@ -16,20 +16,29 @@ use crate::core::windows_args;
 use crate::core::{AppError, Result};
 
 #[cfg(target_os = "windows")]
-const ADMIN_RESTARTED_ARG: &str = "--ecopaste-admin-restarted";
+const ADMIN_RESTARTED_ARG: &str = "--recopaste-admin-restarted";
 #[cfg(target_os = "windows")]
-const TASK_NAME: &str = "EcoPasteAdmin";
+static ADMIN_TASK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// 开发环境和其他应用标识各自管理自己的任务。
+#[cfg(target_os = "windows")]
+fn admin_task_name(identifier: &str, dev: bool) -> String {
+    if dev {
+        return format!("{identifier}.dev.Admin");
+    }
+    format!("{identifier}.Admin")
+}
+
+#[cfg(target_os = "windows")]
+fn task_name() -> &'static str {
+    ADMIN_TASK
+        .get()
+        .expect("admin task name initialized before app setup")
+}
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 #[cfg(target_os = "windows")]
 const SETTINGS_FILENAME: &str = "settings.json";
-#[cfg(target_os = "windows")]
-const STORAGE_MANIFEST_FILENAME: &str = "storage.json";
-#[cfg(target_os = "windows")]
-const DEV_ENV_DIR: &str = "dev";
-#[cfg(target_os = "windows")]
-const PROD_ENV_DIR: &str = "prod";
-
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminLaunchStatus {
@@ -50,15 +59,6 @@ struct EarlySettings {
 #[serde(default, rename_all = "camelCase")]
 struct EarlyGeneral {
     run_as_admin: bool,
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StorageManifest {
-    data_dir: PathBuf,
-    environment: String,
-    version: u16,
 }
 
 pub fn status(configured: bool) -> AdminLaunchStatus {
@@ -159,34 +159,34 @@ pub fn launch_elevated_current_process() -> Result<()> {
     }
 }
 
-pub fn handle_startup_auto_elevation() {
-    #[cfg(target_os = "windows")]
-    {
-        if cfg!(debug_assertions) {
-            return;
-        }
+/// 在创建窗口前确定当前实例的计划任务和设置目录。
+#[cfg(target_os = "windows")]
+pub fn handle_startup_auto_elevation(identifier: &str) {
+    ADMIN_TASK.get_or_init(|| admin_task_name(identifier, cfg!(dev)));
+    if cfg!(debug_assertions) {
+        return;
+    }
 
-        let Ok(configured) = early_run_as_admin_enabled() else {
-            return;
-        };
-        if !configured {
-            return;
-        }
+    let Ok(configured) = early_run_as_admin_enabled(identifier) else {
+        return;
+    };
+    if !configured {
+        return;
+    }
 
-        if is_running_as_admin() {
-            if let Err(err) = create_scheduled_task() {
-                log::warn!("startup admin scheduled task sync failed: {err}");
-            }
-            return;
+    if is_running_as_admin() {
+        if let Err(err) = create_scheduled_task() {
+            log::warn!("startup admin scheduled task sync failed: {err}");
         }
+        return;
+    }
 
-        if has_admin_restart_marker() {
-            return;
-        }
+    if has_admin_restart_marker() {
+        return;
+    }
 
-        if try_launch_elevated_current_process() {
-            std::process::exit(0);
-        }
+    if try_launch_elevated_current_process() {
+        std::process::exit(0);
     }
 }
 
@@ -196,7 +196,7 @@ fn is_scheduled_task_exists() -> bool {
     use std::process::Command;
 
     let output = Command::new("schtasks")
-        .args(["/Query", "/TN", TASK_NAME])
+        .args(["/Query", "/TN", task_name()])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -213,7 +213,7 @@ fn is_scheduled_task_path_valid() -> bool {
         Err(_) => return false,
     };
     let output = Command::new("schtasks")
-        .args(["/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"])
+        .args(["/Query", "/TN", task_name(), "/FO", "LIST", "/V"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -238,14 +238,24 @@ fn create_scheduled_task() -> Result<()> {
     let action = scheduled_task_action(&exe);
 
     let _ = Command::new("schtasks")
-        .args(["/Delete", "/TN", TASK_NAME, "/F"])
+        .args(["/Delete", "/TN", task_name(), "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
     let output = Command::new("schtasks")
         .args([
-            "/Create", "/TN", TASK_NAME, "/TR", &action, "/SC", "ONCE", "/ST", "00:00", "/RL",
-            "HIGHEST", "/F",
+            "/Create",
+            "/TN",
+            task_name(),
+            "/TR",
+            &action,
+            "/SC",
+            "ONCE",
+            "/ST",
+            "00:00",
+            "/RL",
+            "HIGHEST",
+            "/F",
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -267,7 +277,7 @@ fn delete_scheduled_task() -> Result<()> {
     use std::process::Command;
 
     let _ = Command::new("schtasks")
-        .args(["/Delete", "/TN", TASK_NAME, "/F"])
+        .args(["/Delete", "/TN", task_name(), "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .context("failed to delete administrator launch task")?;
@@ -281,7 +291,7 @@ fn run_via_scheduled_task() -> bool {
     use std::process::Command;
 
     let output = Command::new("schtasks")
-        .args(["/Run", "/TN", TASK_NAME])
+        .args(["/Run", "/TN", task_name()])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -340,45 +350,30 @@ fn try_launch_with_uac() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn early_run_as_admin_enabled() -> Result<bool> {
+fn early_run_as_admin_enabled(identifier: &str) -> Result<bool> {
     let Some(base) = std::env::var_os("LOCALAPPDATA") else {
         return Ok(false);
     };
 
     let bootstrap = PathBuf::from(base)
-        .join("com.ayangweb.eco-paste")
-        .join(env_dir());
-    let data_dir = early_data_dir(&bootstrap)?;
+        .join(identifier)
+        .join(crate::core::paths::env_dir());
+    let data_dir = crate::core::paths::startup_data_dir(&bootstrap)?;
     let settings_path = data_dir.join("config").join(SETTINGS_FILENAME);
     if !settings_path.exists() {
         return Ok(false);
     }
 
-    let content = std::fs::read_to_string(&settings_path)
-        .with_context(|| format!("failed to read early settings at {settings_path:?}"))?;
+    let content = std::fs::read_to_string(&settings_path).with_context(|| {
+        format!(
+            "failed to read early settings at {}",
+            crate::core::logging::safe_path_basename(&settings_path)
+        )
+    })?;
     let settings: EarlySettings =
         serde_json::from_str(&content).context("failed to parse early settings")?;
 
     Ok(settings.general.run_as_admin)
-}
-
-#[cfg(target_os = "windows")]
-fn early_data_dir(bootstrap: &Path) -> Result<PathBuf> {
-    let default = bootstrap.to_path_buf();
-    let manifest_path = bootstrap.join(STORAGE_MANIFEST_FILENAME);
-    if !manifest_path.exists() {
-        return Ok(default);
-    }
-
-    let content = std::fs::read_to_string(&manifest_path)
-        .with_context(|| format!("failed to read storage manifest at {manifest_path:?}"))?;
-    let manifest: StorageManifest =
-        serde_json::from_str(&content).context("failed to parse storage manifest")?;
-    if manifest.version != 1 || manifest.environment != env_dir() || !manifest.data_dir.exists() {
-        return Ok(default);
-    }
-
-    Ok(manifest.data_dir)
 }
 
 #[cfg(target_os = "windows")]
@@ -413,15 +408,6 @@ fn restart_args() -> Vec<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn env_dir() -> &'static str {
-    if cfg!(dev) {
-        DEV_ENV_DIR
-    } else {
-        PROD_ENV_DIR
-    }
-}
-
-#[cfg(target_os = "windows")]
 fn wide_null(value: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
 
@@ -429,4 +415,21 @@ fn wide_null(value: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::admin_task_name;
+
+    #[test]
+    fn admin_tasks_isolate_products_and_builds() {
+        let release = admin_task_name("com.voici5986.recopaste", false);
+        assert_eq!(release, "com.voici5986.recopaste.Admin");
+        assert_ne!(release, admin_task_name("com.voici5986.recopaste", true));
+        assert_ne!(release, admin_task_name("local.example.test", false));
+        assert_ne!(
+            admin_task_name("local.example.test", true),
+            admin_task_name("local.example.test", false)
+        );
+    }
 }

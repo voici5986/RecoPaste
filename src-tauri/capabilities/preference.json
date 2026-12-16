@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Preference window permissions for selecting source-app and backup files and saving backup exports.",
+  "identifier": "preference",
+  "permissions": [
+    "core:app:allow-name",
+    "core:app:allow-version",
+    "dialog:allow-open",
+    "dialog:allow-save"
+  ],
+  "windows": ["preference"]
+}

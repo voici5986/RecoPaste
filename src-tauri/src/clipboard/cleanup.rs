@@ -19,14 +19,26 @@ const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// 启动历史清理后台任务：启动立即清理一次，之后按设置周期到点清理。
 pub fn spawn(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        run_once(&app).await;
+    let supervisor = app
+        .state::<crate::core::supervisor::AppSupervisor>()
+        .inner()
+        .clone();
+    let mut shutdown = supervisor.subscribe();
+
+    supervisor.spawn("history-cleanup", async move {
+        run_once(&app, &mut shutdown).await;
         let mut last_cleanup_at = Instant::now();
         let mut ticker = tokio::time::interval(SCHEDULER_TICK_INTERVAL);
         ticker.tick().await;
 
         loop {
-            ticker.tick().await;
+            if crate::core::supervisor::race_cancelled(&mut shutdown, ticker.tick())
+                .await
+                .is_none()
+            {
+                return;
+            }
+
             let Some(interval) = cleanup_interval(&app) else {
                 continue;
             };
@@ -35,13 +47,13 @@ pub fn spawn(app: AppHandle) {
                 continue;
             }
 
-            run_once(&app).await;
+            run_once(&app, &mut shutdown).await;
             last_cleanup_at = Instant::now();
         }
     });
 }
 
-async fn run_once(app: &AppHandle) {
+async fn run_once(app: &AppHandle, shutdown: &mut crate::core::supervisor::ShutdownSignal) {
     let history = match app.try_state::<SettingsStore>() {
         Some(store) => store.snapshot().clipboard.history,
         None => return,
@@ -54,6 +66,12 @@ async fn run_once(app: &AppHandle) {
         return;
     }
 
+    // Cancel lock/drain waits, but finish a started cleanup so DB deletion and image removal stay paired.
+    let Some(Some(_ingest_guard)) =
+        crate::core::supervisor::race_cancelled(shutdown, pause_ingest(app)).await
+    else {
+        return;
+    };
     let pool = app.state::<crate::db::DatabaseState>().pool().await;
     match cleanup_history(&pool, cutoff, max).await {
         Ok(outcome) if outcome.removed == 0 => {}
@@ -69,6 +87,15 @@ async fn run_once(app: &AppHandle) {
         }
         Err(err) => log::warn!("history cleanup failed: {err}"),
     }
+}
+
+/// Pauses new clipboard ingest and waits for accepted writes before deleting image resources.
+async fn pause_ingest(app: &AppHandle) -> Option<super::watcher::IngestMaintenanceGuard> {
+    let coordinator = app
+        .try_state::<super::watcher::IngestCoordinator>()?
+        .inner()
+        .clone();
+    coordinator.pause_for_maintenance().await
 }
 
 /// 读取当前清理周期。`0` 表示关闭周期性清理。
@@ -98,7 +125,11 @@ fn remove_images(app: &AppHandle, file_names: &[String]) {
     };
     for file_name in file_names {
         if let Err(err) = store.remove(file_name) {
-            log::warn!("remove cleaned image {file_name} failed: {err}");
+            log::warn!(
+                "remove cleaned image {} failed: {}",
+                crate::core::logging::safe_path_basename(std::path::Path::new(file_name)),
+                crate::core::logging::root_cause(&err)
+            );
         }
     }
 }

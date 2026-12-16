@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use tauri::AppHandle;
 
+use crate::core::logging::safe_path_basename;
 use crate::core::Result;
 
 const DB_FILENAME: &str = "clipboard.db";
@@ -12,7 +13,8 @@ pub fn db_path(app: &AppHandle) -> Result<PathBuf> {
     // dev/prod 的隔离由 core::paths 的环境子目录（dev/ vs prod/）保证，文件名不再带后缀。
     let dir = crate::core::paths::db_dir(app)?;
 
-    std::fs::create_dir_all(&dir).with_context(|| format!("failed to create db dir at {dir:?}"))?;
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create db dir at {}", safe_path_basename(&dir)))?;
 
     Ok(dir.join(DB_FILENAME))
 }

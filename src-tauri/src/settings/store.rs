@@ -7,11 +7,13 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use anyhow::Context;
 use tauri::AppHandle;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+use crate::core::logging::safe_path_basename;
 use crate::core::{AppError, Result};
 
 use super::model::{
@@ -20,16 +22,19 @@ use super::model::{
 };
 
 const FILENAME: &str = "settings.json";
+const MAX_SETTINGS_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 pub struct SettingsStore {
     path: RwLock<PathBuf>,
     current: RwLock<Settings>,
+    updates: Arc<AsyncMutex<()>>,
 }
 
 impl SettingsStore {
     pub fn new(app: &AppHandle) -> Result<Self> {
         let dir = crate::core::paths::config_dir(app)?;
-        fs::create_dir_all(&dir).with_context(|| format!("failed to create dir at {dir:?}"))?;
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create dir at {}", safe_path_basename(&dir)))?;
 
         let path = dir.join(FILENAME);
 
@@ -39,17 +44,26 @@ impl SettingsStore {
                 // 真·首次启动：用系统 locale 推导默认语言并落盘，之后所有读取都走常规分支。
                 let settings = default_settings_with_system_locale();
                 if let Err(err) = write_atomic(&path, &settings) {
-                    log::warn!("persist first-run settings failed: {err}");
+                    log::warn!(
+                        "persist first-run settings failed: {}",
+                        crate::core::logging::root_cause(&err)
+                    );
                 }
                 settings
             }
         };
-        log::info!("settings store ready at {path:?}");
+        log::info!("settings store ready (settings.json)");
 
         Ok(Self {
             path: RwLock::new(path),
             current: RwLock::new(current),
+            updates: Arc::new(AsyncMutex::new(())),
         })
+    }
+
+    /// Serializes settings changes with backup import and storage rebasing.
+    pub(crate) async fn lock_updates(&self) -> OwnedMutexGuard<()> {
+        self.updates.clone().lock_owned().await
     }
 
     pub fn snapshot(&self) -> Settings {
@@ -92,25 +106,65 @@ impl SettingsStore {
         Ok(next)
     }
 
-    /// 用完整设置文件替换当前设置；覆盖导入专用。
-    pub fn replace_from_file(&self, path: &Path) -> Result<Settings> {
-        let content =
-            fs::read_to_string(path).with_context(|| format!("failed to read {path:?}"))?;
+    /// Builds a validated settings snapshot without writing it to disk or memory.
+    pub(crate) fn preview_update(&self, patch: serde_json::Value) -> Result<Settings> {
+        if !patch.is_object() {
+            return Err(AppError::Other(anyhow::anyhow!(
+                "settings patch must be a JSON object"
+            )));
+        }
+
+        let mut merged = serde_json::to_value(self.snapshot())
+            .context("failed to serialize current settings for merge")?;
+        deep_merge(&mut merged, patch);
+        let next: Settings = serde_json::from_value(merged)
+            .map_err(|err| AppError::Other(anyhow::anyhow!("invalid settings patch: {err}")))?;
+        validate_settings(&next)?;
+        Ok(next)
+    }
+
+    /// Loads and validates a full settings file without changing the active settings.
+    pub(crate) fn parse_settings_file(path: &Path) -> Result<Settings> {
+        let size = fs::metadata(path)
+            .with_context(|| {
+                format!(
+                    "failed to read settings metadata {}",
+                    safe_path_basename(path)
+                )
+            })?
+            .len();
+        if size > MAX_SETTINGS_FILE_BYTES {
+            return Err(AppError::Other(anyhow::anyhow!(
+                "settings file is too large"
+            )));
+        }
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("failed to read {}", safe_path_basename(path)))?;
         let next: Settings = serde_json::from_str(&content)
             .map_err(|err| AppError::Other(anyhow::anyhow!("invalid settings file: {err}")))?;
-
         validate_settings(&next)?;
+        Ok(next)
+    }
 
+    /// Replaces the in-memory snapshot after its matching file has been committed.
+    pub(crate) fn replace_current(&self, next: Settings) -> Settings {
+        *self.current.write().expect("settings poisoned") = next.clone();
+        next
+    }
+
+    /// Persists a full validated settings snapshot and replaces the in-memory value.
+    pub(crate) fn persist_and_replace(&self, next: Settings) -> Result<Settings> {
+        validate_settings(&next)?;
         let path = self.path();
         write_atomic(&path, &next)?;
-        *self.current.write().expect("settings poisoned") = next.clone();
-        Ok(next)
+        Ok(self.replace_current(next))
     }
 
     /// 数据目录热切换后重新绑定设置文件，并把新路径里的设置加载进内存。
     pub fn rebase(&self, app: &AppHandle) -> Result<Settings> {
         let dir = crate::core::paths::config_dir(app)?;
-        fs::create_dir_all(&dir).with_context(|| format!("failed to create dir at {dir:?}"))?;
+        fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create dir at {}", safe_path_basename(&dir)))?;
         let path = dir.join(FILENAME);
         let current = match load_from_disk(&path) {
             Some(settings) => settings,
@@ -158,7 +212,7 @@ fn load_from_disk(path: &Path) -> Option<Settings> {
     }) {
         Ok(settings) => Some(settings),
         Err(err) => {
-            log::warn!("settings file {path:?} unreadable, using defaults: {err}");
+            log::warn!("settings file settings.json unreadable, using defaults: {err}");
             Some(Settings::default())
         }
     }
@@ -170,14 +224,26 @@ fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
 
     let tmp = path.with_extension("json.tmp");
     {
-        let mut file = fs::File::create(&tmp)
-            .with_context(|| format!("failed to create tmp settings at {tmp:?}"))?;
-        file.write_all(json.as_bytes())
-            .with_context(|| format!("failed to write tmp settings at {tmp:?}"))?;
+        let mut file = fs::File::create(&tmp).with_context(|| {
+            format!(
+                "failed to create tmp settings at {}",
+                safe_path_basename(&tmp)
+            )
+        })?;
+        file.write_all(json.as_bytes()).with_context(|| {
+            format!(
+                "failed to write tmp settings at {}",
+                safe_path_basename(&tmp)
+            )
+        })?;
         file.sync_all().ok();
     }
-    fs::rename(&tmp, path)
-        .with_context(|| format!("failed to promote tmp settings to {path:?}"))?;
+    fs::rename(&tmp, path).with_context(|| {
+        format!(
+            "failed to promote tmp settings to {}",
+            safe_path_basename(path)
+        )
+    })?;
     Ok(())
 }
 
@@ -311,11 +377,7 @@ mod tests {
         assert!(parsed.general.auto_start);
         assert!(!parsed.general.run_as_admin);
         assert!(parsed.general.tray_icon, "default kept");
-        assert_eq!(parsed.shortcuts.open_clipboard, "Alt+C");
-        assert_eq!(
-            parsed.update.frequency,
-            crate::settings::UpdateFrequency::Daily
-        );
+        assert_eq!(parsed.shortcuts.open_clipboard, "Alt+Shift+C");
         assert_eq!(
             parsed.clipboard.content.sort,
             crate::db::models::ClipboardItemSort::UpdatedAt

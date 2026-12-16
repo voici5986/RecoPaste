@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+use crate::core::logging::safe_path_basename;
 use crate::core::Result;
 
 /// SQLite 主库与 WAL / SHM sidecar 所在目录名，挂在 [`app_data_dir`] 下。
@@ -32,10 +33,10 @@ const CONFIG_DIR: &str = "config";
 const STATE_DIR: &str = "state";
 /// 固定留在 `<app_local_data>/<env>` 的 bootstrap manifest 文件名。
 const STORAGE_MANIFEST_FILENAME: &str = "storage.json";
-/// 写入真实数据根的 identity manifest 文件名，用于识别 EcoPaste 数据目录。
-const STORAGE_IDENTITY_FILENAME: &str = ".ecopaste-storage.json";
+/// 写入真实数据根的 identity manifest 文件名，用于识别 RecoPaste 数据目录。
+const STORAGE_IDENTITY_FILENAME: &str = ".recopaste-storage.json";
 /// 用户选择父目录后创建的数据子目录名。
-const CUSTOM_DATA_DIR_NAME: &str = "EcoPasteData";
+pub const CUSTOM_DATA_DIR_NAME: &str = "RecoPasteData";
 /// 存储 manifest 格式版本。
 const STORAGE_MANIFEST_VERSION: u16 = 1;
 
@@ -46,7 +47,7 @@ const PROD_ENV_DIR: &str = "prod";
 
 /// 当前环境的数据子目录名：dev 构建走 `dev/`，release 构建走 `prod/`。
 /// `cfg!(dev)` 是 Tauri 在 `tauri dev` 时注入的 cfg，与各模块原先选文件名后缀用的判定同源。
-const fn env_dir() -> &'static str {
+pub const fn env_dir() -> &'static str {
     if cfg!(dev) {
         DEV_ENV_DIR
     } else {
@@ -74,6 +75,7 @@ struct StorageManifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StorageIdentity {
+    product: String,
     version: u16,
     environment: String,
     created_at: DateTime<Utc>,
@@ -94,7 +96,7 @@ pub fn default_data_dir(app: &AppHandle) -> Result<PathBuf> {
     bootstrap_dir(app)
 }
 
-/// 用户选择父目录后创建 EcoPaste 自有数据子目录。
+/// 用户选择父目录后创建 RecoPaste 自有数据子目录。
 pub fn custom_data_dir(parent: &Path) -> PathBuf {
     parent.join(CUSTOM_DATA_DIR_NAME).join(env_dir())
 }
@@ -117,8 +119,12 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
     let default = default_data_dir(app)?;
     let manifest_path = storage_manifest_path(&bootstrap);
 
-    fs::create_dir_all(&bootstrap)
-        .with_context(|| format!("failed to create bootstrap dir at {bootstrap:?}"))?;
+    fs::create_dir_all(&bootstrap).with_context(|| {
+        format!(
+            "failed to create bootstrap dir at {}",
+            safe_path_basename(&bootstrap)
+        )
+    })?;
 
     let manifest = match read_storage_manifest(&manifest_path) {
         Ok(Some(manifest)) => manifest,
@@ -128,7 +134,10 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
             manifest
         }
         Err(err) => {
-            log::warn!("storage manifest unreadable, using default data dir: {err}");
+            log::warn!(
+                "storage manifest unreadable, using default data dir: {}",
+                crate::core::logging::root_cause(&err)
+            );
             let manifest = storage_manifest(default.clone());
             write_storage_manifest(&manifest_path, &manifest)?;
             manifest
@@ -144,8 +153,7 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
 
     if !manifest.data_dir.exists() {
         log::warn!(
-            "storage data dir {:?} is missing, falling back to default data dir",
-            manifest.data_dir
+            "configured storage data directory is missing, falling back to default data directory"
         );
         let manifest = storage_manifest(default.clone());
         write_storage_manifest(&manifest_path, &manifest)?;
@@ -157,8 +165,7 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
             Ok(true) => {}
             Ok(false) => {
                 log::warn!(
-                    "storage data dir {:?} identity mismatch, falling back to default data dir",
-                    manifest.data_dir
+                    "configured storage data directory identity mismatch, falling back to default data directory"
                 );
                 let manifest = storage_manifest(default.clone());
                 write_storage_manifest(&manifest_path, &manifest)?;
@@ -166,8 +173,8 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
             }
             Err(err) => {
                 log::warn!(
-                    "storage data dir {:?} identity unreadable, falling back to default data dir: {err}",
-                    manifest.data_dir
+                    "configured storage data directory identity unreadable, falling back to default data directory: {}",
+                    crate::core::logging::root_cause(&err)
                 );
                 let manifest = storage_manifest(default.clone());
                 write_storage_manifest(&manifest_path, &manifest)?;
@@ -179,11 +186,30 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
     Ok(manifest.data_dir)
 }
 
+/// 提权判断早于 Tauri setup，仅读取已验证的本产品目录，不修复或写入清单。
+#[cfg(target_os = "windows")]
+pub fn startup_data_dir(bootstrap: &Path) -> Result<PathBuf> {
+    if let Some(manifest) = read_storage_manifest(&storage_manifest_path(bootstrap))? {
+        if manifest.version == STORAGE_MANIFEST_VERSION
+            && manifest.environment == env_dir()
+            && manifest.data_dir != bootstrap
+            && has_valid_storage_identity(&manifest.data_dir)?
+        {
+            return Ok(manifest.data_dir);
+        }
+    }
+    Ok(bootstrap.to_owned())
+}
+
 /// 将当前真实数据根切换到指定目录。调用方负责在写入前完成数据迁移。
 pub fn set_app_data_dir(app: &AppHandle, data_dir: PathBuf) -> Result<()> {
     let bootstrap = bootstrap_dir(app)?;
-    fs::create_dir_all(&bootstrap)
-        .with_context(|| format!("failed to create bootstrap dir at {bootstrap:?}"))?;
+    fs::create_dir_all(&bootstrap).with_context(|| {
+        format!(
+            "failed to create bootstrap dir at {}",
+            safe_path_basename(&bootstrap)
+        )
+    })?;
 
     write_storage_identity(&data_dir)?;
     write_storage_manifest(
@@ -194,9 +220,14 @@ pub fn set_app_data_dir(app: &AppHandle, data_dir: PathBuf) -> Result<()> {
 
 /// 写入真实数据根 identity manifest，供迁移目标目录校验。
 pub fn write_storage_identity(data_dir: &Path) -> Result<()> {
-    fs::create_dir_all(data_dir)
-        .with_context(|| format!("failed to create storage dir at {data_dir:?}"))?;
+    fs::create_dir_all(data_dir).with_context(|| {
+        format!(
+            "failed to create storage dir at {}",
+            safe_path_basename(data_dir)
+        )
+    })?;
     let identity = StorageIdentity {
+        product: CUSTOM_DATA_DIR_NAME.to_owned(),
         version: STORAGE_MANIFEST_VERSION,
         environment: env_dir().to_owned(),
         created_at: Utc::now(),
@@ -205,32 +236,38 @@ pub fn write_storage_identity(data_dir: &Path) -> Result<()> {
     let json =
         serde_json::to_string_pretty(&identity).context("failed to serialize storage identity")?;
 
-    fs::write(&path, json).with_context(|| format!("failed to write storage identity {path:?}"))?;
+    fs::write(&path, json).with_context(|| {
+        format!(
+            "failed to write storage identity {}",
+            safe_path_basename(&path)
+        )
+    })?;
     Ok(())
 }
 
-/// 校验目标目录是否可作为 EcoPaste 数据根：空目录允许使用，已有 identity 时必须匹配。
+/// 校验目标目录是否可作为 RecoPaste 数据根：空目录允许使用，已有 identity 时必须匹配。
 pub fn validate_storage_target(data_dir: &Path) -> Result<()> {
     let identity_path = data_dir.join(STORAGE_IDENTITY_FILENAME);
     if identity_path.exists() {
-        let content = fs::read_to_string(&identity_path)
-            .with_context(|| format!("failed to read storage identity {identity_path:?}"))?;
-        let identity: StorageIdentity =
-            serde_json::from_str(&content).context("failed to parse storage identity")?;
-        if identity.version == STORAGE_MANIFEST_VERSION && identity.environment == env_dir() {
+        if has_valid_storage_identity(data_dir)? {
             return Ok(());
         }
 
-        return Err(anyhow::anyhow!("目标目录不是当前环境的 EcoPaste 数据目录").into());
+        return Err(anyhow::anyhow!("目标目录不是当前环境的 RecoPaste 数据目录").into());
     }
 
     if data_dir.exists()
         && fs::read_dir(data_dir)
-            .with_context(|| format!("failed to read storage target {data_dir:?}"))?
+            .with_context(|| {
+                format!(
+                    "failed to read storage target {}",
+                    safe_path_basename(data_dir)
+                )
+            })?
             .next()
             .is_some()
     {
-        return Err(anyhow::anyhow!("目标 EcoPaste 数据目录已存在且不是有效数据目录").into());
+        return Err(anyhow::anyhow!("目标 RecoPaste 数据目录已存在且不是有效数据目录").into());
     }
 
     Ok(())
@@ -244,6 +281,19 @@ pub fn db_dir(app: &AppHandle) -> Result<PathBuf> {
 /// `<app_data_dir>/resources`：图片、应用图标等资源文件的公共父目录。
 pub fn resources_dir(app: &AppHandle) -> Result<PathBuf> {
     Ok(app_data_dir(app)?.join(RESOURCES_DIR))
+}
+
+/// Grants the asset protocol access only to the app's resources subtree.
+pub fn allow_resource_assets(app: &AppHandle) -> Result<()> {
+    allow_resource_assets_at(app, &app_data_dir(app)?)
+}
+
+/// Grants resource access for a data root before a storage migration switches to it.
+pub fn allow_resource_assets_at(app: &AppHandle, data_dir: &Path) -> Result<()> {
+    app.asset_protocol_scope()
+        .allow_directory(data_dir.join(RESOURCES_DIR), true)
+        .context("failed to extend local resource asset scope")?;
+    Ok(())
 }
 
 /// `<app_data_dir>/config`：用户偏好配置目录。
@@ -274,37 +324,55 @@ fn read_storage_manifest(path: &Path) -> Result<Option<StorageManifest>> {
         return Ok(None);
     }
 
-    let content = fs::read_to_string(path).with_context(|| format!("failed to read {path:?}"))?;
-    Ok(Some(
-        serde_json::from_str(&content).with_context(|| format!("failed to parse {path:?}"))?,
-    ))
+    let content = fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", safe_path_basename(path)))?;
+    Ok(Some(serde_json::from_str(&content).with_context(|| {
+        format!("failed to parse {}", safe_path_basename(path))
+    })?))
 }
 
 fn write_storage_manifest(path: &Path, manifest: &StorageManifest) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create manifest dir at {parent:?}"))?;
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create manifest dir at {}",
+                safe_path_basename(parent)
+            )
+        })?;
     }
 
     let json =
         serde_json::to_string_pretty(manifest).context("failed to serialize storage manifest")?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).with_context(|| format!("failed to write {tmp:?}"))?;
-    fs::rename(&tmp, path).with_context(|| format!("failed to promote {tmp:?} to {path:?}"))?;
+    fs::write(&tmp, json)
+        .with_context(|| format!("failed to write {}", safe_path_basename(&tmp)))?;
+    fs::rename(&tmp, path).with_context(|| {
+        format!(
+            "failed to promote {} to {}",
+            safe_path_basename(&tmp),
+            safe_path_basename(path)
+        )
+    })?;
     Ok(())
 }
 
-fn has_valid_storage_identity(data_dir: &Path) -> Result<bool> {
+pub fn has_valid_storage_identity(data_dir: &Path) -> Result<bool> {
     let identity_path = data_dir.join(STORAGE_IDENTITY_FILENAME);
     if !identity_path.exists() {
         return Ok(false);
     }
 
-    let content = fs::read_to_string(&identity_path)
-        .with_context(|| format!("failed to read storage identity {identity_path:?}"))?;
+    let content = fs::read_to_string(&identity_path).with_context(|| {
+        format!(
+            "failed to read storage identity {}",
+            safe_path_basename(&identity_path)
+        )
+    })?;
     let identity: StorageIdentity =
         serde_json::from_str(&content).context("failed to parse storage identity")?;
-    Ok(identity.version == STORAGE_MANIFEST_VERSION && identity.environment == env_dir())
+    Ok(identity.product == CUSTOM_DATA_DIR_NAME
+        && identity.version == STORAGE_MANIFEST_VERSION
+        && identity.environment == env_dir())
 }
 
 #[cfg(test)]
@@ -316,7 +384,7 @@ mod tests {
     impl TempDir {
         fn new() -> Self {
             let path = std::env::temp_dir()
-                .join(format!("ecopaste-storage-paths-{}", uuid::Uuid::new_v4()));
+                .join(format!("recopaste-storage-paths-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&path).unwrap();
 
             Self(path)
@@ -346,7 +414,7 @@ mod tests {
 
         assert_eq!(
             custom_data_dir(temp.path()),
-            temp.path().join("EcoPasteData").join(env_dir())
+            temp.path().join("RecoPasteData").join(env_dir())
         );
     }
 
@@ -363,6 +431,7 @@ mod tests {
     fn storage_target_with_mismatched_identity_is_rejected() {
         let temp = TempDir::new();
         let identity = StorageIdentity {
+            product: CUSTOM_DATA_DIR_NAME.to_owned(),
             version: STORAGE_MANIFEST_VERSION,
             environment: "other".to_owned(),
             created_at: Utc::now(),
@@ -377,9 +446,37 @@ mod tests {
     }
 
     #[test]
+    fn foreign_storage_is_never_adopted() {
+        let temp = TempDir::new();
+        let old = temp.path().join("EcoPasteData").join(env_dir());
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(".ecopaste-storage.json"), "{}").unwrap();
+        assert!(validate_storage_target(&old).is_err());
+        let foreign = StorageIdentity {
+            version: STORAGE_MANIFEST_VERSION,
+            product: "EcoPasteData".into(),
+            environment: env_dir().to_owned(),
+            created_at: Utc::now(),
+        };
+        fs::write(
+            old.join(STORAGE_IDENTITY_FILENAME),
+            serde_json::to_vec(&foreign).unwrap(),
+        )
+        .unwrap();
+        assert!(validate_storage_target(&old).is_err());
+        assert!(!has_valid_storage_identity(&old).unwrap());
+        #[cfg(target_os = "windows")]
+        {
+            write_storage_manifest(&storage_manifest_path(temp.path()), &storage_manifest(old))
+                .unwrap();
+            assert_eq!(startup_data_dir(temp.path()).unwrap(), temp.path());
+        }
+    }
+
+    #[test]
     fn non_empty_storage_target_without_identity_is_rejected() {
         let temp = TempDir::new();
-        fs::write(temp.path().join("random.txt"), "not EcoPaste").unwrap();
+        fs::write(temp.path().join("random.txt"), "not RecoPaste").unwrap();
 
         assert!(validate_storage_target(temp.path()).is_err());
     }

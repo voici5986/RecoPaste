@@ -8,7 +8,7 @@
 //! 从而绕开其 `Send` 约束；只有 `Send` 的数据（`AppHandle`、`item`）会被
 //! 投递进 Tauri 异步运行时做 sqlx 入库与事件 emit。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use clipboard_rs::{ClipboardHandler, ClipboardWatcher, ClipboardWatcherContext};
 use serde_json::json;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 
 use super::app_store::AppIconStore;
 use super::apps_registry::AppsRegistry;
@@ -32,12 +33,13 @@ use crate::db::models::{ClipboardApp, ClipboardItem};
 use crate::settings::SettingsStore;
 
 /// 剪贴板更新事件名。前端监听此事件后增量刷新 / 重新拉取列表。
-pub const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
+pub use crate::core::events::CLIPBOARD_UPDATED_EVENT;
 
 /// macOS 轮询 `changeCount` 的间隔。上游 clipboard-rs 默认 500ms，对复制响应（尤其图片）
 /// 偏慢；我们 fork 出 `new_with_interval` 后调到 120ms，跟手且 CPU 开销可忽略。
 /// Windows 走事件驱动（`WM_CLIPBOARDUPDATE`），此值被忽略。
 const CLIPBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+const INGEST_QUEUE_CAPACITY: usize = 128;
 
 /// Another clipboard listener can briefly hold the Windows clipboard open. Retry those read
 /// failures within a bounded window before dropping the update.
@@ -77,6 +79,212 @@ impl WatcherPause {
     }
 }
 
+/// Coordinates asynchronous ingest tasks with storage maintenance operations.
+///
+/// The clipboard callback can finish reading an item after maintenance has started, so a
+/// pause flag alone is insufficient. New tasks are rejected after `pause`, while tasks that
+/// already acquired a permit are included in `drain` before a database or resource switch.
+#[derive(Clone, Default)]
+pub struct IngestCoordinator {
+    state: Arc<IngestCoordinatorState>,
+}
+
+struct IngestCoordinatorState {
+    pause_count: AtomicUsize,
+    active: AtomicUsize,
+    active_maintenance: AtomicUsize,
+    closed: AtomicBool,
+    drained: Notify,
+    maintenance: Arc<AsyncMutex<()>>,
+}
+
+impl Default for IngestCoordinatorState {
+    fn default() -> Self {
+        Self {
+            pause_count: AtomicUsize::new(0),
+            active: AtomicUsize::new(0),
+            active_maintenance: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+            drained: Notify::new(),
+            maintenance: Arc::new(AsyncMutex::new(())),
+        }
+    }
+}
+
+impl IngestCoordinator {
+    /// Prevents new ingest tasks until the returned guard is dropped.
+    fn pause(&self) -> IngestPauseGuard {
+        self.state.pause_count.fetch_add(1, Ordering::AcqRel);
+        IngestPauseGuard {
+            coordinator: self.clone(),
+        }
+    }
+
+    /// Waits until every task accepted before the pause has completed.
+    pub async fn drain(&self) {
+        loop {
+            let notified = self.state.drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.state.active.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Rejects future callbacks while allowing already accepted work to finish.
+    pub fn stop_accepting(&self) {
+        self.state.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Closes ingest permanently and waits for every accepted callback and queued job to finish.
+    pub async fn stop_and_drain(&self) {
+        self.stop_accepting();
+        loop {
+            let notified = self.state.drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.state.active.load(Ordering::SeqCst) == 0
+                && self.state.active_maintenance.load(Ordering::SeqCst) == 0
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Serializes maintenance and waits for accepted ingest work to finish.
+    pub async fn pause_for_maintenance(&self) -> Option<IngestMaintenanceGuard> {
+        let mut guard = self.reserve_maintenance().await?;
+        guard.pause_and_drain().await;
+        Some(guard)
+    }
+
+    /// Reserve stable storage paths while allowing capture during read-only preparation.
+    pub(crate) async fn reserve_maintenance(&self) -> Option<IngestMaintenanceGuard> {
+        if self.state.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+
+        self.state.active_maintenance.fetch_add(1, Ordering::SeqCst);
+        let lease = MaintenanceLease {
+            coordinator: self.clone(),
+        };
+        if self.state.closed.load(Ordering::SeqCst) {
+            drop(lease);
+            return None;
+        }
+
+        let lock = self.state.maintenance.clone().lock_owned().await;
+        if self.state.closed.load(Ordering::SeqCst) {
+            drop(lock);
+            drop(lease);
+            return None;
+        }
+
+        Some(IngestMaintenanceGuard {
+            pause: None,
+            _lock: lock,
+            lease,
+        })
+    }
+
+    pub(crate) fn try_start(&self) -> Option<IngestPermit> {
+        if self.state.closed.load(Ordering::SeqCst)
+            || self.state.pause_count.load(Ordering::Acquire) > 0
+        {
+            return None;
+        }
+
+        self.state.active.fetch_add(1, Ordering::SeqCst);
+        if self.state.closed.load(Ordering::SeqCst)
+            || self.state.pause_count.load(Ordering::Acquire) > 0
+        {
+            self.finish();
+            return None;
+        }
+
+        Some(IngestPermit {
+            coordinator: self.clone(),
+        })
+    }
+
+    fn finish(&self) {
+        if self.state.active.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.state.drained.notify_waiters();
+        }
+    }
+
+    fn finish_maintenance(&self) {
+        if self.state.active_maintenance.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.state.drained.notify_waiters();
+        }
+    }
+}
+
+/// RAII pause lease; nested maintenance operations resume ingest only after all leases are gone.
+struct IngestPauseGuard {
+    coordinator: IngestCoordinator,
+}
+
+/// Keeps the shutdown drain aware of queued as well as active maintenance operations.
+struct MaintenanceLease {
+    coordinator: IngestCoordinator,
+}
+
+impl Drop for MaintenanceLease {
+    fn drop(&mut self) {
+        self.coordinator.finish_maintenance();
+    }
+}
+
+/// Exclusive maintenance lease with a separately scoped write barrier.
+pub struct IngestMaintenanceGuard {
+    pause: Option<IngestPauseGuard>,
+    _lock: OwnedMutexGuard<()>,
+    lease: MaintenanceLease,
+}
+
+impl IngestMaintenanceGuard {
+    /// Stop new writes only for the part of maintenance that needs exclusive resources.
+    pub(crate) async fn pause_and_drain(&mut self) {
+        let coordinator = &self.lease.coordinator;
+        self.pause.get_or_insert_with(|| coordinator.pause());
+        coordinator.drain().await;
+    }
+
+    /// Resumes clipboard reads while retaining exclusive maintenance ownership until drop.
+    pub fn resume_ingest(&mut self) {
+        self.pause.take();
+    }
+}
+
+impl Drop for IngestPauseGuard {
+    fn drop(&mut self) {
+        self.coordinator
+            .state
+            .pause_count
+            .fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) struct IngestPermit {
+    coordinator: IngestCoordinator,
+}
+
+struct IngestJob {
+    item: ClipboardItem,
+    source_app: Option<ClipboardApp>,
+    _permit: IngestPermit,
+}
+
+impl Drop for IngestPermit {
+    fn drop(&mut self) {
+        self.coordinator.finish();
+    }
+}
+
 /// 把同步抓到的 [`FrontmostApp`] 落 icon 字节 + 拼成可入库的 [`ClipboardApp`]。
 /// icon 落盘失败不阻断（仍保留应用名），仅 warn。
 ///
@@ -100,7 +308,11 @@ pub fn materialize_source(
         .and_then(|bytes| match store.store(bytes) {
             Ok(name) => Some(name),
             Err(err) => {
-                log::warn!("app icon store failed for {}: {err}", src.id);
+                log::warn!(
+                    "app icon store failed for {}: {}",
+                    crate::core::logging::safe_path_basename(std::path::Path::new(&src.id)),
+                    crate::core::logging::root_cause(&err)
+                );
                 None
             }
         });
@@ -135,7 +347,10 @@ pub async fn persist_and_notify(
         match upsert_app(pool, src).await {
             Ok(()) => {}
             Err(err) => {
-                log::warn!("clipboard source app upsert failed ({}): {err}", src.id);
+                log::warn!(
+                    "clipboard source app upsert failed ({}): {err}",
+                    crate::core::logging::safe_path_basename(std::path::Path::new(&src.id))
+                );
                 item_to_write.source_app_id = None;
             }
         }
@@ -176,42 +391,84 @@ pub fn init(app: &AppHandle) -> crate::core::Result<()> {
 
     let pause = WatcherPause::default();
     app.manage(pause.clone());
+    let ingest = IngestCoordinator::default();
+    app.manage(ingest.clone());
+    let (ingest_queue, ingest_jobs) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+    spawn_ingest_worker(app.clone(), ingest_jobs);
 
     // 启动期只把已落库的应用读进缓存；运行中应用由偏好页打开/刷新时补齐。
     {
         let registry = registry.clone();
+        let supervisor = app.state::<crate::core::supervisor::AppSupervisor>();
+        let mut shutdown = supervisor.subscribe();
         let excluded_app_ids = app
             .try_state::<SettingsStore>()
             .map(|store| store.snapshot().clipboard.filters.excluded_app_ids)
             .unwrap_or_default();
-        tauri::async_runtime::spawn(async move {
-            if let Err(err) = registry.load_from_db().await {
-                log::warn!("apps registry: initial DB load failed: {err}");
-            }
-            if let Err(err) =
-                super::apps_registry::add_apps_from_ids(registry.clone(), excluded_app_ids).await
-            {
-                log::warn!("apps registry: initial excluded app materialization failed: {err}");
-            }
+        supervisor.spawn("apps-registry-startup", async move {
+            let _ = crate::core::supervisor::race_cancelled(&mut shutdown, async move {
+                if let Err(err) = registry.load_from_db().await {
+                    log::warn!("apps registry: initial DB load failed: {err}");
+                }
+                if let Err(err) =
+                    super::apps_registry::add_apps_from_ids(registry.clone(), excluded_app_ids)
+                        .await
+                {
+                    log::warn!("apps registry: initial excluded app materialization failed: {err}");
+                }
+            })
+            .await;
         });
     }
 
     super::cleanup::spawn(app.clone());
-    spawn_watch_thread(app.clone(), guard, store, app_icon_store, registry, pause);
+    spawn_watch_thread(
+        app.clone(),
+        WatcherDependencies {
+            guard,
+            store,
+            app_icon_store,
+            registry,
+            pause,
+            ingest,
+            ingest_queue,
+        },
+    );
     Ok(())
 }
 
-fn spawn_watch_thread(
-    app: AppHandle,
+struct WatcherDependencies {
     guard: Arc<WritebackGuard>,
     store: ImageStore,
     app_icon_store: AppIconStore,
     registry: AppsRegistry,
     pause: WatcherPause,
-) {
+    ingest: IngestCoordinator,
+    ingest_queue: mpsc::Sender<IngestJob>,
+}
+
+fn spawn_watch_thread(app: AppHandle, dependencies: WatcherDependencies) {
+    let Some(task) = app
+        .state::<crate::core::supervisor::AppSupervisor>()
+        .track("clipboard-watcher")
+    else {
+        return;
+    };
+
     std::thread::Builder::new()
         .name("clipboard-watcher".to_owned())
         .spawn(move || {
+            let _task = task;
+            let WatcherDependencies {
+                guard,
+                store,
+                app_icon_store,
+                registry,
+                pause,
+                ingest,
+                ingest_queue,
+            } = dependencies;
+
             // 平台剪贴板句柄在本线程内构造，不跨线程移动。
             let reader = match ClipboardReader::new() {
                 Ok(reader) => reader,
@@ -232,19 +489,66 @@ fn spawn_watch_thread(
 
             watcher.add_handler(ClipboardChangeHandler {
                 reader,
-                app,
+                app: app.clone(),
                 guard,
                 store,
                 app_icon_store,
                 registry,
                 pause,
+                ingest,
+                ingest_queue,
             });
 
+            let shutdown = watcher.get_shutdown_channel();
+            app.state::<crate::core::supervisor::AppSupervisor>()
+                .register_shutdown_hook(move || drop(shutdown));
+
             log::info!("clipboard watcher started");
-            // 阻塞直至进程退出。
+            // App shutdown drops the native channel, waking this platform's blocking watch loop.
             watcher.start_watch();
         })
         .expect("failed to spawn clipboard watcher thread");
+}
+
+/// Serializes persistence behind a bounded queue so clipboard bursts cannot create unlimited
+/// detached database tasks. A full queue drops the newest item after logging the backpressure.
+fn spawn_ingest_worker(app: AppHandle, mut jobs: mpsc::Receiver<IngestJob>) {
+    let supervisor = app
+        .state::<crate::core::supervisor::AppSupervisor>()
+        .inner()
+        .clone();
+    let mut shutdown = supervisor.subscribe();
+
+    supervisor.spawn("clipboard-ingest", async move {
+        loop {
+            let Some(job) =
+                crate::core::supervisor::race_cancelled(&mut shutdown, jobs.recv()).await
+            else {
+                while let Some(job) = jobs.recv().await {
+                    persist_ingest_job(&app, job).await;
+                }
+                break;
+            };
+
+            let Some(job) = job else {
+                break;
+            };
+
+            persist_ingest_job(&app, job).await;
+        }
+    });
+}
+
+async fn persist_ingest_job(app: &AppHandle, job: IngestJob) {
+    let IngestJob {
+        item,
+        source_app,
+        _permit,
+    } = job;
+    let pool = app.state::<crate::db::DatabaseState>().pool().await;
+    if let Err(err) = persist_and_notify(app, &pool, &item, source_app.as_ref()).await {
+        log::error!("clipboard watcher: persist failed: {err}");
+    }
 }
 
 struct ClipboardChangeHandler {
@@ -255,6 +559,8 @@ struct ClipboardChangeHandler {
     app_icon_store: AppIconStore,
     registry: AppsRegistry,
     pause: WatcherPause,
+    ingest: IngestCoordinator,
+    ingest_queue: mpsc::Sender<IngestJob>,
 }
 
 impl ClipboardHandler for ClipboardChangeHandler {
@@ -263,6 +569,14 @@ impl ClipboardHandler for ClipboardChangeHandler {
         if self.pause.is_paused() {
             return;
         }
+
+        // 从同步读取开始就计入 drain，避免存储清理在图片落盘与异步入库之间穿插。
+        let Some(permit) = self.ingest.try_start() else {
+            if !self.ingest.state.closed.load(Ordering::SeqCst) {
+                log::warn!("clipboard change skipped during exclusive storage maintenance");
+            }
+            return;
+        };
 
         // **先**抓前台应用：等异步入库再问，前台早就切回我们自己了。
         // 自身写回的事件会在下方 guard 处被丢弃，但 detect 仍会无害地返回我们自己的 bundle id——
@@ -318,7 +632,10 @@ impl ClipboardHandler for ClipboardChangeHandler {
             Ok(Some(item)) => item,
             Ok(None) => return,
             Err(err) => {
-                log::warn!("clipboard watcher: build item failed: {err}");
+                log::warn!(
+                    "clipboard watcher: build item failed: {}",
+                    crate::core::logging::root_cause(&err)
+                );
                 return;
             }
         };
@@ -334,14 +651,15 @@ impl ClipboardHandler for ClipboardChangeHandler {
             item.source_app_id = Some(src.id.clone());
         }
 
-        // 入库与 emit 交给异步运行时；只移动 Send 数据，不碰平台句柄。
-        let app = self.app.clone();
-        tauri::async_runtime::spawn(async move {
-            let pool = app.state::<crate::db::DatabaseState>().pool().await;
-            if let Err(err) = persist_and_notify(&app, &pool, &item, source_app.as_ref()).await {
-                log::error!("clipboard watcher: persist failed: {err}");
-            }
-        });
+        // 交给有界单 worker 队列；队列满时丢弃最新项，避免无限创建任务。
+        let job = IngestJob {
+            item,
+            source_app,
+            _permit: permit,
+        };
+        if self.ingest_queue.try_send(job).is_err() {
+            log::warn!("clipboard watcher: ingest queue is full; dropping newest update");
+        }
     }
 }
 
@@ -414,6 +732,124 @@ mod tests {
         assert_eq!(attempts.get(), 4);
     }
 
+    #[tokio::test]
+    async fn ingest_coordinator_drains_tasks_before_resuming() {
+        let coordinator = IngestCoordinator::default();
+        let permit = coordinator.try_start().expect("ingest should be accepted");
+        let pause = coordinator.pause();
+
+        let drain = {
+            let coordinator = coordinator.clone();
+            tokio::spawn(async move {
+                coordinator.drain().await;
+            })
+        };
+        assert!(!drain.is_finished());
+
+        drop(permit);
+        drain.await.unwrap();
+        assert!(coordinator.try_start().is_none());
+        drop(pause);
+        assert!(coordinator.try_start().is_some());
+    }
+
+    #[tokio::test]
+    async fn maintenance_preparation_and_cleanup_allow_capture_but_exclude_other_maintenance() {
+        let coordinator = IngestCoordinator::default();
+        let mut guard = coordinator.reserve_maintenance().await.unwrap();
+        let permit = coordinator.try_start().unwrap();
+        assert!(coordinator.state.maintenance.try_lock().is_err());
+        drop(permit);
+        guard.pause_and_drain().await;
+        assert!(coordinator.try_start().is_none());
+        guard.resume_ingest();
+        assert!(coordinator.try_start().is_some());
+        assert!(coordinator.state.maintenance.try_lock().is_err());
+        drop(guard);
+        assert!(coordinator.state.maintenance.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn ingest_maintenance_leases_are_exclusive() {
+        let coordinator = IngestCoordinator::default();
+        let first = coordinator.pause_for_maintenance().await.unwrap();
+        let second = {
+            let coordinator = coordinator.clone();
+            tokio::spawn(async move { coordinator.pause_for_maintenance().await })
+        };
+
+        assert!(!second.is_finished());
+        drop(first);
+        let second = second.await.unwrap().unwrap();
+        assert!(coordinator.try_start().is_none());
+        drop(second);
+        assert!(coordinator.try_start().is_some());
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_maintenance_and_rejects_new_leases() {
+        let coordinator = IngestCoordinator::default();
+        let maintenance = coordinator.pause_for_maintenance().await.unwrap();
+        let (started, wait_started) = tokio::sync::oneshot::channel();
+        let coordinator_for_shutdown = coordinator.clone();
+        let shutdown = tokio::spawn(async move {
+            let _ = started.send(());
+            coordinator_for_shutdown.stop_and_drain().await;
+        });
+
+        wait_started.await.unwrap();
+        assert!(!shutdown.is_finished());
+
+        drop(maintenance);
+        shutdown.await.unwrap();
+        assert!(coordinator.pause_for_maintenance().await.is_none());
+        assert!(coordinator.try_start().is_none());
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_maintenance_queued_behind_an_active_lease() {
+        let coordinator = IngestCoordinator::default();
+        let first = coordinator.pause_for_maintenance().await.unwrap();
+        let coordinator_for_second = coordinator.clone();
+        let second =
+            tokio::spawn(async move { coordinator_for_second.pause_for_maintenance().await });
+        while coordinator.state.active_maintenance.load(Ordering::Acquire) < 2 {
+            tokio::task::yield_now().await;
+        }
+
+        let coordinator_for_shutdown = coordinator.clone();
+        let shutdown = tokio::spawn(async move {
+            coordinator_for_shutdown.stop_and_drain().await;
+        });
+        assert!(!shutdown.is_finished());
+
+        drop(first);
+        assert!(second.await.unwrap().is_none());
+        shutdown.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_maintenance_wait_releases_its_shutdown_lease() {
+        let coordinator = IngestCoordinator::default();
+        let permit = coordinator.try_start().unwrap();
+        let coordinator_for_maintenance = coordinator.clone();
+        let maintenance =
+            tokio::spawn(async move { coordinator_for_maintenance.pause_for_maintenance().await });
+
+        while coordinator.state.active_maintenance.load(Ordering::Acquire) == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        maintenance.abort();
+        assert!(maintenance.await.is_err());
+        assert_eq!(
+            coordinator.state.active_maintenance.load(Ordering::Acquire),
+            0
+        );
+        drop(permit);
+        coordinator.stop_and_drain().await;
+    }
+
     fn temp_image_store() -> (TempDir, ImageStore) {
         let dir = TempDir::new();
         let store = ImageStore::for_test(dir.path().join("resources").join("clipboard-images"));
@@ -434,7 +870,7 @@ mod tests {
         let item = {
             let _serial = crate::clipboard::test_lock::serial();
             let ctx = ClipboardContext::new().unwrap();
-            ctx.set_text("e2e ecopaste watcher".to_owned()).unwrap();
+            ctx.set_text("e2e recopaste watcher".to_owned()).unwrap();
 
             let reader = ClipboardReader::new().unwrap();
             let payload = reader
@@ -456,7 +892,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .content,
-            "e2e ecopaste watcher"
+            "e2e recopaste watcher"
         );
 
         // 同内容再来一次：命中去重，use_count 累加，不新增行。
@@ -533,8 +969,8 @@ mod tests {
         assert!(item.content.ends_with(".png"));
         assert!(item.width.unwrap() > 0 && item.height.unwrap() > 0);
         // 复制热路径只落原图；缩略图懒生成，此刻尚未存在。
-        assert!(store.origin_path(&item.content).exists());
-        assert!(!store.thumbnail_path(&item.content).exists());
+        assert!(store.origin_path(&item.content).unwrap().exists());
+        assert!(!store.thumbnail_path(&item.content).unwrap().exists());
         // 模拟前端首次取图：按需生成缩略图。
         assert!(store.ensure_thumbnail(&item.content).unwrap().exists());
 
@@ -553,7 +989,8 @@ mod tests {
     struct TempDir(std::path::PathBuf);
     impl TempDir {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("ecopaste-watcher-{}", uuid::Uuid::new_v4()));
+            let p =
+                std::env::temp_dir().join(format!("recopaste-watcher-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&p).unwrap();
             Self(p)
         }

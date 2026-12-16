@@ -37,7 +37,7 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Result<()> {
     let window = get_window(app_handle, CLIPBOARD_WINDOW_LABEL)?;
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
-    let hwnd = HWND(raw_hwnd.0 as isize);
+    let hwnd = HWND(raw_hwnd.0);
 
     if editing {
         remember_pre_edit_foreground(hwnd);
@@ -92,11 +92,11 @@ fn remember_pre_edit_foreground(clipboard_hwnd: HWND) {
     }
 
     let foreground = unsafe { GetForegroundWindow() };
-    if foreground.0 == 0 || foreground == clipboard_hwnd {
+    if foreground.0.is_null() || foreground == clipboard_hwnd {
         return;
     }
 
-    *guard = Some(foreground.0);
+    *guard = Some(foreground.0 as isize);
 }
 
 fn restore_pre_edit_foreground(clipboard_hwnd: HWND) {
@@ -108,8 +108,8 @@ fn restore_pre_edit_foreground(clipboard_hwnd: HWND) {
         return;
     };
 
-    let previous_hwnd = HWND(previous);
-    if previous_hwnd == clipboard_hwnd || !unsafe { IsWindow(previous_hwnd).as_bool() } {
+    let previous_hwnd = HWND(previous as *mut _);
+    if previous_hwnd == clipboard_hwnd || !unsafe { IsWindow(Some(previous_hwnd)).as_bool() } {
         return;
     }
 

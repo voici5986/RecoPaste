@@ -7,45 +7,79 @@ use winapi::shared::minwindef::{LPARAM, LRESULT, UINT, WPARAM};
 use winapi::shared::windef::POINT;
 use winapi::um::processthreadsapi::GetCurrentThreadId;
 use winapi::um::winuser::{
-    CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG,
-    MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
+    CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
 };
 
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: Mutex<Option<u32>> = Mutex::new(None);
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
 pub fn enable_outside_click_hide(app: &AppHandle) {
-    let _ = APP_HANDLE.set(app.clone());
-    ENABLED.store(true, Ordering::Relaxed);
-
-    // 已有钩子线程时不再起新线程；ENABLED 的恢复就够了。
-    if HOOK_THREAD_ID
-        .lock()
-        .expect("hook thread id poisoned")
-        .is_some()
-    {
+    if SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
         return;
     }
 
-    std::thread::spawn(|| unsafe {
+    let _ = APP_HANDLE.set(app.clone());
+    ENABLED.store(true, Ordering::Relaxed);
+
+    let Some(task) = app
+        .state::<crate::core::supervisor::AppSupervisor>()
+        .track("windows-mouse-hook")
+    else {
+        return;
+    };
+
+    if HOOK_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    std::thread::spawn(move || unsafe {
+        let _task = task;
+        let hook_thread = HookThreadGuard;
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), null_mut(), 0);
         if hook.is_null() {
             log::error!("SetWindowsHookExW(WH_MOUSE_LL) failed");
             return;
         }
 
-        *HOOK_THREAD_ID.lock().expect("hook thread id poisoned") = Some(GetCurrentThreadId());
-
         let mut msg: MSG = std::mem::zeroed();
+        // Create the thread message queue before publishing the id so WM_QUIT cannot race queue creation.
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+        let mut thread_id = HOOK_THREAD_ID.lock().expect("hook thread id poisoned");
+        if SHUTDOWN_REQUESTED.load(Ordering::Acquire) || !ENABLED.load(Ordering::Relaxed) {
+            UnhookWindowsHookEx(hook);
+            return;
+        }
+        *thread_id = Some(GetCurrentThreadId());
+        drop(thread_id);
+
         // GetMessageW 收到 WM_QUIT 返回 0 → 消息泵自然退出。
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {}
 
         UnhookWindowsHookEx(hook);
-        *HOOK_THREAD_ID.lock().expect("hook thread id poisoned") = None;
+        drop(hook_thread);
+
+        if ENABLED.load(Ordering::Relaxed) && !SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+            if let Some(app) = APP_HANDLE.get() {
+                enable_outside_click_hide(app);
+            }
+        }
     });
+}
+
+struct HookThreadGuard;
+
+impl Drop for HookThreadGuard {
+    fn drop(&mut self) {
+        *HOOK_THREAD_ID.lock().expect("hook thread id poisoned") = None;
+        HOOK_RUNNING.store(false, Ordering::Release);
+    }
 }
 
 pub fn disable_outside_click_hide() {
@@ -54,12 +88,23 @@ pub fn disable_outside_click_hide() {
     let tid = HOOK_THREAD_ID
         .lock()
         .expect("hook thread id poisoned")
-        .take();
+        .to_owned();
     if let Some(tid) = tid {
         unsafe {
-            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            if PostThreadMessageW(tid, WM_QUIT, 0, 0) == 0 {
+                log::warn!(
+                    "mouse hook WM_QUIT failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
         }
     }
+}
+
+/// Stops outside-click capture permanently during app shutdown; WM_QUIT exits the pump and unhooks.
+pub fn shutdown() {
+    SHUTDOWN_REQUESTED.store(true, Ordering::Release);
+    disable_outside_click_hide();
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

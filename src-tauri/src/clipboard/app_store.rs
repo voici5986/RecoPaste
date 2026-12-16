@@ -14,6 +14,7 @@ use anyhow::Context;
 use blake3::Hasher;
 use tauri::AppHandle;
 
+use crate::core::logging::safe_path_basename;
 use crate::core::Result;
 
 /// 应用 icon 目录名，挂在 `core::paths::resources_dir` 下（与 `clipboard-images` 并列）。
@@ -81,10 +82,15 @@ fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create app-icons dir {parent:?}"))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create app-icons dir {}",
+                safe_path_basename(parent)
+            )
+        })?;
     }
-    std::fs::write(path, bytes).with_context(|| format!("failed to write app icon {path:?}"))?;
+    std::fs::write(path, bytes)
+        .with_context(|| format!("failed to write app icon {}", safe_path_basename(path)))?;
     Ok(())
 }
 
@@ -118,7 +124,8 @@ mod tests {
     struct TempDir(PathBuf);
     impl TempDir {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("ecopaste-appicon-{}", uuid::Uuid::new_v4()));
+            let p =
+                std::env::temp_dir().join(format!("recopaste-appicon-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&p).unwrap();
             Self(p)
         }

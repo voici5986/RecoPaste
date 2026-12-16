@@ -100,9 +100,12 @@ fn write_image(
     guard: &WritebackGuard,
     item: &ClipboardItem,
 ) -> Result<()> {
-    let path = store.origin_path(&item.content);
+    let path = store.origin_path(&item.content)?;
     let bytes = std::fs::read(&path).map_err(|err| {
-        log::error!("read image {path:?} failed: {err}");
+        log::error!(
+            "read image {} failed: {err}",
+            crate::core::logging::safe_path_basename(&path)
+        );
         AppError::Clipboard(err.to_string())
     })?;
     let image = RustImageData::from_bytes(&bytes).map_err(clip_err)?;
@@ -324,7 +327,7 @@ mod tests {
     struct TempDir(std::path::PathBuf);
     impl TempDir {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("ecopaste-write-{}", uuid::Uuid::new_v4()));
+            let p = std::env::temp_dir().join(format!("recopaste-write-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&p).unwrap();
             Self(p)
         }

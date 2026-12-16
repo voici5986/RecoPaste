@@ -3,7 +3,7 @@
 //! 与 `keystroke/`（向外注入按键模拟粘贴）方向相反：本模块是向内捕获。
 //! macOS 走 NSPanel 自己接管键盘事件，无需本模块——故仅 windows target 启用。
 
-pub const NAV_EVENT: &str = "keyboard://nav";
+pub use crate::core::events::KEYBOARD_NAV_EVENT as NAV_EVENT;
 
 mod windows;
-pub use windows::{disable_navigation_keys, enable_navigation_keys};
+pub use windows::{disable_navigation_keys, enable_navigation_keys, shutdown};

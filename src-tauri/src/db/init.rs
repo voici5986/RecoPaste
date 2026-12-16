@@ -21,13 +21,18 @@ pub async fn init(app: &AppHandle) -> Result<SqlitePool> {
     let pool = SqlitePoolOptions::new()
         .connect_with(options)
         .await
-        .with_context(|| format!("failed to open sqlite database at {path:?}"))?;
+        .with_context(|| {
+            format!(
+                "failed to open sqlite database {}",
+                crate::core::logging::safe_path_basename(&path)
+            )
+        })?;
 
     sqlx::migrate!("./migrations")
         .run(&pool)
         .await
         .context("failed to run sqlite migrations")?;
 
-    log::info!("sqlite pool ready at {path:?}");
+    log::info!("sqlite pool ready");
     Ok(pool)
 }

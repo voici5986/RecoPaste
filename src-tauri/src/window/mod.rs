@@ -17,6 +17,7 @@ use std::sync::{LazyLock, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window};
 
+use crate::core::events::{PREFERENCE_HIGHLIGHT_SETTING_EVENT, WINDOW_VISIBILITY_EVENT};
 use crate::core::Result;
 use crate::settings::{SettingsStore, WindowPosition};
 
@@ -24,10 +25,6 @@ pub const CLIPBOARD_WINDOW_LABEL: &str = "clipboard";
 pub const PREFERENCE_WINDOW_LABEL: &str = "preference";
 pub const CLIPBOARD_PREVIEW_WINDOW_LABEL: &str = "clipboard-preview";
 pub const ONBOARDING_WINDOW_LABEL: &str = "onboarding";
-pub const UPDATE_WINDOW_LABEL: &str = "update";
-
-/// 偏好页定位高亮事件。前端收到后切到目标设置项所在分类并滚动高亮。
-const PREFERENCE_HIGHLIGHT_EVENT: &str = "preference://highlight-setting";
 
 /// 偏好窗口重建前暂存的高亮目标设置项。
 ///
@@ -83,11 +80,6 @@ pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Re
     }
 }
 
-/// 剪贴板窗口显隐变化事件。前端用以做默认聚焦 / 自动清空搜索等 UI 副作用。
-/// 由 [`show_window`] / [`hide_window`] 在统一入口处发出，平台一致，
-/// 不依赖 `tauri://focus` / `tauri://blur`（Windows 剪贴板窗口 `focusable: false` 不可靠）。
-const WINDOW_VISIBILITY_EVENT: &str = "window://visibility";
-
 #[derive(Clone, serde::Serialize)]
 struct WindowVisibilityPayload<'a> {
     label: &'a str,
@@ -120,11 +112,17 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 
     if label == CLIPBOARD_WINDOW_LABEL {
         if let Err(err) = apply_clipboard_window_layout(app_handle) {
-            log::warn!("apply clipboard window layout failed: {err}");
+            log::warn!(
+                "apply clipboard window layout failed: {}",
+                crate::core::logging::root_cause(&err)
+            );
         }
     } else if label == ONBOARDING_WINDOW_LABEL {
         if let Err(err) = position_window(app_handle, label, WindowPosition::Center) {
-            log::warn!("center onboarding window failed: {err}");
+            log::warn!(
+                "center onboarding window failed: {}",
+                crate::core::logging::root_cause(&err)
+            );
         }
     } else {
         let visible = get_window(app_handle, label)?.is_visible().unwrap_or(false);
@@ -133,7 +131,10 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
             // 次级窗口（如 preference）：只在从隐藏态打开时恢复位置 + 尺寸。
             // 已可见窗口可能刚被用户移动但尚未落盘，重复恢复会把窗口拉回旧位置。
             if let Err(err) = state::restore_window_state(app_handle, label) {
-                log::warn!("restore window state failed for {label}: {err}");
+                log::warn!(
+                    "restore window state failed for {label}: {}",
+                    crate::core::logging::root_cause(&err)
+                );
             }
         }
     }
@@ -160,7 +161,10 @@ fn delays_clipboard_visibility_event(label: &str) -> bool {
 pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     // 隐藏前保存任意窗口的实时几何：移动与缩放都在这里落盘，下次显示/启动可恢复。
     if let Err(err) = state::save_window_state(app_handle, label) {
-        log::warn!("save window state on hide failed for {label}: {err}");
+        log::warn!(
+            "save window state on hide failed for {label}: {}",
+            crate::core::logging::root_cause(&err)
+        );
     }
 
     if label == CLIPBOARD_WINDOW_LABEL {
@@ -229,7 +233,10 @@ fn apply_clipboard_window_layout(app_handle: &AppHandle) -> Result<()> {
 pub fn save_all_window_states(app_handle: &AppHandle) {
     for label in app_handle.webview_windows().into_keys() {
         if let Err(err) = state::save_window_state(app_handle, &label) {
-            log::warn!("save window state on exit failed for {label}: {err}");
+            log::warn!(
+                "save window state on exit failed for {label}: {}",
+                crate::core::logging::root_cause(&err)
+            );
         }
     }
 }
@@ -248,8 +255,9 @@ pub fn intercept_close_request(window: &Window) -> bool {
     // 关闭按钮不走 `hide_window`，需在此单独保存几何，否则 preference 的移动/缩放会丢失。
     if let Err(err) = state::save_window_state(window.app_handle(), window.label()) {
         log::warn!(
-            "save window state on close failed for {}: {err}",
-            window.label()
+            "save window state on close failed for {}: {}",
+            window.label(),
+            crate::core::logging::root_cause(&err)
         );
     }
 
@@ -280,7 +288,7 @@ pub fn build_preference_window(app_handle: &AppHandle) -> Result<()> {
         PREFERENCE_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/preference".into()),
     )
-    .title("EcoPaste Preference")
+    .title("RecoPaste Preference")
     .inner_size(960.0, 600.0)
     .min_inner_size(960.0, 600.0)
     .center()
@@ -302,42 +310,6 @@ pub fn build_preference_window(app_handle: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// 按需创建软件更新窗口。更新流程由 Rust updater 命令驱动，窗口只负责渲染状态。
-pub fn build_update_window(app_handle: &AppHandle) -> Result<()> {
-    if app_handle.get_webview_window(UPDATE_WINDOW_LABEL).is_some() {
-        return Ok(());
-    }
-
-    let builder = WebviewWindowBuilder::new(
-        app_handle,
-        UPDATE_WINDOW_LABEL,
-        WebviewUrl::App("index.html/#/update".into()),
-    )
-    .title("EcoPaste Update")
-    .inner_size(520.0, 230.0)
-    .min_inner_size(520.0, 230.0)
-    .center()
-    .maximizable(false)
-    .resizable(false)
-    .skip_taskbar(true)
-    .accept_first_mouse(true)
-    .disable_drag_drop_handler()
-    .decorations(true)
-    .transparent(false)
-    .visible(false);
-
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
-
-    builder
-        .build()
-        .map_err(|err| anyhow::anyhow!("build update window: {err}"))?;
-
-    Ok(())
-}
-
 /// 按需创建首次启动引导窗口。引导窗口始终无边框、深色 UI、打开时居中。
 pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
     if app_handle
@@ -352,7 +324,7 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
         ONBOARDING_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/onboarding".into()),
     )
-    .title("EcoPaste Onboarding")
+    .title("RecoPaste Onboarding")
     .inner_size(900.0, 600.0)
     .center()
     .resizable(false)
@@ -401,7 +373,7 @@ pub fn open_preference_with_highlight(app_handle: &AppHandle, setting_id: String
         app_handle
             .emit_to(
                 PREFERENCE_WINDOW_LABEL,
-                PREFERENCE_HIGHLIGHT_EVENT,
+                PREFERENCE_HIGHLIGHT_SETTING_EVENT,
                 PreferenceHighlightPayload { setting_id },
             )
             .map_err(|err| anyhow::anyhow!("emit preference highlight: {err}"))?;

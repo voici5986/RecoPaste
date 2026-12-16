@@ -9,8 +9,6 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::thread;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -18,6 +16,7 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder,
 };
 
+use crate::core::events::PREVIEW_UPDATED_EVENT;
 use crate::core::Result;
 
 use super::{get_window, lifecycle, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL};
@@ -32,7 +31,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
 };
 
-const PREVIEW_UPDATED_EVENT: &str = "preview://updated";
 const PREVIEW_PANEL_WIDTH: f64 = 480.0;
 const PREVIEW_PANEL_HEIGHT: f64 = 480.0;
 const PREVIEW_PANEL_GAP: f64 = 40.0;
@@ -255,7 +253,7 @@ pub fn build_clipboard_preview_window(app: &AppHandle) -> Result<()> {
         CLIPBOARD_PREVIEW_WINDOW_LABEL,
         WebviewUrl::App("index.html/#/preview".into()),
     )
-    .title("EcoPaste Preview")
+    .title("RecoPaste Preview")
     .inner_size(1.0, 1.0)
     .resizable(false)
     .maximizable(false)
@@ -292,9 +290,26 @@ fn is_clipboard_window_visible(app: &AppHandle) -> bool {
 
 /// 延迟隐藏真实窗口，为前端退出动画留出一小段可见时间。
 fn schedule_preview_window_hide(app: AppHandle, window: WebviewWindow, request_id: u64) {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(PREVIEW_HIDE_DELAY_MS));
+    let Some(supervisor) = app.try_state::<crate::core::supervisor::AppSupervisor>() else {
+        return;
+    };
+    let supervisor = supervisor.inner().clone();
+    let mut shutdown = supervisor.subscribe();
 
+    supervisor.spawn("preview-hide-timer", async move {
+        if crate::core::supervisor::race_cancelled(
+            &mut shutdown,
+            tokio::time::sleep(std::time::Duration::from_millis(PREVIEW_HIDE_DELAY_MS)),
+        )
+        .await
+        .is_none()
+        {
+            return;
+        }
+
+        if shutdown.is_shutdown_requested() {
+            return;
+        }
         if PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id {
             return;
         }
@@ -518,7 +533,7 @@ fn hide_macos_preview_panel(app: &AppHandle) -> Result<()> {
 #[cfg(target_os = "windows")]
 fn raise_windows_preview_window(window: &WebviewWindow, show: bool) -> Result<()> {
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
-    let hwnd = HWND(raw_hwnd.0 as isize);
+    let hwnd = HWND(raw_hwnd.0);
     let mut flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
 
     if show {
@@ -526,7 +541,8 @@ fn raise_windows_preview_window(window: &WebviewWindow, show: bool) -> Result<()
     }
 
     unsafe {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags).map_err(|e| anyhow::anyhow!(e))?;
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags)
+            .map_err(|e| anyhow::anyhow!(e))?;
     }
 
     Ok(())

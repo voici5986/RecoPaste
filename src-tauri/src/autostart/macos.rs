@@ -16,8 +16,9 @@ impl PlatformAutostart {
             .set_args(&[AUTO_LAUNCH_ARG])
             .build()
             .map_err(|err| {
+                let err = super::app_error(err);
                 log::error!("autostart init: build AutoLaunch failed: {err}");
-                AppError::Other(anyhow::anyhow!("{err}"))
+                err
             })?;
 
         Ok(Self { inner })
@@ -25,22 +26,25 @@ impl PlatformAutostart {
 
     pub(super) fn is_enabled(&self) -> Result<bool> {
         self.inner.is_enabled().map_err(|err| {
+            let err = super::app_error(err);
             log::error!("autostart is_enabled failed: {err}");
-            AppError::Other(anyhow::anyhow!("{err}"))
+            err
         })
     }
 
     pub(super) fn set_enabled(&self, enabled: bool) -> Result<()> {
         if enabled {
             return self.inner.enable().map_err(|err| {
+                let err = super::app_error(err);
                 log::error!("autostart enable failed: {err}");
-                AppError::Other(anyhow::anyhow!("{err}"))
+                err
             });
         }
 
         self.inner.disable().map_err(|err| {
+            let err = super::app_error(err);
             log::error!("autostart disable failed: {err}");
-            AppError::Other(anyhow::anyhow!("{err}"))
+            err
         })
     }
 }

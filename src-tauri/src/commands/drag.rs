@@ -126,7 +126,7 @@ fn resolve_drag_payload(
             Ok(DragPayload::Files(paths))
         }
         ClipboardKind::Image => {
-            let path = store.origin_path(&item.content);
+            let path = store.origin_path(&item.content)?;
             if !path.exists() {
                 return Err(AppError::Clipboard(
                     crate::i18n::commands::label(lang, Key::DragImageMissing).to_string(),
@@ -198,11 +198,14 @@ async fn build_preview(
 /// 读 `<thumbnails>/<hash[..2]>/<hash>.png` 字节。首次拖拽且前端未浏览过时缩略图可能不存在，
 /// 此时返回 None 让上层走 icon 回退——不要在这里同步生成（解码大图会卡住拖拽启动）。
 fn read_image_thumbnail(store: &ImageStore, file_name: &str) -> Option<Vec<u8>> {
-    let path = store.thumbnail_path(file_name);
+    let path = store.thumbnail_path(file_name).ok()?;
     match std::fs::read(&path) {
         Ok(b) => Some(b),
         Err(err) => {
-            log::debug!("thumbnail miss for drag preview {}: {err}", path.display());
+            log::debug!(
+                "thumbnail miss for drag preview {}: {err}",
+                crate::core::logging::safe_path_basename(&path)
+            );
             None
         }
     }
@@ -230,7 +233,7 @@ async fn read_cached_file_icon(
         Err(err) => {
             log::warn!(
                 "read cached file icon failed {}: {err}",
-                icon_path.display()
+                crate::core::logging::safe_path_basename(&icon_path)
             );
             None
         }

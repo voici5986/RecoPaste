@@ -32,7 +32,10 @@ pub fn init(app: &AppHandle) -> Result<()> {
     })?;
     let exe_path = exe.to_string_lossy().to_string();
 
-    let app_name = app.package_info().name.clone();
+    let mut app_name = app.package_info().name.clone();
+    if cfg!(dev) {
+        app_name.push_str(" Dev");
+    }
 
     let platform = PlatformAutostart::new(&app_name, &exe_path)?;
 
@@ -55,25 +58,59 @@ pub fn sync_enabled(app: &AppHandle, enabled: bool) -> Result<()> {
     set_enabled(app, enabled)
 }
 
-/// 判断进程参数是否来自 EcoPaste 注册的系统自启动项。
+/// 判断进程参数是否来自 RecoPaste 注册的系统自启动项。
 pub fn is_autostart_launch(args: &[String]) -> bool {
     args.iter().any(|arg| arg == AUTO_LAUNCH_ARG)
 }
 
+/// Keeps autostart failure reasons without embedding executable directories in error logs.
+fn app_error(error: auto_launch::Error) -> AppError {
+    match error {
+        auto_launch::Error::AppPathDoesntExist(path) => anyhow::anyhow!(
+            "app path doesn't exist: {}",
+            crate::core::logging::safe_path_basename(&path)
+        )
+        .into(),
+        auto_launch::Error::AppPathIsNotAbsolute(path) => anyhow::anyhow!(
+            "app path is not absolute: {}",
+            crate::core::logging::safe_path_basename(&path)
+        )
+        .into(),
+        error => anyhow::Error::new(error).into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_autostart_launch;
+    use super::{app_error, is_autostart_launch};
+
+    #[test]
+    fn path_errors_keep_reason_and_basename_without_parent_directories() {
+        let path = std::path::PathBuf::from("/Users/alice/private/RecoPaste.app");
+        for error in [
+            auto_launch::Error::AppPathDoesntExist(path.clone()),
+            auto_launch::Error::AppPathIsNotAbsolute(path),
+        ] {
+            let error = app_error(error);
+            let message = crate::core::logging::root_cause(&error).to_string();
+
+            assert!(message.starts_with("app path "));
+            assert!(message.ends_with("RecoPaste.app"));
+            assert!(!message.contains("alice"));
+            assert!(!message.contains("private"));
+        }
+    }
 
     #[test]
     fn detects_autostart_launch_argument() {
-        let args = vec!["EcoPaste.exe".to_owned(), "--auto-launch".to_owned()];
+        let args = vec!["RecoPaste.exe".to_owned(), "--auto-launch".to_owned()];
 
         assert!(is_autostart_launch(&args));
     }
 
     #[test]
     fn rejects_regular_launch_arguments() {
-        let args = vec!["EcoPaste.exe".to_owned()];
+        let args = vec!["RecoPaste.exe".to_owned()];
 
         assert!(!is_autostart_launch(&args));
     }

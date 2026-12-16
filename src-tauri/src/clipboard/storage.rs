@@ -13,6 +13,8 @@
 //! 缩略图的解码/缩放/编码不在复制热路径上——`store` 只写原图，缩略图由
 //! [`ImageStore::ensure_thumbnail`] 在前端首次取图时懒生成并缓存。
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -22,6 +24,7 @@ use clipboard_rs::common::{RustImage, RustImageData};
 use tauri::AppHandle;
 
 use super::payload::ImagePayload;
+use crate::core::logging::safe_path_basename;
 use crate::core::{AppError, Result};
 
 /// 缩略图最长边像素。仅用于列表预览，够清晰即可。
@@ -78,6 +81,22 @@ impl ImageStore {
         Ok(())
     }
 
+    /// 验证由图片字节哈希生成的规范 `<64 位小写十六进制>.png` 文件名。
+    pub fn validate_file_name(file_name: &str) -> Result<()> {
+        let Some(hash) = file_name.strip_suffix(".png") else {
+            return Err(AppError::Clipboard("图片文件名无效".to_owned()));
+        };
+        if hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(AppError::Clipboard("图片文件名无效".to_owned()));
+        }
+
+        Ok(())
+    }
+
     /// 落盘原图，返回 [`StoredImage`]。已存在的文件跳过写入（幂等）。
     ///
     /// 缩略图**不在此生成**——它已移出复制热路径，改由 [`Self::ensure_thumbnail`] 在
@@ -103,14 +122,18 @@ impl ImageStore {
     /// 供 `get_clipboard_image_path(thumbnail=true)` 调用。把生成放在「读」而非「写」侧，
     /// 既将解码/编码移出复制热路径，又因「返回前文件已确保存在」天然避免前端加载到半成品文件。
     pub fn ensure_thumbnail(&self, file_name: &str) -> Result<PathBuf> {
-        let thumb_path = self.thumbnail_path(file_name);
+        let thumb_path = self.thumbnail_path(file_name)?;
         if thumb_path.exists() {
             return Ok(thumb_path);
         }
 
-        let origin_path = self.origin_path(file_name);
-        let origin_bytes = std::fs::read(&origin_path)
-            .with_context(|| format!("failed to read origin image {origin_path:?}"))?;
+        let origin_path = self.origin_path(file_name)?;
+        let origin_bytes = std::fs::read(&origin_path).with_context(|| {
+            format!(
+                "failed to read origin image {}",
+                safe_path_basename(&origin_path)
+            )
+        })?;
         let thumb_bytes = encode_thumbnail(&origin_bytes)?;
         write_if_absent(&thumb_path, &thumb_bytes)?;
         Ok(thumb_path)
@@ -122,8 +145,8 @@ impl ImageStore {
     /// 调用前提：库里该图至多一行（image 去重指纹源自 PNG 字节，落盘文件名即字节哈希），
     /// 故删行后该文件必为孤儿，可直接删，无需引用计数。其余 IO 错误上抛由调用方记日志。
     pub fn remove(&self, file_name: &str) -> Result<()> {
-        let origin = self.origin_path(file_name);
-        let thumb = self.thumbnail_path(file_name);
+        let origin = self.origin_path(file_name)?;
+        let thumb = self.thumbnail_path(file_name)?;
         remove_if_present(&origin)?;
         remove_if_present(&thumb)?;
         // 分片目录可能被同前缀的其他图共享，非空时保留——remove_dir 只删空目录，
@@ -134,13 +157,15 @@ impl ImageStore {
     }
 
     /// 由文件名解析原图绝对路径（分片目录从文件名前 2 位推导）。供写回/粘贴使用。
-    pub fn origin_path(&self, file_name: &str) -> PathBuf {
-        self.shard_path(ORIGIN_DIR, shard_key(file_name), file_name)
+    pub fn origin_path(&self, file_name: &str) -> Result<PathBuf> {
+        Self::validate_file_name(file_name)?;
+        Ok(self.shard_path(ORIGIN_DIR, shard_key(file_name), file_name))
     }
 
     /// 由文件名解析缩略图绝对路径。供前端预览取图。
-    pub fn thumbnail_path(&self, file_name: &str) -> PathBuf {
-        self.shard_path(THUMBNAILS_DIR, shard_key(file_name), file_name)
+    pub fn thumbnail_path(&self, file_name: &str) -> Result<PathBuf> {
+        Self::validate_file_name(file_name)?;
+        Ok(self.shard_path(THUMBNAILS_DIR, shard_key(file_name), file_name))
     }
 
     fn shard_path(&self, kind_dir: &str, shard_src: &str, file_name: &str) -> PathBuf {
@@ -179,17 +204,69 @@ fn blake3_hex(bytes: &[u8]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-/// 写文件（自动建分片目录）；目标已存在则跳过，保证幂等且不重复 IO。
+/// 原子写文件（自动建分片目录）；目标已存在则跳过，保证幂等且不会暴露半成品。
+///
+/// 临时文件与目标文件位于同一目录，写完并 `sync_all` 后再 rename。并发写同一内容时，
+/// 最终只有一个 rename 成功；其余写入发现目标已存在后删除各自临时文件并视为成功。
 fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
     if path.exists() {
         return Ok(());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create image dir {parent:?}"))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!("failed to create image dir {}", safe_path_basename(parent))
+        })?;
     }
-    std::fs::write(path, bytes).with_context(|| format!("failed to write image {path:?}"))?;
-    Ok(())
+
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("image");
+    let temp_path = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+
+    let write_result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .with_context(|| {
+                format!(
+                    "failed to create temporary image {}",
+                    safe_path_basename(&temp_path)
+                )
+            })?;
+        file.write_all(bytes).with_context(|| {
+            format!(
+                "failed to write temporary image {}",
+                safe_path_basename(&temp_path)
+            )
+        })?;
+        file.sync_all().with_context(|| {
+            format!(
+                "failed to sync temporary image {}",
+                safe_path_basename(&temp_path)
+            )
+        })?;
+        drop(file);
+
+        match std::fs::rename(&temp_path, path) {
+            Ok(()) => Ok(()),
+            Err(_err) if path.exists() => {
+                std::fs::remove_file(&temp_path).ok();
+                Ok(())
+            }
+            Err(err) => Err(AppError::from(anyhow::Error::new(err).context(format!(
+                "failed to install image atomically at {}",
+                safe_path_basename(path)
+            )))),
+        }
+    })();
+
+    if write_result.is_err() {
+        std::fs::remove_file(&temp_path).ok();
+    }
+
+    write_result
 }
 
 /// 删文件；文件不存在时静默成功（幂等），其余 IO 错误上抛。
@@ -197,9 +274,10 @@ fn remove_if_present(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(AppError::from(
-            anyhow::Error::new(err).context(format!("failed to remove image {path:?}")),
-        )),
+        Err(err) => Err(AppError::from(anyhow::Error::new(err).context(format!(
+            "failed to remove image {}",
+            safe_path_basename(path)
+        )))),
     }
 }
 
@@ -262,8 +340,8 @@ mod tests {
         assert!(stored.size > 0);
 
         // 原图落在 <前2位>/<file_name>；缩略图此刻尚未生成（移出热路径）。
-        let origin = store.origin_path(&stored.file_name);
-        let thumb = store.thumbnail_path(&stored.file_name);
+        let origin = store.origin_path(&stored.file_name).unwrap();
+        let thumb = store.thumbnail_path(&stored.file_name).unwrap();
         assert!(origin.exists(), "origin should exist: {origin:?}");
         assert!(
             !thumb.exists(),
@@ -290,7 +368,7 @@ mod tests {
         // 首次：从原图生成缩略图并返回其路径。
         let thumb = store.ensure_thumbnail(&stored.file_name).unwrap();
         assert!(thumb.exists(), "thumbnail should be generated: {thumb:?}");
-        assert_eq!(thumb, store.thumbnail_path(&stored.file_name));
+        assert_eq!(thumb, store.thumbnail_path(&stored.file_name).unwrap());
         let first_bytes = std::fs::read(&thumb).unwrap();
         assert!(!first_bytes.is_empty());
 
@@ -325,6 +403,42 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_store_same_image_is_atomic_and_idempotent() {
+        let (_dir, store) = temp_store();
+        let payload = Arc::new(ImagePayload {
+            bytes: sample_png(128, 96),
+            width: 128,
+            height: 96,
+        });
+
+        let handles = (0..8)
+            .map(|_| {
+                let store = store.clone();
+                let payload = payload.clone();
+                std::thread::spawn(move || store.store(&payload).unwrap())
+            })
+            .collect::<Vec<_>>();
+
+        let stored = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>();
+        let expected = &stored[0];
+        assert!(stored
+            .iter()
+            .all(|item| item.file_name == expected.file_name));
+
+        let origin = store.origin_path(&expected.file_name).unwrap();
+        assert_eq!(std::fs::read(&origin).unwrap(), payload.bytes);
+        let temp_files = std::fs::read_dir(origin.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(temp_files, 0);
+    }
+
+    #[test]
     fn remove_deletes_origin_and_thumbnail_idempotently() {
         let (_dir, store) = temp_store();
         let payload = ImagePayload {
@@ -335,8 +449,8 @@ mod tests {
         let stored = store.store(&payload).unwrap();
         store.ensure_thumbnail(&stored.file_name).unwrap();
 
-        let origin = store.origin_path(&stored.file_name);
-        let thumb = store.thumbnail_path(&stored.file_name);
+        let origin = store.origin_path(&stored.file_name).unwrap();
+        let thumb = store.thumbnail_path(&stored.file_name).unwrap();
         assert!(origin.exists() && thumb.exists());
 
         store.remove(&stored.file_name).unwrap();
@@ -367,6 +481,7 @@ mod tests {
         let stored = store.store(&payload).unwrap();
         let shard = store
             .origin_path(&stored.file_name)
+            .unwrap()
             .parent()
             .unwrap()
             .to_path_buf();
@@ -377,7 +492,7 @@ mod tests {
 
         store.remove(&stored.file_name).unwrap();
         // 目标图已删，但分片目录非空 → 必须保留，sibling 不受影响。
-        assert!(!store.origin_path(&stored.file_name).exists());
+        assert!(!store.origin_path(&stored.file_name).unwrap().exists());
         assert!(shard.exists(), "non-empty shard dir must be kept");
         assert!(sibling.exists(), "sibling image must survive");
     }
@@ -392,31 +507,49 @@ mod tests {
         };
         let stored = store.store(&payload).unwrap();
         // 只落了原图，缩略图从未生成；remove 不应因缩略图缺失而失败。
-        assert!(!store.thumbnail_path(&stored.file_name).exists());
+        assert!(!store.thumbnail_path(&stored.file_name).unwrap().exists());
         store.remove(&stored.file_name).unwrap();
-        assert!(!store.origin_path(&stored.file_name).exists());
+        assert!(!store.origin_path(&stored.file_name).unwrap().exists());
     }
 
     #[test]
     fn path_resolution_matches_store_layout() {
         let (_dir, store) = temp_store();
-        let file_name = "abcdef0123456789.png";
+        let file_name = format!("{}.png", "a".repeat(64));
         assert_eq!(
-            store.origin_path(file_name),
+            store.origin_path(&file_name).unwrap(),
             store
                 .images_root()
                 .join("origin")
-                .join("ab")
-                .join(file_name)
+                .join("aa")
+                .join(&file_name)
         );
         assert_eq!(
-            store.thumbnail_path(file_name),
+            store.thumbnail_path(&file_name).unwrap(),
             store
                 .images_root()
                 .join("thumbnails")
-                .join("ab")
-                .join(file_name)
+                .join("aa")
+                .join(&file_name)
         );
+    }
+
+    #[test]
+    fn image_file_name_validation_requires_canonical_hash() {
+        assert!(ImageStore::validate_file_name(&format!("{}.png", "a".repeat(64))).is_ok());
+
+        for file_name in [
+            "../secret.png".to_owned(),
+            "a/secret.png".to_owned(),
+            format!("{}.png", "A".repeat(64)),
+            "a.png".to_owned(),
+            "a".repeat(64),
+        ] {
+            assert!(
+                ImageStore::validate_file_name(&file_name).is_err(),
+                "should reject {file_name:?}"
+            );
+        }
     }
 
     /// 极简自清理临时目录（避免引第三方 tempfile 依赖）。
@@ -428,7 +561,7 @@ mod tests {
         impl TempDir {
             pub fn new() -> Self {
                 let path = std::env::temp_dir()
-                    .join(format!("ecopaste-imgstore-{}", uuid::Uuid::new_v4()));
+                    .join(format!("recopaste-imgstore-{}", uuid::Uuid::new_v4()));
                 std::fs::create_dir_all(&path).unwrap();
                 Self(path)
             }

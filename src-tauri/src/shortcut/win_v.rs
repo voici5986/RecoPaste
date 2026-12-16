@@ -11,14 +11,14 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use winapi::shared::minwindef::{LPARAM, LRESULT, UINT, WPARAM};
 use winapi::um::processthreadsapi::GetCurrentThreadId;
 use winapi::um::winuser::{
-    CallNextHookEx, GetAsyncKeyState, GetMessageW, PostThreadMessageW, SendInput,
+    CallNextHookEx, GetAsyncKeyState, GetMessageW, PeekMessageW, PostThreadMessageW, SendInput,
     SetWindowsHookExW, UnhookWindowsHookEx, INPUT, INPUT_KEYBOARD, KBDLLHOOKSTRUCT, KEYBDINPUT,
-    KEYEVENTF_KEYUP, LLKHF_INJECTED, MSG, VK_LWIN, VK_RWIN, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    KEYEVENTF_KEYUP, LLKHF_INJECTED, MSG, PM_NOREMOVE, VK_LWIN, VK_RWIN, WH_KEYBOARD_LL,
+    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
@@ -30,6 +30,8 @@ const VK_V: u32 = 0x56;
 const VK_DUMMY: u16 = 0xE8;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static HOOK_RUNNING: AtomicBool = AtomicBool::new(false);
 static V_CONSUMED: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: Mutex<Option<u32>> = Mutex::new(None);
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
@@ -44,53 +46,89 @@ pub fn set_enabled(app: &AppHandle, enabled: bool) {
 }
 
 fn enable(app: &AppHandle) {
-    let _ = APP_HANDLE.set(app.clone());
-    ENABLED.store(true, Ordering::Relaxed);
-
-    // 已有钩子线程时不再起新线程；ENABLED 的恢复就够了。
-    if HOOK_THREAD_ID
-        .lock()
-        .expect("win_v hook thread id poisoned")
-        .is_some()
-    {
+    if SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
         return;
     }
 
-    std::thread::spawn(|| unsafe {
+    let _ = APP_HANDLE.set(app.clone());
+    ENABLED.store(true, Ordering::Relaxed);
+
+    if HOOK_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+
+    let Some(task) = app
+        .state::<crate::core::supervisor::AppSupervisor>()
+        .track("windows-win-v-hook")
+    else {
+        HOOK_RUNNING.store(false, Ordering::Release);
+        return;
+    };
+
+    std::thread::spawn(move || unsafe {
+        let _task = task;
+        let hook_thread = HookThreadGuard;
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), null_mut(), 0);
         if hook.is_null() {
             log::error!("SetWindowsHookExW(WH_KEYBOARD_LL) for win+v failed");
             return;
         }
 
-        *HOOK_THREAD_ID
-            .lock()
-            .expect("win_v hook thread id poisoned") = Some(GetCurrentThreadId());
-
         let mut msg: MSG = std::mem::zeroed();
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+        let mut thread_id = HOOK_THREAD_ID
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if SHUTDOWN_REQUESTED.load(Ordering::Acquire) || !ENABLED.load(Ordering::Relaxed) {
+            UnhookWindowsHookEx(hook);
+            return;
+        }
+        *thread_id = Some(GetCurrentThreadId());
+        drop(thread_id);
+
         // GetMessageW 收到 WM_QUIT 返回 0 → 消息泵自然退出。
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {}
 
         UnhookWindowsHookEx(hook);
+        drop(hook_thread);
+
+        if ENABLED.load(Ordering::Relaxed) && !SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+            if let Some(app) = APP_HANDLE.get() {
+                enable(app);
+            }
+        }
+    });
+}
+
+struct HookThreadGuard;
+
+impl Drop for HookThreadGuard {
+    fn drop(&mut self) {
         *HOOK_THREAD_ID
             .lock()
-            .expect("win_v hook thread id poisoned") = None;
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         V_CONSUMED.store(false, Ordering::Relaxed);
-    });
+        HOOK_RUNNING.store(false, Ordering::Release);
+    }
 }
 
 fn disable() {
     ENABLED.store(false, Ordering::Relaxed);
 
-    let tid = HOOK_THREAD_ID
+    let tid = *HOOK_THREAD_ID
         .lock()
-        .expect("win_v hook thread id poisoned")
-        .take();
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(tid) = tid {
         unsafe {
             PostThreadMessageW(tid, WM_QUIT, 0, 0);
         }
     }
+}
+
+/// 停止 app 退出时的常驻 Win+V hook；消息泵退出后由线程 RAII 解除钩子。
+pub fn shutdown() {
+    SHUTDOWN_REQUESTED.store(true, Ordering::Release);
+    disable();
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

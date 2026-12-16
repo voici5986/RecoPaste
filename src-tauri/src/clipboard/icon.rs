@@ -55,8 +55,9 @@ pub fn icon_png(path: &Path, size: Option<u32>) -> Option<Vec<u8>> {
         Ok(i) => i,
         Err(err) => {
             log::warn!(
-                "icon_png: get_file_icon failed for {}: {err:?}",
-                path.display()
+                "icon_png: get_file_icon failed for {}: {}",
+                crate::core::logging::safe_path_basename(path),
+                crate::core::logging::root_cause(&err)
             );
             return None;
         }
@@ -69,7 +70,10 @@ pub fn icon_png(path: &Path, size: Option<u32>) -> Option<Vec<u8>> {
         icon.height,
         ColorType::Rgba8.into(),
     ) {
-        log::warn!("icon_png: encode PNG failed for {}: {err}", path.display());
+        log::warn!(
+            "icon_png: encode PNG failed for {}: {err}",
+            crate::core::logging::safe_path_basename(path)
+        );
         return None;
     }
     Some(out)
