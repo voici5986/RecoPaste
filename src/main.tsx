@@ -8,7 +8,19 @@ import "virtual:uno.css";
 import "./styles/global.scss";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <Suspense fallback={null}>
+  <Suspense
+    fallback={
+      <div
+        aria-busy="true"
+        className="size-screen flex items-center justify-center"
+      >
+        <i
+          aria-hidden="true"
+          className="i-lucide:loader-circle text-ant-secondary size-5 animate-spin"
+        />
+      </div>
+    }
+  >
     <App />
   </Suspense>,
 );
