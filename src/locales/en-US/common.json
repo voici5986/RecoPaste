@@ -9,7 +9,7 @@
     "save": "Save"
   },
   "app": {
-    "tagline": "Cross-platform clipboard manager"
+    "tagline": "Windows clipboard manager"
   },
   "shortcutRecorder": {
     "clear": "Clear shortcut",

@@ -11,7 +11,7 @@ interface SearchInputProps extends Omit<InputProps, "prefix"> {
 }
 
 /**
- * 带快捷键提示的搜索输入框，支持 ⌘F / Ctrl+F 聚焦。
+ * 带快捷键提示的搜索输入框，支持 Ctrl+F 聚焦。
  * IME 拼音/日文组合输入期间抑制 onChange，待 compositionend 再补发一次，
  * 避免上层防抖/受控逻辑被中间态拼字串污染。
  */

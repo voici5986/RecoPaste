@@ -229,7 +229,7 @@
           "title": "Image"
         },
         "maxImageMb": {
-          "description": "Images larger than this are not saved to history. Set to 0 for no limit.",
+          "description": "Images larger than this remain available in the system clipboard but are not saved to history. Set to 0 for no limit.",
           "title": "Maximum Image Capture Size"
         },
         "maxTextMb": {
@@ -253,10 +253,6 @@
       "control": {
         "autoStart": {
           "description": "Start RecoPaste automatically after logging in.",
-          "macos": {
-            "description": "Start RecoPaste automatically after login.",
-            "title": "Launch at Login"
-          },
           "title": "Launch at Login",
           "windows": {
             "description": "Start RecoPaste automatically after login.",
@@ -264,12 +260,8 @@
           }
         },
         "dockIcon": {
-          "description": "Show the RecoPaste icon in the system desktop bar.",
-          "macos": {
-            "description": "Show the RecoPaste icon in the Dock.",
-            "title": "Dock Icon"
-          },
-          "title": "Desktop Bar Icon",
+          "description": "Show the RecoPaste icon in the taskbar.",
+          "title": "Taskbar Icon",
           "windows": {
             "description": "Show the RecoPaste icon in the taskbar.",
             "title": "Taskbar Icon"
@@ -281,12 +273,8 @@
           "title": "Reopen Onboarding"
         },
         "trayIcon": {
-          "description": "Show the RecoPaste icon in the system status area.",
-          "macos": {
-            "description": "Show the RecoPaste icon in the menu bar.",
-            "title": "Menu Bar Icon"
-          },
-          "title": "Status Area Icon",
+          "description": "Show the RecoPaste icon in the system tray.",
+          "title": "System Tray Icon",
           "windows": {
             "description": "Show the RecoPaste icon in the system tray.",
             "title": "System Tray Icon"
@@ -441,18 +429,10 @@
         }
       },
       "permissions": {
-        "accessibility": {
-          "description": "Used for quick paste, window control, and more reliable system interactions.",
-          "title": "Accessibility Permission"
-        },
         "adminRestartConfirm": {
           "content": "RecoPaste needs to restart with administrator privileges for this change to take effect. Windows may show a User Account Control prompt.",
           "ok": "Restart",
           "title": "Restart required"
-        },
-        "fullDiskAccess": {
-          "description": "Used to read required local data and access system-protected app resources.",
-          "title": "Full Disk Access Permission"
         },
         "runAsAdministrator": {
           "description": "Used to restart RecoPaste with administrator privileges and keep future launches elevated when needed.",
@@ -527,7 +507,7 @@
         "appTransfer": {
           "addApp": "Add App",
           "allTitle": "Available Apps",
-          "appFileFilter": "Application files",
+          "appFileFilter": "Executable files",
           "ignoredTitle": "Ignored Apps",
           "itemsUnit": "items",
           "itemUnit": "item",

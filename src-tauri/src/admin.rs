@@ -69,7 +69,6 @@ pub fn status(configured: bool) -> AdminLaunchStatus {
     }
 }
 
-#[cfg(target_os = "windows")]
 pub fn is_running_as_admin() -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
@@ -99,64 +98,33 @@ pub fn is_running_as_admin() -> bool {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn is_running_as_admin() -> bool {
-    false
-}
-
 pub fn is_scheduled_task_ready() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        is_scheduled_task_exists() && is_scheduled_task_path_valid()
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
+    is_scheduled_task_exists() && is_scheduled_task_path_valid()
 }
 
 pub fn sync_scheduled_task(configured: bool) {
-    #[cfg(target_os = "windows")]
-    {
-        if configured && is_running_as_admin() {
-            if let Err(err) = create_scheduled_task() {
-                log::warn!("sync admin scheduled task failed: {err}");
-            }
-            return;
+    if configured && is_running_as_admin() {
+        if let Err(err) = create_scheduled_task() {
+            log::warn!("sync admin scheduled task failed: {err}");
         }
-
-        if !configured && is_running_as_admin() {
-            if let Err(err) = delete_scheduled_task() {
-                log::warn!("delete admin scheduled task failed: {err}");
-            }
-        }
+        return;
     }
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = configured;
+    if !configured && is_running_as_admin() {
+        if let Err(err) = delete_scheduled_task() {
+            log::warn!("delete admin scheduled task failed: {err}");
+        }
     }
 }
 
 pub fn launch_elevated_current_process() -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        if try_launch_elevated_current_process() {
-            return Ok(());
-        }
-
-        Err(AppError::Other(anyhow::anyhow!(
-            "administrator permission request was cancelled or failed"
-        )))
+    if try_launch_elevated_current_process() {
+        return Ok(());
     }
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err(AppError::Other(anyhow::anyhow!(
-            "administrator launch is only available on Windows"
-        )))
-    }
+    Err(AppError::Other(anyhow::anyhow!(
+        "administrator permission request was cancelled or failed"
+    )))
 }
 
 /// 在创建窗口前确定当前实例的计划任务和设置目录。

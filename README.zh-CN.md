@@ -3,7 +3,7 @@
 
 # RecoPaste
 
-**适用于 macOS 与 Windows 的本地优先剪贴板管理器。**
+**适用于 Windows 的本地优先剪贴板管理器。**
 
 [English](./README.md) | 简体中文
 
@@ -12,7 +12,6 @@
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24c8db?style=flat-square" />
   <img alt="Rust first" src="https://img.shields.io/badge/Rust-first-b7410e?style=flat-square" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" />
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-supported-000000?style=flat-square&logo=apple&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-supported-0078d4?style=flat-square&logo=windows&logoColor=white" />
 </div>
 
@@ -20,7 +19,7 @@
 
 RecoPaste 是一个开源桌面剪贴板管理器，采用 Rust-First 的 Tauri 架构：持久化和系统侧能力优先由 Rust 承担，React 前端专注于界面展示与交互。
 
-RecoPaste 的目标是更快、更轻、更易维护，并提供本地存储、SQLite 搜索、原生快捷键、托盘、备份，以及聚焦 macOS 与 Windows 的跨平台体验。
+RecoPaste 的目标是更快、更轻、更易维护，并提供本地存储、SQLite 搜索、原生快捷键、托盘、备份，以及聚焦 Windows 的使用体验。
 
 ## 功能
 

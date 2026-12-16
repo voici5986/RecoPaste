@@ -229,7 +229,7 @@
           "title": "图片"
         },
         "maxImageMb": {
-          "description": "图片超过此大小时不会进入历史。设为 0 表示不限制。",
+          "description": "图片超过此大小时仍可从系统剪贴板粘贴，但不会进入历史。设为 0 表示不限制。",
           "title": "图片最大收录大小"
         },
         "maxTextMb": {
@@ -253,10 +253,6 @@
       "control": {
         "autoStart": {
           "description": "登录系统后自动启动 RecoPaste。",
-          "macos": {
-            "description": "登录后自动启动 RecoPaste。",
-            "title": "登录时启动"
-          },
           "title": "开机启动",
           "windows": {
             "description": "登录后自动启动 RecoPaste。",
@@ -264,12 +260,8 @@
           }
         },
         "dockIcon": {
-          "description": "在系统桌面栏显示 RecoPaste 图标。",
-          "macos": {
-            "description": "在程序坞显示 RecoPaste 图标。",
-            "title": "程序坞图标"
-          },
-          "title": "桌面栏图标",
+          "description": "在任务栏显示 RecoPaste 图标。",
+          "title": "任务栏图标",
           "windows": {
             "description": "在任务栏显示 RecoPaste 图标。",
             "title": "任务栏图标"
@@ -281,12 +273,8 @@
           "title": "重新打开引导"
         },
         "trayIcon": {
-          "description": "在系统状态栏显示 RecoPaste 图标。",
-          "macos": {
-            "description": "在菜单栏显示 RecoPaste 图标。",
-            "title": "菜单栏图标"
-          },
-          "title": "状态栏图标",
+          "description": "在系统托盘显示 RecoPaste 图标。",
+          "title": "系统托盘图标",
           "windows": {
             "description": "在系统托盘显示 RecoPaste 图标。",
             "title": "系统托盘图标"
@@ -441,18 +429,10 @@
         }
       },
       "permissions": {
-        "accessibility": {
-          "description": "用于快捷粘贴、窗口控制和更稳定的系统交互。",
-          "title": "辅助功能访问权限"
-        },
         "adminRestartConfirm": {
           "content": "RecoPaste 需要以管理员权限重启后，此设置才会生效。Windows 可能会弹出用户账户控制确认窗口。",
           "ok": "重启",
           "title": "需要重启"
-        },
-        "fullDiskAccess": {
-          "description": "用于读取必要的本地数据和访问受系统保护的应用资源。",
-          "title": "完全磁盘访问权限"
         },
         "runAsAdministrator": {
           "description": "用于以管理员权限重启 RecoPaste，并在需要时让后续启动保持提权运行。",
@@ -527,7 +507,7 @@
         "appTransfer": {
           "addApp": "添加应用",
           "allTitle": "可忽略的应用",
-          "appFileFilter": "应用文件",
+          "appFileFilter": "可执行文件",
           "ignoredTitle": "已忽略的应用",
           "itemsUnit": "项",
           "itemUnit": "项",

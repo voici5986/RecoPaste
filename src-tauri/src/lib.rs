@@ -1,3 +1,6 @@
+#[cfg(not(target_os = "windows"))]
+compile_error!("RecoPaste only supports Windows");
+
 mod admin;
 mod autostart;
 mod backup;
@@ -21,7 +24,6 @@ mod window;
 
 use tauri::{Manager, WindowEvent};
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
@@ -84,11 +86,7 @@ pub fn run() {
             },
         ))
         .plugin(log_plugin)
-        .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
-
-    #[cfg(target_os = "macos")]
-    let builder = builder.plugin(tauri_plugin_macos_permissions::init());
 
     builder
         .plugin(tauri_plugin_opener::init())
@@ -175,9 +173,6 @@ pub fn run() {
             commands::set_autostart,
             menu::clipboard_item::popup_clipboard_item_menu,
         ])
-        .on_menu_event(|app, event| {
-            menu::clipboard_item::handle_menu_event(app, event.id().as_ref());
-        })
         .setup(move |app| {
             let handle = app.handle().clone();
 
@@ -185,10 +180,6 @@ pub fn run() {
             handle.manage(core::supervisor::AppSupervisor::new());
 
             crate::core::paths::allow_resource_assets(&handle)?;
-
-            // macOS：plugin 必须在 to_panel 前注册。
-            #[cfg(target_os = "macos")]
-            window::macos::register_plugin(&handle);
 
             let window_state_store = window::WindowStateStore::new(&handle).inspect_err(|err| {
                 log::error!(
@@ -249,17 +240,6 @@ pub fn run() {
                 );
             }
 
-            // 平台剪贴板窗口初始化：macOS 转 NSPanel
-            #[cfg(target_os = "macos")]
-            if let Err(err) = window::macos::setup_clipboard_panel(&handle) {
-                log::error!(
-                    "setup clipboard NSPanel failed: {}",
-                    crate::core::logging::root_cause(&err)
-                );
-            }
-
-            menu::clipboard_item::init(&handle);
-
             #[cfg(target_os = "windows")]
             menu::context_window::init(&handle);
 
@@ -274,7 +254,7 @@ pub fn run() {
 
             // Windows 冷启动文件关联：第一个实例从自身启动参数里取 `.recopastebak` 路径。
             // 已运行时双击由 `single_instance` 回调处理；此处覆盖应用未启动时双击的冷启动场景，
-            // 否则路径会被丢弃——程序被唤起但偏好窗口不弹。macOS 走 `RunEvent::Opened`，不经此路。
+            // 否则路径会被丢弃——程序被唤起但偏好窗口不弹。
             #[cfg(target_os = "windows")]
             if let Some(path) = backup::backup_path_from_args(&std::env::args().collect::<Vec<_>>())
             {
@@ -302,52 +282,6 @@ pub fn run() {
         .build(context)
         .expect("error while running tauri application")
         .run(|app_handle, event| {
-            // macOS 冷启动文件关联：`RunEvent::Ready` 早于系统投递的 `Opened`（多数情况），
-            // 但二者顺序不保证。两端都经 backup 模块的就绪闸协调，谁先到都不会在未就绪时建窗。
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Ready = &event {
-                backup::mark_app_ready(app_handle);
-            }
-
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows,
-                ..
-            } = event
-            {
-                window::handle_reopen(app_handle, has_visible_windows);
-            }
-
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Opened { urls } = &event {
-                // 处理体整体包 catch_unwind：本回调由 tao 从 ObjC `application:openURLs:`
-                // 经 `extern "C"` 边界同步调用，任何 panic 都无法 unwind（`panic_cannot_unwind`）
-                // 而直接 abort。即便就绪闸已规避主要 panic 源，这里仍兜底杜绝进程崩溃。
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    for url in urls {
-                        if url.scheme() != "file" {
-                            continue;
-                        }
-                        let Ok(path) = url.to_file_path() else {
-                            continue;
-                        };
-                        if !backup::is_backup_path(&path) {
-                            continue;
-                        }
-                        backup::handle_open_file(
-                            app_handle,
-                            path,
-                            backup::BackupReceiveSource::OpenFile,
-                        );
-                        break;
-                    }
-                }));
-
-                if result.is_err() {
-                    log::error!("panic while handling Opened event (caught at C boundary)");
-                }
-            }
-
             if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
                 if app_handle
                     .try_state::<core::supervisor::AppSupervisor>()

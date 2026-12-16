@@ -10,7 +10,6 @@ pub fn label(key: Key) -> &'static str {
         Key::SaveImage => "Save Image",
         Key::OpenLink => "Open Link",
         Key::SendEmail => "Send Email",
-        Key::RevealInFinder => "Show in Finder",
         Key::RevealInExplorer => "Show in Explorer",
         Key::Favorite => "Favorite",
         Key::Unfavorite => "Unfavorite",

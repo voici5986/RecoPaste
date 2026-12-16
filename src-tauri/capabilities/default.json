@@ -1,14 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "description": "Shared minimum permissions for application startup, custom command invocation, event subscriptions, native theme sync, platform detection, and logging.",
+  "description": "Shared minimum permissions for application startup, custom command invocation, event subscriptions, native theme sync, and logging.",
   "identifier": "default",
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-theme",
     "core:window:allow-set-theme",
-    "log:allow-log",
-    "os:allow-platform"
+    "log:allow-log"
   ],
   "windows": [
     "clipboard",

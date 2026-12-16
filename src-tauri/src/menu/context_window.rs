@@ -7,8 +7,7 @@
 //! - 首次右键 / 悬停二级菜单时按需建窗；右键时 `set_size + set_position + emit + show`。
 //! - 外部点击关闭：复用 [`crate::mouse`] 的全局鼠标钩子，菜单可见且光标在矩形外
 //!   即 hide（不用轮询）。
-//! - 菜单项点击：前端直接 emit `clipboard://menu-action` 给剪贴板窗口，业务派发与
-//!   macOS 路径走同一套。
+//! - 菜单项点击：前端直接 emit `clipboard://menu-action` 给剪贴板窗口。
 
 use std::sync::{LazyLock, Mutex};
 

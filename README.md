@@ -3,7 +3,7 @@
 
 # RecoPaste
 
-**A local-first clipboard manager for macOS and Windows.**
+**A local-first clipboard manager for Windows.**
 
 English | [简体中文](./README.zh-CN.md)
 
@@ -12,7 +12,6 @@ English | [简体中文](./README.zh-CN.md)
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24c8db?style=flat-square" />
   <img alt="Rust first" src="https://img.shields.io/badge/Rust-first-b7410e?style=flat-square" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" />
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-supported-000000?style=flat-square&logo=apple&logoColor=white" />
   <img alt="Windows" src="https://img.shields.io/badge/Windows-supported-0078d4?style=flat-square&logo=windows&logoColor=white" />
 </div>
 
@@ -20,7 +19,7 @@ English | [简体中文](./README.zh-CN.md)
 
 RecoPaste is an open-source desktop clipboard manager built with a Rust-first Tauri architecture: durable behavior lives in Rust, while the React frontend focuses on rendering and interaction.
 
-The app is designed to be fast, lightweight, and maintainable, with local storage, SQLite search, native shortcuts, tray integration, backup support, and a focused cross-platform surface for macOS and Windows.
+The app is designed to be fast, lightweight, and maintainable, with local storage, SQLite search, native shortcuts, tray integration, backup support, and a focused Windows experience.
 
 ## Features
 

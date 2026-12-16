@@ -1,5 +1,4 @@
-//! 自启动：直接用 `auto-launch` crate 实现，绕过 `tauri-plugin-autostart` 上游 bug
-//! （tauri-apps/plugins-workspace#1922：macOS 下 `is_enabled` 误报、`enable` 路径写错）。
+//! 自启动：使用 `auto-launch` crate 管理 Windows 当前用户的启动项。
 //!
 //! 启动参数固定追加 `--auto-launch`，用于识别本次启动来源。
 
@@ -9,14 +8,8 @@ use tauri::{AppHandle, Manager};
 
 use crate::core::{AppError, Result};
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(target_os = "macos")]
-use macos::PlatformAutostart;
-#[cfg(target_os = "windows")]
 use windows::PlatformAutostart;
 
 pub(super) const AUTO_LAUNCH_ARG: &str = "--auto-launch";
@@ -86,7 +79,7 @@ mod tests {
 
     #[test]
     fn path_errors_keep_reason_and_basename_without_parent_directories() {
-        let path = std::path::PathBuf::from("/Users/alice/private/RecoPaste.app");
+        let path = std::path::PathBuf::from(r"C:\Users\alice\AppData\Local\RecoPaste.exe");
         for error in [
             auto_launch::Error::AppPathDoesntExist(path.clone()),
             auto_launch::Error::AppPathIsNotAbsolute(path),
@@ -95,7 +88,7 @@ mod tests {
             let message = crate::core::logging::root_cause(&error).to_string();
 
             assert!(message.starts_with("app path "));
-            assert!(message.ends_with("RecoPaste.app"));
+            assert!(message.ends_with("RecoPaste.exe"));
             assert!(!message.contains("alice"));
             assert!(!message.contains("private"));
         }

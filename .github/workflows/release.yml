@@ -150,12 +150,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-          - label: macOS Intel
-            os: macos-15-intel
-            target: x86_64-apple-darwin
           - label: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -188,8 +182,6 @@ jobs:
 
       - name: Generate Tauri icons
         run: pnpm build:icon
-        env:
-          PLATFORM: ${{ matrix.os }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -261,7 +253,6 @@ jobs:
         env:
           CI: false
           GITHUB_TOKEN: ${{ github.token }}
-          PLATFORM: ${{ matrix.os }}
         with:
           args: --target ${{ matrix.target }}
           prerelease: ${{ needs.release-metadata.outputs.prerelease }}

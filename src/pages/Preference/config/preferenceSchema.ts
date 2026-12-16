@@ -5,8 +5,6 @@ import {
   WINDOW_OPEN_CATEGORY_OPTIONS,
   WINDOW_OPEN_RANGE_OPTIONS,
 } from "@/constants/windowOpenSelection";
-import type { Settings } from "@/types/settings";
-import { isMac, isWin } from "@/utils/is";
 import type { PreferenceSetting, PreferenceTab } from "../types/preferences";
 
 const CLICK_ACTION_OPTIONS = [
@@ -635,7 +633,7 @@ export const preferenceTabs: PreferenceTab[] = [
           {
             control: { type: "switch" },
             id: "control.trayIcon",
-            keywords: ["tray", "menu bar", "system"],
+            keywords: ["tray", "taskbar", "system"],
             path: ["general", "trayIcon"],
             value: (settings) => {
               return settings.general.trayIcon;
@@ -644,7 +642,7 @@ export const preferenceTabs: PreferenceTab[] = [
           {
             control: { type: "switch" },
             id: "control.dockIcon",
-            keywords: ["dock", "taskbar", "icon"],
+            keywords: ["taskbar", "icon"],
             path: ["general", "dockIcon"],
             value: (settings) => {
               return settings.general.dockIcon;
@@ -657,63 +655,25 @@ export const preferenceTabs: PreferenceTab[] = [
           },
         ],
       },
-      ...(isMac || isWin
-        ? [
-            {
-              id: "permissions",
-              settings: [
-                ...(isMac
-                  ? [
-                      {
-                        control: {
-                          kind: "accessibility",
-                          type: "permission",
-                        } as const,
-                        id: "permissions.accessibility",
-                        keywords: [
-                          "accessibility",
-                          "permission",
-                          "paste",
-                          "macos",
-                        ],
-                      },
-                      {
-                        control: {
-                          kind: "fullDiskAccess",
-                          type: "permission",
-                        } as const,
-                        id: "permissions.fullDiskAccess",
-                        keywords: [
-                          "full disk",
-                          "permission",
-                          "privacy",
-                          "macos",
-                        ],
-                      },
-                    ]
-                  : []),
-                ...(isWin
-                  ? [
-                      {
-                        control: {
-                          kind: "runAsAdministrator",
-                          type: "permission",
-                        } as const,
-                        id: "permissions.runAsAdministrator",
-                        keywords: [
-                          "administrator",
-                          "admin",
-                          "permission",
-                          "windows",
-                          "uac",
-                        ],
-                      },
-                    ]
-                  : []),
-              ],
+      {
+        id: "permissions",
+        settings: [
+          {
+            control: {
+              kind: "runAsAdministrator",
+              type: "permission",
             },
-          ]
-        : []),
+            id: "permissions.runAsAdministrator",
+            keywords: [
+              "administrator",
+              "admin",
+              "permission",
+              "windows",
+              "uac",
+            ],
+          },
+        ],
+      },
     ],
   },
   {
@@ -741,25 +701,15 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.shortcuts.openPreference;
             },
           },
-          ...(isWin
-            ? [
-                {
-                  control: { type: "switch" } as const,
-                  id: "shortcuts.winV",
-                  keywords: [
-                    "win",
-                    "winv",
-                    "windows",
-                    "clipboard history",
-                    "super",
-                  ],
-                  path: ["shortcuts", "winV"] as const,
-                  value: (settings: Settings) => {
-                    return settings.shortcuts.winV;
-                  },
-                },
-              ]
-            : []),
+          {
+            control: { type: "switch" },
+            id: "shortcuts.winV",
+            keywords: ["win", "winv", "windows", "clipboard history", "super"],
+            path: ["shortcuts", "winV"],
+            value: (settings) => {
+              return settings.shortcuts.winV;
+            },
+          },
         ],
       },
     ],

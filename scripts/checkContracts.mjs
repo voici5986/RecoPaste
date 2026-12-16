@@ -268,31 +268,20 @@ async function checkTauriConfig() {
     join(configRoot, "tauri.conf.json"),
     "tauri.conf.json",
   );
-  const platformConfigs = await Promise.all([
-    readJson(
-      join(configRoot, "tauri.macos.conf.json"),
-      "tauri.macos.conf.json",
-    ),
-    readJson(
-      join(configRoot, "tauri.windows.conf.json"),
-      "tauri.windows.conf.json",
-    ),
-  ]);
+  const windowsConfig = await readJson(
+    join(configRoot, "tauri.windows.conf.json"),
+    "tauri.windows.conf.json",
+  );
 
   if (!base) {
     return;
   }
 
-  for (const [index, config] of platformConfigs.entries()) {
-    if (!config) {
-      continue;
+  if (windowsConfig) {
+    if (windowsConfig.identifier !== base.identifier) {
+      addError("platform config windows changes the app identifier");
     }
-    if (config.identifier !== base.identifier) {
-      addError(
-        `platform config ${index === 0 ? "macos" : "windows"} changes the app identifier`,
-      );
-    }
-    for (const resource of config.bundle?.resources ?? []) {
+    for (const resource of windowsConfig.bundle?.resources ?? []) {
       if (!(await exists(join(configRoot, resource)))) {
         addError(`platform config references missing resource: ${resource}`);
       }
@@ -305,10 +294,15 @@ async function checkTauriConfig() {
     }
   }
 
-  if (await exists(join(configRoot, "tauri.linux.conf.json"))) {
-    addError(
-      "Linux Tauri config is unsupported; only macOS and Windows are targeted",
-    );
+  for (const unsupportedConfig of [
+    "tauri.macos.conf.json",
+    "tauri.linux.conf.json",
+  ]) {
+    if (await exists(join(configRoot, unsupportedConfig))) {
+      addError(
+        `${unsupportedConfig} is unsupported; RecoPaste supports Windows only`,
+      );
+    }
   }
 }
 

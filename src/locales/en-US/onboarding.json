@@ -31,10 +31,7 @@
     "title": "Set Ignored Apps"
   },
   "permissions": {
-    "description": {
-      "macos": "On macOS, RecoPaste needs Accessibility and Full Disk Access for the core workflow.",
-      "windows": "On Windows, RecoPaste needs administrator launch for some system-level workflows."
-    },
+    "description": "RecoPaste needs administrator launch for some system-level workflows.",
     "title": "Enable Permissions"
   },
   "shortcuts": {
@@ -49,7 +46,7 @@
     "welcome": "Welcome"
   },
   "welcome": {
-    "description": "A cross-platform clipboard manager that helps you search, organize, and reuse copied content faster.",
+    "description": "A Windows clipboard manager that helps you search, organize, and reuse copied content faster.",
     "features": {
       "capture": {
         "description": "Automatically records text, images, and files so important content does not need to be copied again.",

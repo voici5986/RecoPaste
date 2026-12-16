@@ -60,60 +60,25 @@ pub struct ShowContextSubmenuInput {
 /// Returns the latest pending root context-menu payload for a freshly rebuilt window.
 #[tauri::command]
 pub async fn get_context_menu_payload() -> Result<Option<ContextMenuShowPayload>> {
-    #[cfg(target_os = "windows")]
-    {
-        Ok(crate::menu::context_window::context_menu_payload())
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(None)
-    }
+    Ok(crate::menu::context_window::context_menu_payload())
 }
 
 /// Returns the latest pending submenu payload for a freshly rebuilt window.
 #[tauri::command]
 pub async fn get_context_submenu_payload() -> Result<Option<ShowContextSubmenuInput>> {
-    #[cfg(target_os = "windows")]
-    {
-        Ok(crate::menu::context_window::context_submenu_payload())
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        Ok(None)
-    }
+    Ok(crate::menu::context_window::context_submenu_payload())
 }
 
 /// Shows the secondary Windows custom context-menu window.
 #[tauri::command]
 pub async fn show_context_submenu(app: AppHandle, input: ShowContextSubmenuInput) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        crate::menu::context_window::show_submenu(&app, input)
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = app;
-        let _ = input;
-
-        Ok(())
-    }
+    crate::menu::context_window::show_submenu(&app, input)
 }
 
 /// Hides the secondary Windows custom context-menu window.
 #[tauri::command]
 pub async fn hide_context_submenu(app: AppHandle) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        crate::menu::context_window::hide_submenu(&app);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = app;
-    }
+    crate::menu::context_window::hide_submenu(&app);
 
     Ok(())
 }
@@ -121,15 +86,7 @@ pub async fn hide_context_submenu(app: AppHandle) -> Result<()> {
 /// Hides both Windows custom context-menu windows.
 #[tauri::command]
 pub async fn hide_context_menus(app: AppHandle) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        crate::menu::context_window::hide(&app);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = app;
-    }
+    crate::menu::context_window::hide(&app);
 
     Ok(())
 }

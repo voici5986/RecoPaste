@@ -8,7 +8,6 @@ import type { ItemActionLabels } from "@/constants/itemActions";
 import type { ClipboardAction, ClipboardItem } from "@/types/clipboard";
 import type { ItemAction } from "@/types/settings";
 import { cn } from "@/utils/cn";
-import { isMac } from "@/utils/is";
 import ClipboardQuickActions from "./ClipboardQuickActions";
 import FilesCard from "./FilesCard";
 import ImageCard from "./ImageCard";
@@ -20,7 +19,7 @@ interface ClipboardCardProps {
   isSelected?: boolean;
   /**
    * 快捷键提示字符（"1"–"9" / "0"），存在时在 app 图标上叠加 KeyHint；
-   * 按下修饰键（macOS ⌘ / Windows Ctrl）+ 该数字键触发快速粘贴。
+   * 按下 Ctrl + 该数字键触发快速粘贴。
    */
   hintKey?: string;
   /**
@@ -94,7 +93,7 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     <img
       alt="RecoPaste"
       className="pointer-events-none size-4"
-      src={isMac ? "/logo-mac.png" : "/logo.png"}
+      src="/logo.png"
     />
   );
 

@@ -1,15 +1,7 @@
-//! 列表项右键菜单（Rust 侧）。
+//! Windows 列表项右键菜单的命令和动作模型。
 //!
-//! - **macOS**：用原生 muda `Menu` + `popup_menu`。NSPanel 不 resignKey，菜单
-//!   弹出不会偷走前台焦点；菜单实例由 [`native::ClipboardItemMenuState`] 持有
-//!   到下次 popup 前替换，规避 tauri-apps/tauri#9470 的 muda use-after-free。
-//! - **Windows**：muda 的 `TrackPopupMenu` 必须把菜单 owner 拉到前台，会把用户
-//!   原本聚焦的目标 App（如资源管理器重命名编辑框）挤掉焦点。改用自定义
-//!   webview 窗（`focusable: false`，不偷焦点）实现，逻辑在
-//!   [`super::context_window`]。
-//!
-//! 业务侧（toast / 二次确认 modal / 列表本地镜像同步）仍在前端 `List.tsx`
-//! 维护，本模块只负责「弹菜单 + 点击后 emit `clipboard://menu-action` 给前端」。
+//! 自定义 webview 菜单（`focusable: false`）避免原生菜单抢走前台焦点，具体实现位于
+//! [`super::context_window`]。业务动作仍由前端 `List.tsx` 处理。
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -17,10 +9,6 @@ use tauri::{AppHandle, State};
 use crate::core::Result;
 use crate::db::DatabaseState;
 use crate::settings::Language;
-
-/// 前端订阅事件：携带 `{action, itemId}`，由 `List.tsx` 派发到现有处理逻辑。
-#[cfg(target_os = "macos")]
-pub use crate::core::events::CLIPBOARD_MENU_ACTION_EVENT;
 
 /// 与前端 `ClipboardAction` 对齐（`serde(rename_all = "camelCase")`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,7 +21,6 @@ pub enum ClipboardMenuAction {
     SaveImage,
     OpenLink,
     SendEmail,
-    RevealInFinder,
     RevealInExplorer,
     ToggleFavorite,
     TogglePinned,
@@ -61,7 +48,6 @@ impl ClipboardMenuAction {
             Self::SaveImage => Key::SaveImage,
             Self::OpenLink => Key::OpenLink,
             Self::SendEmail => Key::SendEmail,
-            Self::RevealInFinder => Key::RevealInFinder,
             Self::RevealInExplorer => Key::RevealInExplorer,
             Self::ToggleFavorite => {
                 if is_favorite {
@@ -91,16 +77,14 @@ impl ClipboardMenuAction {
         crate::i18n::clipboard_menu::label(lang, key)
     }
 
-    /// 加速键文案（muda 与前端菜单共用 `"CmdOrCtrl+X"` 平台无关写法）。
+    /// 返回前端菜单显示的加速键文案。
     pub(super) fn accelerator(self) -> Option<&'static str> {
         match self {
             Self::Paste => Some("Enter"),
             Self::PasteAsPlainText | Self::PasteAsPath => Some("CmdOrCtrl+Enter"),
             Self::Copy => Some("CmdOrCtrl+C"),
             Self::SaveImage => None,
-            Self::OpenLink | Self::SendEmail | Self::RevealInFinder | Self::RevealInExplorer => {
-                Some("CmdOrCtrl+O")
-            }
+            Self::OpenLink | Self::SendEmail | Self::RevealInExplorer => Some("CmdOrCtrl+O"),
             Self::ToggleFavorite => Some("CmdOrCtrl+D"),
             Self::TogglePinned => Some("CmdOrCtrl+T"),
             Self::MoveToGroup => None,
@@ -110,7 +94,7 @@ impl ClipboardMenuAction {
     }
 }
 
-/// 视觉分组：组间插入分隔线，组内顺序与组顺序即菜单展示顺序。两端共用。
+/// 视觉分组：组间插入分隔线，组内顺序与组顺序即菜单展示顺序。
 pub(super) const ACTION_GROUPS: &[&[ClipboardMenuAction]] = &[
     &[
         ClipboardMenuAction::Paste,
@@ -122,7 +106,6 @@ pub(super) const ACTION_GROUPS: &[&[ClipboardMenuAction]] = &[
     &[
         ClipboardMenuAction::OpenLink,
         ClipboardMenuAction::SendEmail,
-        ClipboardMenuAction::RevealInFinder,
         ClipboardMenuAction::RevealInExplorer,
     ],
     &[
@@ -166,324 +149,6 @@ pub(super) struct ClipboardItemMenuRequest {
     pub has_note: bool,
 }
 
-/// 菜单点击后 emit 给前端的 payload。Windows 自定义菜单窗也复用这个结构发回
-/// 剪贴板窗口，前端 `List.tsx` 只需订阅一次。
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct MenuActionPayload {
-    pub action: ClipboardMenuAction,
-    pub item_id: String,
-    pub group_id: Option<String>,
-}
-
-// ============================================================================
-// macOS：muda 原生菜单
-// ============================================================================
-
-#[cfg(target_os = "macos")]
-mod native {
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-
-    use anyhow::Context;
-    use tauri::menu::{
-        CheckMenuItem, IsMenuItem, Menu, MenuBuilder, MenuItem, PredefinedMenuItem, Submenu,
-    };
-    use tauri::{AppHandle, Emitter, Manager, Wry};
-
-    use crate::core::{AppError, Result};
-    use crate::settings::Language;
-    use crate::window::CLIPBOARD_WINDOW_LABEL;
-
-    use super::{
-        ClipboardItemMenuRequest, ClipboardMenuAction, ClipboardMenuGroup, MenuActionPayload,
-        ACTION_GROUPS, CLIPBOARD_MENU_ACTION_EVENT,
-    };
-
-    /// 菜单项 id 前缀；`on_menu_event` 按前缀分流到本模块，避免与托盘菜单 id 冲突。
-    const MENU_PREFIX: &str = "cim::";
-    const MOVE_GROUP_PREFIX: &str = "cim::moveToGroup::";
-
-    impl ClipboardMenuAction {
-        fn id(self) -> &'static str {
-            match self {
-                Self::Paste => "cim::paste",
-                Self::PasteAsPlainText => "cim::pasteAsPlainText",
-                Self::PasteAsPath => "cim::pasteAsPath",
-                Self::Copy => "cim::copy",
-                Self::SaveImage => "cim::saveImage",
-                Self::OpenLink => "cim::openLink",
-                Self::SendEmail => "cim::sendEmail",
-                Self::RevealInFinder => "cim::revealInFinder",
-                Self::RevealInExplorer => "cim::revealInExplorer",
-                Self::ToggleFavorite => "cim::toggleFavorite",
-                Self::TogglePinned => "cim::togglePinned",
-                Self::MoveToGroup => "cim::moveToGroup",
-                Self::EditNote => "cim::editNote",
-                Self::Delete => "cim::delete",
-            }
-        }
-
-        fn from_id(id: &str) -> Option<Self> {
-            const ALL: &[ClipboardMenuAction] = &[
-                ClipboardMenuAction::Paste,
-                ClipboardMenuAction::PasteAsPlainText,
-                ClipboardMenuAction::PasteAsPath,
-                ClipboardMenuAction::Copy,
-                ClipboardMenuAction::SaveImage,
-                ClipboardMenuAction::OpenLink,
-                ClipboardMenuAction::SendEmail,
-                ClipboardMenuAction::RevealInFinder,
-                ClipboardMenuAction::RevealInExplorer,
-                ClipboardMenuAction::ToggleFavorite,
-                ClipboardMenuAction::TogglePinned,
-                ClipboardMenuAction::MoveToGroup,
-                ClipboardMenuAction::EditNote,
-                ClipboardMenuAction::Delete,
-            ];
-            if id.starts_with(MOVE_GROUP_PREFIX) {
-                return Some(ClipboardMenuAction::MoveToGroup);
-            }
-
-            ALL.iter().copied().find(|a| a.id() == id)
-        }
-    }
-
-    fn move_group_id(group_id: &str) -> String {
-        format!("{MOVE_GROUP_PREFIX}{group_id}")
-    }
-
-    fn group_id_from_menu_id(menu_id: &str) -> Option<String> {
-        menu_id.strip_prefix(MOVE_GROUP_PREFIX).map(str::to_owned)
-    }
-
-    /// 当前活跃的菜单 + 正在弹菜单的目标项 id；菜单持有到下次 popup 前替换，
-    /// 保证事件派发期间不会 use-after-free。
-    #[derive(Default)]
-    pub(super) struct ClipboardItemMenuState {
-        current: Mutex<Option<Menu<Wry>>>,
-        target_item_id: Mutex<Option<String>>,
-    }
-
-    pub(super) fn init(app: &AppHandle) {
-        app.manage(ClipboardItemMenuState::default());
-    }
-
-    /// 命令本身**立刻返回**：菜单的构建与弹出都被丢到主线程上异步执行。
-    /// muda 的 `MenuItem::with_id` 与 `popup_menu` 都必须主线程，且
-    /// `popup_menu` 在菜单关闭前不返回（模态阻塞）。
-    pub(super) fn popup(app: &AppHandle, request: ClipboardItemMenuRequest) -> Result<()> {
-        let state = app.try_state::<ClipboardItemMenuState>().ok_or_else(|| {
-            AppError::Other(anyhow::anyhow!("ClipboardItemMenuState not managed"))
-        })?;
-        *state.target_item_id.lock().unwrap() = Some(request.item_id.clone());
-
-        let window = app
-            .get_webview_window(CLIPBOARD_WINDOW_LABEL)
-            .ok_or_else(|| AppError::Other(anyhow::anyhow!("clipboard window missing")))?;
-
-        let app_for_main = app.clone();
-        let window_for_main = window.clone();
-        let lang = crate::i18n::current_language(app);
-        window
-            .run_on_main_thread(move || {
-                let menu = match build_menu(&app_for_main, &request, lang) {
-                    Ok(m) => m,
-                    Err(err) => {
-                        log::warn!("build clipboard item menu failed: {err}");
-                        return;
-                    }
-                };
-
-                let state = app_for_main.state::<ClipboardItemMenuState>();
-                {
-                    let mut current = state.current.lock().unwrap();
-                    *current = Some(menu);
-                }
-
-                let guard = state.current.lock().unwrap();
-                let menu_ref = guard
-                    .as_ref()
-                    .expect("menu just stored above and lock is held");
-                if let Err(err) = window_for_main.popup_menu(menu_ref) {
-                    log::warn!("popup clipboard item menu failed: {err}");
-                }
-            })
-            .map_err(|err| {
-                AppError::Other(anyhow::anyhow!(
-                    "schedule popup_clipboard_item_menu on main thread failed: {err}"
-                ))
-            })
-    }
-
-    fn build_menu(
-        app: &AppHandle,
-        request: &ClipboardItemMenuRequest,
-        lang: Language,
-    ) -> Result<Menu<Wry>> {
-        let mut active: HashSet<ClipboardMenuAction> =
-            request.available_actions.iter().copied().collect();
-        if !request.groups.is_empty() {
-            active.insert(ClipboardMenuAction::MoveToGroup);
-        }
-
-        enum Entry {
-            Item(MenuItem<Wry>),
-            Submenu(Submenu<Wry>),
-            Sep(PredefinedMenuItem<Wry>),
-        }
-        let mut entries: Vec<Entry> = Vec::new();
-        let mut first_group = true;
-
-        for group in ACTION_GROUPS {
-            let group_items: Vec<ClipboardMenuAction> = group
-                .iter()
-                .copied()
-                .filter(|a| active.contains(a))
-                .collect();
-            if group_items.is_empty() {
-                continue;
-            }
-
-            if !first_group {
-                let sep = PredefinedMenuItem::separator(app).context("build separator")?;
-                entries.push(Entry::Sep(sep));
-            }
-            first_group = false;
-
-            for action in group_items {
-                if action == ClipboardMenuAction::MoveToGroup {
-                    let submenu = build_group_submenu(
-                        app,
-                        &request.groups,
-                        request.current_group_id.as_deref(),
-                        action.label(
-                            lang,
-                            request.is_favorite,
-                            request.is_pinned,
-                            request.has_note,
-                        ),
-                    )?;
-                    entries.push(Entry::Submenu(submenu));
-                    continue;
-                }
-
-                let item = MenuItem::with_id(
-                    app,
-                    action.id(),
-                    action.label(
-                        lang,
-                        request.is_favorite,
-                        request.is_pinned,
-                        request.has_note,
-                    ),
-                    true,
-                    action.accelerator(),
-                )
-                .with_context(|| format!("build menu item {}", action.id()))?;
-                entries.push(Entry::Item(item));
-            }
-        }
-
-        let refs: Vec<&dyn IsMenuItem<Wry>> = entries
-            .iter()
-            .map(|e| match e {
-                Entry::Item(i) => i as &dyn IsMenuItem<Wry>,
-                Entry::Submenu(s) => s as &dyn IsMenuItem<Wry>,
-                Entry::Sep(s) => s as &dyn IsMenuItem<Wry>,
-            })
-            .collect();
-
-        let mut builder = MenuBuilder::new(app);
-        for r in refs {
-            builder = builder.item(r);
-        }
-        builder
-            .build()
-            .context("build clipboard item menu")
-            .map_err(Into::into)
-    }
-
-    fn build_group_submenu(
-        app: &AppHandle,
-        groups: &[ClipboardMenuGroup],
-        current_group_id: Option<&str>,
-        label: &str,
-    ) -> Result<Submenu<Wry>> {
-        let items = groups
-            .iter()
-            .map(|group| {
-                let checked = current_group_id == Some(group.id.as_str());
-
-                CheckMenuItem::with_id(
-                    app,
-                    move_group_id(&group.id),
-                    group.name.as_str(),
-                    true,
-                    checked,
-                    None::<&str>,
-                )
-                .with_context(|| format!("build move group menu item {}", group.id))
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        let refs: Vec<&dyn IsMenuItem<Wry>> = items
-            .iter()
-            .map(|item| item as &dyn IsMenuItem<Wry>)
-            .collect();
-
-        Submenu::with_items(app, label, true, &refs)
-            .context("build move group submenu")
-            .map_err(Into::into)
-    }
-
-    pub(super) fn handle_event(app: &AppHandle, menu_id: &str) {
-        if !menu_id.starts_with(MENU_PREFIX) {
-            return;
-        }
-        let Some(action) = ClipboardMenuAction::from_id(menu_id) else {
-            log::warn!("unknown clipboard menu id: {menu_id}");
-            return;
-        };
-
-        let Some(state) = app.try_state::<ClipboardItemMenuState>() else {
-            log::warn!("ClipboardItemMenuState missing on menu event");
-            return;
-        };
-
-        let item_id = state.target_item_id.lock().unwrap().clone();
-        let Some(item_id) = item_id else {
-            log::warn!("no target item id recorded for menu action {menu_id}");
-            return;
-        };
-
-        let payload = MenuActionPayload {
-            action,
-            item_id,
-            group_id: group_id_from_menu_id(menu_id),
-        };
-        let Some(main) = app.get_webview_window(CLIPBOARD_WINDOW_LABEL) else {
-            log::warn!("clipboard window missing on clipboard menu dispatch");
-            return;
-        };
-        if let Err(err) = main.emit(CLIPBOARD_MENU_ACTION_EVENT, payload) {
-            log::warn!("emit {CLIPBOARD_MENU_ACTION_EVENT} failed: {err}");
-        }
-    }
-}
-
-// ============================================================================
-// 跨平台入口
-// ============================================================================
-
-/// setup 阶段调用：macOS 注册 muda 菜单状态；Windows 由 [`super::context_window::init`]
-/// 单独建窗，这里 no-op。
-#[allow(unused_variables)]
-pub fn init(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
-    native::init(app);
-}
-
 /// 在当前光标处弹出列表项右键菜单。`available_actions` / `is_favorite` 由
 /// 前端传入（来自 `ClipboardItem.availableActions` 与当前状态字段）。
 #[tauri::command]
@@ -512,20 +177,5 @@ pub async fn popup_clipboard_item_menu(
         has_note: input.has_note,
     };
 
-    #[cfg(target_os = "macos")]
-    {
-        native::popup(&app, request)
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        super::context_window::show_for_clipboard_item(&app, &request)
-    }
-}
-
-/// 全局菜单事件分发入口（注册在 `on_menu_event` 上）。Windows 不经此路径。
-#[allow(unused_variables)]
-pub fn handle_menu_event(app: &AppHandle, menu_id: &str) {
-    #[cfg(target_os = "macos")]
-    native::handle_event(app, menu_id);
+    super::context_window::show_for_clipboard_item(&app, &request)
 }

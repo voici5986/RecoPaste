@@ -32,17 +32,10 @@ function parseArguments(argv) {
 }
 
 function expectedArchitecture(target) {
-  if (target.startsWith("aarch64-")) return "arm64";
-  if (target.startsWith("x86_64-")) return "x64";
+  if (target === "aarch64-pc-windows-msvc") return "arm64";
+  if (target === "x86_64-pc-windows-msvc") return "x64";
 
-  throw new Error(`Unsupported target architecture: ${target}`);
-}
-
-function hostPlatform(target) {
-  if (target.endsWith("-apple-darwin")) return "darwin";
-  if (target.endsWith("-pc-windows-msvc")) return "win32";
-
-  throw new Error(`Unsupported target platform: ${target}`);
+  throw new Error(`Unsupported Windows release target: ${target}`);
 }
 
 function run(command, args, timeout = 120000) {
@@ -72,22 +65,6 @@ function findFile(directory, predicate) {
     }
 
     if (entry.isFile() && predicate(entry.name)) return path;
-  }
-
-  return null;
-}
-
-function findDirectory(directory, predicate) {
-  const entries = readdirSync(directory, { withFileTypes: true });
-
-  for (const entry of entries) {
-    const path = join(directory, entry.name);
-
-    if (entry.isDirectory() && predicate(entry.name)) return path;
-    if (entry.isDirectory()) {
-      const nested = findDirectory(path, predicate);
-      if (nested) return nested;
-    }
   }
 
   return null;
@@ -124,11 +101,7 @@ async function checkApplication(child) {
   if (!child.pid) throw error ?? new Error("application did not start");
 
   try {
-    if (process.platform === "win32") {
-      run("taskkill", ["/PID", String(child.pid), "/T", "/F"], 10000);
-    } else {
-      child.kill("SIGTERM");
-    }
+    run("taskkill", ["/PID", String(child.pid), "/T", "/F"], 10000);
   } catch (cause) {
     error ??= cause;
   }
@@ -202,60 +175,6 @@ function writeGitHubOutput(status) {
   });
 }
 
-async function runMacSmoke(bundleDirectory, report) {
-  const dmg = findFile(bundleDirectory, (name) => name.endsWith(".dmg"));
-  const temporaryDirectory = mkdtempSync(join(tmpdir(), "recopaste-smoke-"));
-  const installDirectory = join(temporaryDirectory, "installed");
-  const mountDirectory = join(temporaryDirectory, "mounted");
-  let mounted = false;
-
-  try {
-    run("mkdir", ["-p", installDirectory, mountDirectory]);
-
-    let appPath;
-    if (dmg) {
-      run("hdiutil", [
-        "attach",
-        dmg,
-        "-nobrowse",
-        "-readonly",
-        "-mountpoint",
-        mountDirectory,
-      ]);
-      mounted = true;
-      appPath = findDirectory(mountDirectory, (name) => name.endsWith(".app"));
-    } else {
-      appPath = findDirectory(bundleDirectory, (name) => name.endsWith(".app"));
-    }
-
-    if (!appPath) throw new Error("No macOS .app bundle found");
-
-    const installedApp = join(installDirectory, "RecoPaste.app");
-    run("ditto", [appPath, installedApp]);
-
-    const executable = findFile(
-      join(installedApp, "Contents", "MacOS"),
-      () => true,
-    );
-    if (!executable) throw new Error("No executable found inside .app bundle");
-
-    const child = spawn(executable, [], {
-      detached: false,
-      stdio: "ignore",
-    });
-
-    await checkApplication(child);
-  } finally {
-    if (mounted) {
-      run("hdiutil", ["detach", mountDirectory, "-force"]);
-    }
-    removeTemporaryDirectory(temporaryDirectory);
-  }
-
-  report.details =
-    "copied .app from DMG/bundle and kept the native executable alive for 8s";
-}
-
 async function runWindowsSmoke(bundleDirectory, report) {
   const installer = findFile(bundleDirectory, (name) => {
     const lowerName = name.toLowerCase();
@@ -296,7 +215,6 @@ const target = argumentsMap.get("target");
 const bundleDirectory = argumentsMap.get("bundle-dir");
 const reportPath = argumentsMap.get("report");
 const expected = expectedArchitecture(target);
-const expectedPlatform = hostPlatform(target);
 const report = {
   details: "not run",
   expectedArchitecture: expected,
@@ -307,18 +225,14 @@ const report = {
 };
 
 try {
-  if (process.platform !== expectedPlatform) {
+  if (process.platform !== "win32") {
     report.status = "cross-platform-skipped";
-    report.details = `target requires ${expectedPlatform}; runner is ${process.platform}`;
+    report.details = `target requires Windows; runner is ${process.platform}`;
   } else if (process.arch !== expected) {
     report.status = "cross-arch-skipped";
     report.details = `target requires ${expected}; runner is ${process.arch}; no execution was attempted`;
   } else {
-    if (expectedPlatform === "darwin") {
-      await runMacSmoke(bundleDirectory, report);
-    } else {
-      await runWindowsSmoke(bundleDirectory, report);
-    }
+    await runWindowsSmoke(bundleDirectory, report);
     report.status = "passed";
   }
 

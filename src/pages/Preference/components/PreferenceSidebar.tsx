@@ -2,7 +2,6 @@ import type { FC } from "react";
 import { useTranslation } from "react-i18next";
 import type { StorageUsage } from "@/commands";
 import { cn } from "@/utils/cn";
-import { isMac } from "@/utils/is";
 import { preferenceTabs } from "../config/preferenceSchema";
 import { APP_NAME_PLACEHOLDER, PREFERENCE_TAB_META } from "../constants";
 import type {
@@ -42,11 +41,7 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
       className="border-ant-border-secondary bg-ant-container flex w-56 shrink-0 flex-col border-r"
       data-tauri-drag-region
     >
-      <div
-        className={cn("flex items-center gap-2 px-4 py-4", {
-          "pt-10": isMac,
-        })}
-      >
+      <div className="flex items-center gap-2 px-4 py-4">
         <img
           alt=""
           className="size-10 shrink-0 object-contain"

@@ -33,7 +33,7 @@
 
 本机 Rust 测试 216 项通过，7 项忽略。rustfmt、Clippy、TypeScript、Biome、13 项前端行为测试、18 项路径检查和跨端契约检查均通过。构建使用 `pnpm tauri build --bundles nsis -- --locked`。
 
-后续仍需验证原生窗口与剪贴板交互、安装后启动、macOS 构建和远程 CI。长列表首次打开和滚动尚无实机性能基线。安装包签名与发布验证见 [发布验证说明](../release-verification.md)，移除应用内更新的决定见 [ADR 0001](../adr/0001-remove-in-app-auto-update.md)。
+后续仍需验证 Windows 原生窗口与剪贴板交互、安装后启动和远程 CI；macOS 构建不在当前支持范围内。长列表首次打开和滚动尚无实机性能基线。安装包签名与发布验证见 [发布验证说明](../release-verification.md)，移除应用内更新的决定见 [ADR 0001](../adr/0001-remove-in-app-auto-update.md)。
 
 ## 1. 结论摘要
 
@@ -261,7 +261,7 @@ Rust 已实现 `ready/visible/hiddenWarm/dormant/destroyed`，前端主要仍依
 
 - 前端没有 test script；
 - 没有 Tauri IPC 权限/命令集成测试；
-- 真实剪贴板测试全部 ignored，未形成 macOS/Windows 桌面回归矩阵；
+- 真实剪贴板测试全部 ignored，未形成 Windows 桌面回归矩阵；
 - 没有 migration 升级回归测试；
 - 没有并发 upsert、ingest drain、图片并发写入测试；
 - 没有 ZIP quota、路径穿越、符号链接、重复条目和 ZIP bomb 测试；
@@ -316,4 +316,4 @@ Rust 已实现 `ready/visible/hiddenWarm/dormant/destroyed`，前端主要仍依
 - 恶意/超限备份在解压前或解压过程中被拒绝，磁盘和内存使用有上限；
 - 覆盖导入失败后旧数据库、资源和设置仍可用；
 - 默认敏感策略与明文备份行为有明确产品决策和自动化测试；
-- macOS 与 Windows 的 Rust 基础测试、前端契约检查和安全检查均进入 CI。
+- Windows 的 Rust 基础测试、前端契约检查和安全检查均进入 CI。

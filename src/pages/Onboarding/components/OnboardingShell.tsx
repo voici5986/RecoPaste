@@ -2,8 +2,6 @@ import { Progress } from "antd";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
-import { cn } from "@/utils/cn";
-import { isMac } from "@/utils/is";
 import type { OnboardingStepDefinition } from "../types";
 
 interface OnboardingShellProps {
@@ -35,20 +33,8 @@ const OnboardingShell: FC<OnboardingShellProps> = (props) => {
       };
 
   return (
-    <main
-      className={cn("text-ant-text h-screen overflow-hidden", {
-        "bg-ant-container": !isMac,
-        "bg-transparent": isMac,
-      })}
-    >
-      <section
-        className={cn(
-          "bg-ant-bg-layout relative flex h-full min-h-0 flex-col overflow-hidden",
-          {
-            "rounded-4": isMac,
-          },
-        )}
-      >
+    <main className="text-ant-text bg-ant-container h-screen overflow-hidden">
+      <section className="bg-ant-bg-layout relative flex h-full min-h-0 flex-col overflow-hidden">
         <div className="absolute inset-x-0 top-0 h-12" data-tauri-drag-region />
 
         <div className="relative z-1 flex shrink-0 items-center justify-between px-5 pt-4">

@@ -24,21 +24,21 @@ const Kbd: FC<{ children: ReactNode }> = (props) => {
 
 const SHORTCUTS: Shortcut[] = [
   { keys: "Enter", labelKey: "shortcuts.pasteSelected" },
-  { keys: "CmdOrCtrl+Enter", labelKey: "shortcuts.pasteSelectedPlain" },
-  { keys: ["CmdOrCtrl", "1-0"], labelKey: "shortcuts.pasteNth" },
+  { keys: "Ctrl+Enter", labelKey: "shortcuts.pasteSelectedPlain" },
+  { keys: ["Ctrl", "1-0"], labelKey: "shortcuts.pasteNth" },
   { keys: "Space", labelKey: "shortcuts.previewSelected" },
-  { keys: "CmdOrCtrl+C", labelKey: "shortcuts.copySelected" },
-  { keys: "CmdOrCtrl+O", labelKey: "shortcuts.openSelected" },
-  { keys: "CmdOrCtrl+M", labelKey: "shortcuts.noteSelected" },
-  { keys: "CmdOrCtrl+D", labelKey: "shortcuts.favoriteSelected" },
-  { keys: "CmdOrCtrl+T", labelKey: "shortcuts.pinSelected" },
+  { keys: "Ctrl+C", labelKey: "shortcuts.copySelected" },
+  { keys: "Ctrl+O", labelKey: "shortcuts.openSelected" },
+  { keys: "Ctrl+M", labelKey: "shortcuts.noteSelected" },
+  { keys: "Ctrl+D", labelKey: "shortcuts.favoriteSelected" },
+  { keys: "Ctrl+T", labelKey: "shortcuts.pinSelected" },
   {
-    keys: ["CmdOrCtrl", "Backspace"],
+    keys: ["Ctrl", "Backspace"],
     labelKey: "shortcuts.deleteSelected",
   },
   { keys: ["ArrowUp", "/", "ArrowDown"], labelKey: "shortcuts.navigate" },
-  { keys: "CmdOrCtrl+F", labelKey: "shortcuts.focusSearch" },
-  { keys: "CmdOrCtrl+Q", labelKey: "shortcuts.toggleRange" },
+  { keys: "Ctrl+F", labelKey: "shortcuts.focusSearch" },
+  { keys: "Ctrl+Q", labelKey: "shortcuts.toggleRange" },
   {
     keys: ["ArrowLeft", "/", "ArrowRight"],
     labelKey: "shortcuts.switchCategory",
@@ -47,15 +47,15 @@ const SHORTCUTS: Shortcut[] = [
     keys: ["Tab", "/", "Shift", "Tab"],
     labelKey: "shortcuts.switchCustomGroup",
   },
-  { keys: "CmdOrCtrl+N", labelKey: "shortcuts.createGroup" },
-  { keys: "CmdOrCtrl+P", labelKey: "shortcuts.pinWindow" },
-  { keys: "CmdOrCtrl+K", labelKey: "shortcuts.showShortcuts" },
-  { keys: "CmdOrCtrl+,", labelKey: "shortcuts.openPreference" },
+  { keys: "Ctrl+N", labelKey: "shortcuts.createGroup" },
+  { keys: "Ctrl+P", labelKey: "shortcuts.pinWindow" },
+  { keys: "Ctrl+K", labelKey: "shortcuts.showShortcuts" },
+  { keys: "Ctrl+,", labelKey: "shortcuts.openPreference" },
   { keys: "Escape", labelKey: "shortcuts.closePreviewFilterWindow" },
 ];
 
 // 暂未实现但占位，方便后续补齐（注释提示，不渲染）：
-// SHIFT 触发的组合：⇧⌘1 粘贴第一行为纯文本等。
+// SHIFT 触发的组合：Shift+Ctrl+1 粘贴第一行为纯文本等。
 
 /**
  * 快捷键速查面板：列出当前剪贴板窗口已支持的所有键盘操作；

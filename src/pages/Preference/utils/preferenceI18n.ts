@@ -1,6 +1,5 @@
 import type { TFunction } from "i18next";
 import { GITHUB_URL } from "@/constants/urls";
-import { isMac, isWin } from "@/utils/is";
 import type {
   PreferenceOption,
   PreferenceSection,
@@ -52,15 +51,12 @@ export function translatePreferenceSetting(
 }
 
 /**
- * 返回平台特化设置文案 key；仅处理确实有平台差异的设置项。
+ * 返回 Windows 特化设置文案 key；仅处理确实有平台差异的设置项。
  */
 function resolvePlatformPreferenceField(
   setting: PreferenceSetting,
   field: "description" | "title",
 ) {
-  const platform = isMac ? "macos" : isWin ? "windows" : null;
-  if (!platform) return null;
-
   if (
     setting.id !== "control.autoStart" &&
     setting.id !== "control.trayIcon" &&
@@ -69,7 +65,7 @@ function resolvePlatformPreferenceField(
     return null;
   }
 
-  return `schema.settings.${setting.id}.${platform}.${field}`;
+  return `schema.settings.${setting.id}.windows.${field}`;
 }
 
 /**

@@ -2,12 +2,12 @@
 
 > 本文件是本项目 AI 编码工具的**单一真相源**。其它工具入口若存在，只应引用本文件，不要重复维护规则。
 
-RecoPaste 是跨平台剪贴板管理器，采用 Rust-First 的 Tauri 架构。
+RecoPaste 是 Windows 剪贴板管理器，采用 Rust-First 的 Tauri 架构。
 
 ## 快速原则
 
 - **Rust-First**：业务、系统能力、数据库与持久化优先放 Rust；前端只做展示与交互。
-- **仅支持 macOS + Windows**：不要新增 Linux 代码、依赖、构建产物或文档承诺。
+- **仅支持 Windows**：不要新增 macOS 或 Linux 代码、依赖、构建产物或文档承诺。
 - **已发布版本按发布数据处理**：数据结构、配置格式、默认值和 migration 变更必须有明确迁移策略，不再直接覆盖已发布数据契约。
 - **主动演进当前项目**：实现新能力时以当前代码、产品需求和平台约束为准，把当前仓库作为唯一实现基线。
 - **尊重 dirty worktree**：不要回滚或覆盖非本轮改动；需要动到已修改文件时先读清楚。
@@ -62,7 +62,7 @@ src-tauri/
     mouse/      # 全局鼠标钩子，主窗口失焦隐藏（仅 windows）
     shortcut/   # 全局快捷键
     tray/       # 托盘菜单
-    menu/       # 列表项右键菜单（macOS muda / Windows webview 窗）
+    menu/       # 列表项右键菜单（Windows webview 窗）
     drag_out/   # OS 级拖出（文件/图片/文本拖到外部应用）
     backup/     # .recopastebak 历史备份导出与接收
     i18n/       # Rust 侧用户可见文案（托盘、菜单、命令 toast）
@@ -100,7 +100,7 @@ cargo test
 - 改 schema 时同步检查所有 `SELECT`、`INSERT`、`UPDATE`、`bind`、测试结构体字面量；`query_as` 字段不匹配可能表现为 UI 空结果。
 - 表必须有 `created_at` / `updated_at`，类型 `TEXT NOT NULL`；剪贴板 `updated_at` 表示内容重新使用时间，收藏、置顶、备注等元数据更新不要刷新它。
 - `commands/` 保持薄层：参数校验 + 调用下层模块，不写业务逻辑。
-- 平台代码用 `#[cfg(target_os = "macos")]` / `#[cfg(target_os = "windows")]` 隔离；新增能力两端同步实现，或显式标注 TODO。
+- 平台代码用 `#[cfg(target_os = "windows")]` 隔离；新增系统能力以 Windows 为目标实现。
 
 ## 前端约定
 

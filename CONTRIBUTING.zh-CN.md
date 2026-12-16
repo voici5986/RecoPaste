@@ -11,9 +11,9 @@ migration 或升级处理。
 
 ## 平台范围
 
-RecoPaste 仅支持 macOS 与 Windows。
+RecoPaste 仅支持 Windows。
 
-Linux 不在支持范围内，新增代码、依赖、构建产物和文档都应聚焦 macOS 与 Windows。
+macOS 和 Linux 均不在支持范围内，新增代码、依赖、构建产物和文档都应聚焦 Windows。
 
 ## 修改代码前
 
@@ -52,7 +52,7 @@ RecoPaste 采用 Rust-First 的 Tauri 架构：
 
 ### 环境要求
 
-- macOS 或 Windows。
+- Windows。
 - Node.js 22.22.2+（22.x）、24.15+（24.x）或 26 及以上版本。
 - pnpm 12 或更高版本。
 - `rust-toolchain.toml` 指定的 Rust 工具链（`1.96.0`，包含 `rustfmt` 和 `clippy`）。

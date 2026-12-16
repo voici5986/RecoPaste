@@ -3,12 +3,6 @@ import { Switch } from "antd";
 import type { FC } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  checkAccessibilityPermission,
-  checkFullDiskAccessPermission,
-  requestAccessibilityPermission,
-  requestFullDiskAccessPermission,
-} from "tauri-plugin-macos-permissions-api";
 import { getRunAsAdminStatus, restartAsAdmin, setRunAsAdmin } from "@/commands";
 import { getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
@@ -17,10 +11,7 @@ import ControlFrame from "./ControlFrame";
 
 const PERMISSION_POLL_INTERVAL_MS = 1_500;
 
-type PermissionKind = NonNullable<
-  Extract<PreferenceSetting["control"], { type: "permission" }>["kind"]
->;
-type PermissionStatus = "granted" | "denied" | "unknown" | "notRequired";
+type PermissionStatus = "granted" | "denied" | "unknown";
 
 interface PermissionState {
   configured: boolean;
@@ -45,7 +36,6 @@ const PermissionControl: FC<PermissionControlProps> = (props) => {
   const [authorizing, setAuthorizing] = useState(false);
   const checkingRef = useRef(false);
   const isPermissionControl = setting.control.type === "permission";
-  const kind = resolvePermissionKind(setting.control);
 
   const checkPermission = useCallback(async () => {
     if (!isPermissionControl) return;
@@ -54,13 +44,18 @@ const PermissionControl: FC<PermissionControlProps> = (props) => {
     checkingRef.current = true;
 
     try {
-      setPermissionState(await readPermissionState(kind));
+      const status = await getRunAsAdminStatus();
+
+      setPermissionState({
+        configured: status.configured,
+        status: status.runningAsAdmin ? "granted" : "denied",
+      });
     } catch (error) {
       log.warn("check preference permission failed", error);
     } finally {
       checkingRef.current = false;
     }
-  }, [isPermissionControl, kind]);
+  }, [isPermissionControl]);
 
   const disableAdminLaunch = async () => {
     setAuthorizing(true);
@@ -99,28 +94,12 @@ const PermissionControl: FC<PermissionControlProps> = (props) => {
   };
 
   const handleChange = async (checked: boolean) => {
-    if (kind === "runAsAdministrator") {
-      if (checked) {
-        enableAdminLaunch();
-        return;
-      }
-
-      await disableAdminLaunch();
+    if (checked) {
+      enableAdminLaunch();
       return;
     }
 
-    if (!checked) return;
-
-    setAuthorizing(true);
-
-    try {
-      await requestSystemPermission(kind);
-    } catch (error) {
-      log.warn("request preference permission failed", error);
-    } finally {
-      setAuthorizing(false);
-      await checkPermission();
-    }
+    await disableAdminLaunch();
   };
 
   useMount(() => {
@@ -142,10 +121,7 @@ const PermissionControl: FC<PermissionControlProps> = (props) => {
 
   if (!isPermissionControl) return null;
 
-  const checked =
-    kind === "runAsAdministrator"
-      ? permissionState.configured
-      : permissionState.status === "granted";
+  const checked = permissionState.configured;
   const loading = authorizing || permissionState.status === "unknown";
 
   return (
@@ -162,58 +138,3 @@ const PermissionControl: FC<PermissionControlProps> = (props) => {
 };
 
 export default PermissionControl;
-
-function resolvePermissionKind(
-  control: PreferenceSetting["control"],
-): PermissionKind {
-  if (control.type !== "permission") return "accessibility";
-
-  return control.kind;
-}
-
-async function readPermissionState(
-  kind: PermissionKind,
-): Promise<PermissionState> {
-  if (kind === "runAsAdministrator") {
-    const status = await getRunAsAdminStatus();
-
-    return {
-      configured: status.configured,
-      status: status.runningAsAdmin ? "granted" : "denied",
-    };
-  }
-
-  if (kind === "accessibility") {
-    const granted = await checkAccessibilityPermission();
-
-    return {
-      configured: false,
-      status: granted ? "granted" : "denied",
-    };
-  }
-
-  if (kind === "fullDiskAccess") {
-    const granted = await checkFullDiskAccessPermission();
-
-    return {
-      configured: false,
-      status: granted ? "granted" : "denied",
-    };
-  }
-
-  return {
-    configured: false,
-    status: "notRequired",
-  };
-}
-
-async function requestSystemPermission(kind: PermissionKind): Promise<void> {
-  if (kind === "accessibility") {
-    await requestAccessibilityPermission();
-    return;
-  }
-
-  if (kind === "fullDiskAccess") {
-    await requestFullDiskAccessPermission();
-  }
-}

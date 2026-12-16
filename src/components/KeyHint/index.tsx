@@ -2,7 +2,7 @@ import { useEventListener, useUnmount } from "ahooks";
 import { type FC, type ReactNode, useRef, useState } from "react";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { cn } from "@/utils/cn";
-import { isMac, isWinClipboardWindow } from "@/utils/is";
+import { isWinClipboardWindow } from "@/utils/is";
 
 interface KeyHintProps {
   /**
@@ -23,14 +23,14 @@ interface KeyHintProps {
    */
   hintKey: string;
   /**
-   * 按下完整组合键（macOS: ⌘+key / Windows: Ctrl+key）时触发；事件默认会被 preventDefault。
+   * 按下完整组合键（Ctrl+key）时触发；事件默认会被 preventDefault。
    */
   onKeyPress?: (event: KeyboardEvent) => void;
 }
 
 /**
  * 通用的快捷键提示包装：默认渲染 `children`（图标等），当用户按下修饰键时，
- * 切换为一个黑底白字的小徽标展示 `hintKey`；按下完整组合键（macOS: ⌘+key / Windows: Ctrl+key）
+ * 切换为一个黑底白字的小徽标展示 `hintKey`；按下完整组合键（Ctrl+key）
  * 时调用 `onKeyPress`，调用方无需再额外注册一份 `useKeyPress`。
  */
 const KeyHint: FC<KeyHintProps> = (props) => {
@@ -52,7 +52,7 @@ const KeyHint: FC<KeyHintProps> = (props) => {
    * 修饰键按下时展示快捷键提示；完整组合键命中时触发业务回调。
    */
   const handleKeyDown = (event: KeyboardEvent) => {
-    const isModifierPressed = isMac ? event.metaKey : event.ctrlKey;
+    const isModifierPressed = event.ctrlKey;
 
     if (!isModifierPressed) return;
 
@@ -68,10 +68,10 @@ const KeyHint: FC<KeyHintProps> = (props) => {
   };
 
   /**
-   * 仅在修饰键真正松开后隐藏提示，避免按住 Ctrl/⌘ 再敲字母时闪烁。
+   * 仅在修饰键真正松开后隐藏提示，避免按住 Ctrl 再敲字母时闪烁。
    */
   const handleKeyUp = (event: KeyboardEvent) => {
-    const isModifierPressed = isMac ? event.metaKey : event.ctrlKey;
+    const isModifierPressed = event.ctrlKey;
 
     if (isModifierPressed) return;
 

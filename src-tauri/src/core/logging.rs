@@ -26,18 +26,18 @@ mod tests {
     #[test]
     fn root_cause_omits_path_bearing_context_and_keeps_cause() {
         let error = crate::core::AppError::Other(
-            anyhow::anyhow!("permission denied").context("failed under /Users/alice/private"),
+            anyhow::anyhow!("permission denied").context(r"failed under C:\Users\alice\private"),
         );
 
         let cause = root_cause(&error).to_string();
 
         assert_eq!(cause, "permission denied");
-        assert!(!cause.contains("/Users/alice"));
+        assert!(!cause.contains(r"C:\Users\alice"));
     }
 
     #[test]
     fn safe_path_basename_does_not_include_parent_directories() {
-        let basename = safe_path_basename(Path::new("/Users/alice/private/image.png"));
+        let basename = safe_path_basename(Path::new(r"C:\Users\alice\private\image.png"));
 
         assert_eq!(basename, "image.png");
     }

@@ -1,5 +1,4 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
-import { isMac } from "@/utils/is";
 
 export type ShortcutPattern = string | readonly string[];
 
@@ -13,7 +12,7 @@ const MODIFIER_EVENT_KEYS = ["Shift", "Control", "Alt", "Meta"] as const;
 const MODIFIER_SHORTCUT_KEY: Record<string, string> = {
   Alt: "Alt",
   Control: "Control",
-  Meta: "Command",
+  Meta: "Super",
   Shift: "Shift",
 };
 
@@ -47,47 +46,47 @@ const NAMED_SHORTCUT_KEY: Record<string, string> = {
 };
 
 const KEY_DISPLAY: Record<string, string> = {
-  Alt: isMac ? "⌥" : "Alt",
+  Alt: "Alt",
   ArrowDown: "↓",
   ArrowLeft: "←",
   ArrowRight: "→",
   ArrowUp: "↑",
   Backquote: "`",
   Backslash: "\\",
-  Backspace: "⌫",
-  Cmd: isMac ? "⌘" : "Ctrl",
-  CmdOrCtrl: isMac ? "⌘" : "Ctrl",
+  Backspace: "Backspace",
+  Cmd: "Ctrl",
+  CmdOrCtrl: "Ctrl",
   Comma: ",",
-  Command: isMac ? "⌘" : "Win",
-  CommandOrControl: isMac ? "⌘" : "Ctrl",
-  Control: isMac ? "⌃" : "Ctrl",
-  Ctrl: isMac ? "⌃" : "Ctrl",
-  Delete: isMac ? "⌦" : "Del",
+  Command: "Win",
+  CommandOrControl: "Ctrl",
+  Control: "Ctrl",
+  Ctrl: "Ctrl",
+  Delete: "Del",
   Down: "↓",
-  Enter: isMac ? "⏎" : "Enter",
+  Enter: "Enter",
   Equal: "=",
-  Esc: isMac ? "⎋" : "Esc",
-  Escape: isMac ? "⎋" : "Esc",
+  Esc: "Esc",
+  Escape: "Esc",
   Left: "←",
-  Meta: isMac ? "⌘" : "Win",
+  Meta: "Win",
   Minus: "-",
-  Mod: isMac ? "⌘" : "Ctrl",
-  Option: isMac ? "⌥" : "Alt",
+  Mod: "Ctrl",
+  Option: "Alt",
   Period: ".",
   Quote: "'",
-  Return: isMac ? "⏎" : "Enter",
+  Return: "Enter",
   Right: "→",
   Semicolon: ";",
-  Shift: isMac ? "⇧" : "Shift",
+  Shift: "Shift",
   Slash: "/",
-  Space: isMac ? "␣" : "Space",
-  Super: isMac ? "⌘" : "Win",
-  Tab: isMac ? "⇥" : "Tab",
+  Space: "Space",
+  Super: "Win",
+  Tab: "Tab",
   Up: "↑",
 };
 
 /**
- * 把单个快捷键标识转成当前平台适合展示的文案或符号。
+ * 把单个快捷键标识转成 Windows 适合展示的文案。
  */
 export const getShortcutKeyDisplay = (key: string) => {
   const normalizedKey = key.trim();
@@ -111,7 +110,7 @@ export const getShortcutKeyDisplay = (key: string) => {
 };
 
 /**
- * 把快捷键组合拆成当前平台的按键展示数组，供 kbd 徽标逐个渲染。
+ * 把快捷键组合拆成 Windows 的按键展示数组，供 kbd 徽标逐个渲染。
  */
 export const getShortcutKeyDisplays = (shortcut: ShortcutPattern) => {
   const keys: readonly string[] =
@@ -123,7 +122,7 @@ export const getShortcutKeyDisplays = (shortcut: ShortcutPattern) => {
 };
 
 /**
- * 把快捷键组合格式化成当前平台的一行展示文案。
+ * 把快捷键组合格式化成一行展示文案。
  */
 export const formatShortcutDisplay = (
   shortcut: ShortcutPattern,
@@ -202,7 +201,7 @@ export const resolveShortcutEventKey = (
 };
 
 /**
- * 生成当前键盘事件对应的完整快捷键组合，按平台习惯稳定修饰键顺序。
+ * 生成当前键盘事件对应的完整快捷键组合，按 Windows 修饰键习惯稳定排序。
  */
 export const buildShortcutFromEvent = (
   event: KeyboardEvent | ReactKeyboardEvent,
@@ -247,12 +246,12 @@ export const buildShortcutPreviewFromEvent = (
 };
 
 /**
- * 按当前平台习惯格式化录入中的快捷键文案。
+ * 格式化录入中的 Windows 快捷键文案。
  */
 export const formatRecordedShortcut = (value: string) => {
   if (!value) return "";
 
-  return getShortcutKeyDisplays(value).join(isMac ? "" : "+");
+  return getShortcutKeyDisplays(value).join("+");
 };
 
 /**
@@ -282,7 +281,7 @@ const resolvePressedShortcutModifiers = (
 ) => {
   const modifiers: string[] = [];
 
-  pushShortcutModifier(modifiers, event.metaKey, "Command", primaryKey);
+  pushShortcutModifier(modifiers, event.metaKey, "Super", primaryKey);
   pushShortcutModifier(modifiers, event.ctrlKey, "Control", primaryKey);
   pushShortcutModifier(modifiers, event.altKey, "Alt", primaryKey);
   pushShortcutModifier(modifiers, event.shiftKey, "Shift", primaryKey);

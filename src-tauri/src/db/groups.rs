@@ -214,7 +214,7 @@ mod tests {
             is_favorite: false,
             is_pinned: false,
             is_sensitive: false,
-            platform: Platform::Macos,
+            platform: Platform::Windows,
             note: None,
             created_at: ts,
             updated_at: ts,

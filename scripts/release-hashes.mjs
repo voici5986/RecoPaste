@@ -3,14 +3,7 @@ import { createReadStream } from "node:fs";
 import { readdir, stat, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
 
-const RELEASE_SUFFIXES = [
-  ".app.tar.gz",
-  ".dmg",
-  ".exe",
-  ".msi",
-  ".msi.zip",
-  ".nsis.zip",
-];
+const RELEASE_SUFFIXES = [".exe", ".msi", ".msi.zip", ".nsis.zip"];
 
 function parseArguments(argv) {
   const values = new Map();
@@ -37,6 +30,14 @@ function parseArguments(argv) {
     }
   }
 
+  const target = values.get("target");
+  if (
+    target !== "x86_64-pc-windows-msvc" &&
+    target !== "aarch64-pc-windows-msvc"
+  ) {
+    throw new Error(`Unsupported Windows release target: ${target}`);
+  }
+
   return values;
 }
 
@@ -48,10 +49,6 @@ async function walk(directory) {
     const path = join(directory, entry.name);
 
     if (entry.isDirectory()) {
-      // The macOS .app directory is not itself a release asset. The Tauri
-      // action packages it as .app.tar.gz before uploading it.
-      if (entry.name.endsWith(".app")) continue;
-
       files.push(...(await walk(path)));
       continue;
     }

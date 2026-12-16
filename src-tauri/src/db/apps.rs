@@ -1,4 +1,4 @@
-//! 来源应用仓储：以 macOS bundle id / Windows exe 路径作主键去重，
+//! 来源应用仓储：以 Windows exe 路径作主键去重，
 //! 同 id 二次入库走「保留 created_at、刷新 name/icon_file/updated_at」语义——
 //! 应用改名或换图标时无需重建条目，引用方（`clipboard_items.source_app_id`）天然跟着更新。
 
@@ -151,7 +151,7 @@ mod tests {
             id: id.to_owned(),
             name: format!("name-{id}"),
             icon_file: Some(format!("{id}.png")),
-            platform: Platform::Macos,
+            platform: Platform::Windows,
             created_at: ts,
             updated_at: ts,
         }

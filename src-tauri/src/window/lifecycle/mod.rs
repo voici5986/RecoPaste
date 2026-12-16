@@ -667,26 +667,9 @@ fn finish_destroy_idle(app: &AppHandle, label: &str, generation: u64) {
         );
     }
 
-    // nspanel 的 to_panel 用 object_setClass 把 NSWindow 改成动态生成的 panel 子类，再额外
-    // retain 一份存进注册表。若带着这个子类让 tao 析构，dealloc 会在 Rust 落地处抛出无法跨
-    // FFI 捕获的 ObjC 异常直接 abort（“Rust cannot catch foreign exceptions”）。to_window 是
-    // to_panel 的逆操作：还原原始类与 delegate、从注册表移除句柄，使随后的 destroy 与普通窗口
-    // （如 preference）走完全相同的释放路径——destroy 与 nspanel 示例用的 close 共用 tao 的
-    // close_async 收尾，只少发一个会被 hide-on-close 拦截的 CloseRequested。
-    // 非 panel 窗口 get_webview_panel 返回 Err，此处跳过即为 no-op。当前已在主线程，满足 AppKit 要求。
-    #[cfg(target_os = "macos")]
-    {
-        use tauri_nspanel::ManagerExt;
-
-        if let Ok(panel) = app.get_webview_panel(label) {
-            let _ = panel.to_window();
-        }
-    }
-
     if let Some(window) = app.get_webview_window(label) {
         // 用 `destroy` 而非 `close`：close 会触发 `CloseRequested` 被 hide-on-close 拦截，
-        // destroy 直接释放 WebView，绕过拦截。macOS 上 panel 窗口须先经上方 to_window 还原类，
-        // 否则带着 swizzle 子类析构会 abort。
+        // destroy 直接释放 WebView，绕过拦截。
         if let Err(err) = window.destroy() {
             log::error!("idle destroy window failed for {label}: {err}");
             return;

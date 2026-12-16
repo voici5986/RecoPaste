@@ -3,8 +3,8 @@
 
 pub const BACKUP_RECEIVED_EVENT: &str = "backup://received";
 pub const CLIPBOARD_GROUPS_UPDATED_EVENT: &str = "clipboard-groups://updated";
-/// 原生菜单动作由 macOS 发出；Windows 自定义菜单在前端发出同名事件。
-#[cfg(target_os = "macos")]
+/// 由前端窗口间直接发送，Rust 保留跨端事件契约的常量镜像。
+#[allow(dead_code)]
 pub const CLIPBOARD_MENU_ACTION_EVENT: &str = "clipboard://menu-action";
 pub const CLIPBOARD_UPDATED_EVENT: &str = "clipboard://updated";
 #[cfg(target_os = "windows")]

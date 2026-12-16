@@ -21,9 +21,6 @@ use crate::core::Result;
 
 use super::{get_window, lifecycle, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL};
 
-#[cfg(target_os = "macos")]
-use tauri_nspanel::{tauri_panel, ManagerExt, PanelLevel, WebviewWindowExt};
-
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "windows")]
@@ -47,17 +44,6 @@ static PREVIEW_STATE: LazyLock<Mutex<Option<ClipboardPreviewState>>> =
 /// 都过了存在性检查会触发重复 label 建窗报错。建窗都来自命令/后台线程、主线程从不持锁，
 /// 不会与 builder 内部的主线程派发互锁。
 static PREVIEW_BUILD_LOCK: Mutex<()> = Mutex::new(());
-
-#[cfg(target_os = "macos")]
-tauri_panel! {
-    panel!(PreviewPanel {
-        config: {
-            is_floating_panel: true,
-            can_become_key_window: false,
-            can_become_main_window: false
-        }
-    })
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,7 +135,7 @@ pub fn show_clipboard_preview(
     let clipboard_window = clipboard_window_rect(app);
     let layout = build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
 
-    prepare_preview_window_for_show(app, &window, &work_area)?;
+    prepare_preview_window_for_show(&window, &work_area)?;
 
     let state = ClipboardPreviewState {
         request_id,
@@ -233,8 +219,7 @@ pub fn get_clipboard_preview_state() -> Result<Option<ClipboardPreviewState>> {
 /// 按需重建预览窗口。预览窗口不再由 Tauri 配置预创建（改为空闲销毁 + 按需重建），
 /// 所有选项必须在此用 builder 完整复刻原 `tauri.conf.json` 声明，否则重建后行为漂移。
 ///
-/// 建窗后保持 `visible: false`：定位与显示由预览 show 流程统一处理；
-/// macOS 的 NSPanel 转换由 [`ensure_preview_window`] 在每次取窗时兜底执行。
+/// 建窗后保持 `visible: false`：定位与显示由预览 show 流程统一处理。
 pub fn build_clipboard_preview_window(app: &AppHandle) -> Result<()> {
     let _guard = PREVIEW_BUILD_LOCK.lock().unwrap_or_else(|poisoned| {
         log::error!("preview build mutex poisoned, recovering");
@@ -353,7 +338,6 @@ fn validate_anchor(anchor: &PreviewAnchorRect) -> Result<()> {
 }
 
 /// 取预览窗口；已被空闲销毁（或尚未创建）时按需重建。
-/// macOS 下每次都兜底确保 NSPanel 转换完成，覆盖重建后的全新窗口。
 fn ensure_preview_window(app: &AppHandle) -> Result<WebviewWindow> {
     if app
         .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
@@ -362,35 +346,19 @@ fn ensure_preview_window(app: &AppHandle) -> Result<WebviewWindow> {
         build_clipboard_preview_window(app)?;
     }
 
-    let window = get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)?;
-
-    #[cfg(target_os = "macos")]
-    ensure_macos_preview_panel(app, &window)?;
-
-    Ok(window)
+    get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)
 }
 
-fn raise_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        set_macos_preview_panel_level(app)
-    }
+fn raise_preview_window(window: &WebviewWindow) -> Result<()> {
+    window
+        .set_always_on_top(true)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    raise_windows_preview_window(window, false)?;
 
-    #[cfg(target_os = "windows")]
-    {
-        let _ = app;
-        window
-            .set_always_on_top(true)
-            .map_err(|e| anyhow::anyhow!(e))?;
-        raise_windows_preview_window(window, false)?;
-
-        Ok(())
-    }
+    Ok(())
 }
 
 fn prepare_preview_window_for_show(
-    app: &AppHandle,
     window: &WebviewWindow,
     work_area: &PhysicalRect<i32, u32>,
 ) -> Result<()> {
@@ -398,7 +366,7 @@ fn prepare_preview_window_for_show(
     window
         .set_ignore_cursor_events(true)
         .map_err(|e| anyhow::anyhow!(e))?;
-    raise_preview_window(app, window)
+    raise_preview_window(window)
 }
 
 /// 平台 show 收口点；成功后推进生命周期到 `Visible`，使未触发的空闲销毁计时器过期。
@@ -407,18 +375,9 @@ fn show_preview_window(
     window: &WebviewWindow,
     work_area: &PhysicalRect<i32, u32>,
 ) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        show_macos_preview_panel(app, work_area)?;
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let _ = work_area;
-        window.show().map_err(|e| anyhow::anyhow!(e))?;
-        raise_windows_preview_window(window, true)?;
-    }
+    let _ = work_area;
+    window.show().map_err(|e| anyhow::anyhow!(e))?;
+    raise_windows_preview_window(window, true)?;
 
     lifecycle::on_shown(app, CLIPBOARD_PREVIEW_WINDOW_LABEL);
 
@@ -429,13 +388,6 @@ fn show_preview_window(
 /// 对已隐藏窗口的重复 hide（如剪贴板窗口隐藏时的压制路径）也会走到这里，
 /// 由生命周期管理器对重复进入 `HiddenWarm` 去重计时。
 fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        hide_macos_preview_panel(app)?;
-    }
-
-    #[cfg(target_os = "windows")]
     window.hide().map_err(|e| anyhow::anyhow!(e))?;
 
     lifecycle::on_hidden(app, CLIPBOARD_PREVIEW_WINDOW_LABEL, "preview-hide");
@@ -443,94 +395,7 @@ fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn ensure_macos_preview_panel(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    let handle = app.clone();
-    let preview_window = window.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-
-    app.run_on_main_thread(move || {
-        let result = setup_macos_preview_panel(&handle, &preview_window);
-        let _ = tx.send(result);
-    })
-    .map_err(|e| anyhow::anyhow!(e))?;
-
-    rx.recv()
-        .map_err(|e| anyhow::anyhow!("preview panel setup channel closed: {e}"))?
-}
-
-#[cfg(target_os = "macos")]
-fn setup_macos_preview_panel(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    let panel = match app.get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-        Ok(panel) => panel,
-        Err(_) => window
-            .to_panel::<PreviewPanel>()
-            .map_err(|e| anyhow::anyhow!("to_panel failed: {e:?}"))?,
-    };
-
-    panel.set_level(PanelLevel::Status.value());
-    panel.set_ignores_mouse_events(true);
-
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn set_macos_preview_panel_level(app: &AppHandle) -> Result<()> {
-    let handle = app.clone();
-
-    app.run_on_main_thread(move || {
-        if let Ok(panel) = handle.get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-            panel.set_level(PanelLevel::Status.value());
-            panel.set_ignores_mouse_events(true);
-        }
-    })
-    .map_err(|e| anyhow::anyhow!(e))?;
-
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn show_macos_preview_panel(app: &AppHandle, work_area: &PhysicalRect<i32, u32>) -> Result<()> {
-    let handle = app.clone();
-    let preview_window = get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)?;
-    let work_area = *work_area;
-    let (tx, rx) = std::sync::mpsc::channel();
-
-    app.run_on_main_thread(move || {
-        let result = (|| -> Result<()> {
-            apply_preview_window_bounds(&preview_window, &work_area)?;
-            let panel = handle
-                .get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL)
-                .map_err(|e| anyhow::anyhow!("preview panel not found: {e:?}"))?;
-            panel.set_ignores_mouse_events(true);
-            panel.set_level(PanelLevel::Status.value());
-            panel.show();
-            Ok(())
-        })();
-        let _ = tx.send(result);
-    })
-    .map_err(|e| anyhow::anyhow!(e))?;
-
-    rx.recv()
-        .map_err(|e| anyhow::anyhow!("preview panel show channel closed: {e}"))?
-}
-
-#[cfg(target_os = "macos")]
-fn hide_macos_preview_panel(app: &AppHandle) -> Result<()> {
-    let handle = app.clone();
-
-    app.run_on_main_thread(move || {
-        if let Ok(panel) = handle.get_webview_panel(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-            panel.hide();
-        }
-    })
-    .map_err(|e| anyhow::anyhow!(e))?;
-
-    Ok(())
-}
-
 /// 将预览窗口重新压到 Windows topmost 栈顶，避免被同为 always-on-top 的剪贴板窗口盖住。
-#[cfg(target_os = "windows")]
 fn raise_windows_preview_window(window: &WebviewWindow, show: bool) -> Result<()> {
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
     let hwnd = HWND(raw_hwnd.0);
@@ -563,7 +428,7 @@ fn resolve_preview_monitor(app: &AppHandle) -> Result<tauri::Monitor> {
         .ok_or_else(|| anyhow::anyhow!("primary monitor not found").into())
 }
 
-/// 用完整显示器区域作为预览 overlay 边界，避免 macOS Dock 压缩 `work_area` 后截断连线。
+/// 用完整显示器区域作为预览 overlay 边界。
 fn preview_overlay_bounds(monitor: &tauri::Monitor) -> PhysicalRect<i32, u32> {
     PhysicalRect {
         position: *monitor.position(),
@@ -589,18 +454,10 @@ fn apply_preview_window_bounds(
 
 /// 返回实际预览窗口尺寸；Windows 避免精确全屏触发系统勿扰模式。
 fn preview_window_size(work_area: &PhysicalRect<i32, u32>) -> PhysicalSize<u32> {
-    #[cfg(target_os = "windows")]
-    {
-        PhysicalSize::new(
-            work_area.size.width.saturating_sub(1),
-            work_area.size.height,
-        )
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        PhysicalSize::new(work_area.size.width, work_area.size.height)
-    }
+    PhysicalSize::new(
+        work_area.size.width.saturating_sub(1),
+        work_area.size.height,
+    )
 }
 
 fn build_preview_layout(

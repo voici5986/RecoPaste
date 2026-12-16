@@ -250,10 +250,7 @@ export function isItemActionAvailable(action: ItemAction, item: ClipboardItem) {
     case "pastePlain":
       return hasClipboardAction(item, "pasteAsPlainText");
     case "reveal":
-      return (
-        hasClipboardAction(item, "revealInFinder") ||
-        hasClipboardAction(item, "revealInExplorer")
-      );
+      return hasClipboardAction(item, "revealInExplorer");
     case "sendEmail":
       return hasClipboardAction(item, "sendEmail");
     case "copy":

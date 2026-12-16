@@ -21,7 +21,6 @@ import {
 } from "@/stores/sourceApps";
 import type { ClipboardApp } from "@/types/clipboard";
 import type { Settings } from "@/types/settings";
-import { isMac } from "@/utils/is";
 import { log } from "@/utils/log";
 import type {
   PreferenceSetting,
@@ -79,7 +78,7 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
         directory: false,
         filters: [
           {
-            extensions: [isMac ? "app" : "exe"],
+            extensions: ["exe"],
             name: t("schema.settings.source.appTransfer.appFileFilter"),
           },
         ],

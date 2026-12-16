@@ -14,10 +14,10 @@ user data when storage, settings, or database contracts change.
 
 ## Platform Scope
 
-RecoPaste supports macOS and Windows only.
+RecoPaste supports Windows only.
 
-Linux is not supported, and new code, dependencies, builds, and documentation
-should stay focused on macOS and Windows.
+macOS and Linux are not supported. New code, dependencies, builds, and
+documentation should stay focused on Windows.
 
 ## Before You Change Code
 
@@ -62,7 +62,7 @@ and `window://visibility`.
 
 ### Prerequisites
 
-- macOS or Windows.
+- Windows.
 - Node.js 22.22.2+ (22.x), 24.15+ (24.x), or 26+.
 - pnpm 12 or newer.
 - Rust toolchain from `rust-toolchain.toml` (`1.96.0`, with `rustfmt` and

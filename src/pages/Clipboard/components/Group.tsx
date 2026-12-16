@@ -256,10 +256,10 @@ const Group: FC = () => {
   };
 
   /**
-   * 处理分组栏快捷键：Cmd/Ctrl+Q 切换范围，左右键切分类，Tab / Shift+Tab 仅在可见自定义分组间循环。
+   * 处理分组栏快捷键：Ctrl+Q 切换范围，左右键切分类，Tab / Shift+Tab 仅在可见自定义分组间循环。
    */
   const handleKeyDown = (event: KeyboardEvent) => {
-    const eventModifierPressed = event.metaKey || event.ctrlKey;
+    const eventModifierPressed = event.ctrlKey;
 
     if (eventModifierPressed && event.key.toLowerCase() === "q") {
       event.preventDefault();

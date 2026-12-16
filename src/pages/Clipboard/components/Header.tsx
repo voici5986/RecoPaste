@@ -28,10 +28,10 @@ import SearchInput from "./SearchInput";
 type HeaderMoreMenuKey = "clear" | "preference";
 
 const MORE_ACTION_TRIGGER: AppDropdownProps["trigger"] = ["click"];
-const PREFERENCE_SHORTCUT = formatShortcutDisplay("CmdOrCtrl+,", " ");
+const PREFERENCE_SHORTCUT = formatShortcutDisplay("Ctrl+,", " ");
 
 /**
- * 剪贴板窗口顶部条：logo、搜索框（⌘F / Ctrl+F 聚焦）、固定窗口与更多操作入口。
+ * 剪贴板窗口顶部条：logo、搜索框（Ctrl+F 聚焦）、固定窗口与更多操作入口。
  */
 const Header: FC = () => {
   const { t } = useTranslation("clipboard");

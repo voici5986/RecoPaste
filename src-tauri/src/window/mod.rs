@@ -3,13 +3,8 @@ pub(super) mod position;
 pub mod preview;
 mod state;
 
-#[cfg(target_os = "macos")]
-pub mod macos;
-#[cfg(target_os = "windows")]
 pub mod windows;
 
-#[cfg(target_os = "macos")]
-pub use macos::handle_reopen;
 pub use state::WindowStateStore;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +36,7 @@ struct PreferenceHighlightPayload {
 }
 
 /// 剪贴板窗口「固定」状态：true 时失焦不自动隐藏（点击窗外、切到其它 App 都不会隐藏），
-/// 由前端 Pin 按钮 / 快捷键切换；macOS resign_key 与 Windows 外部点击钩子都尊重这个开关。
+/// 由前端 Pin 按钮 / 快捷键切换；Windows 外部点击钩子会尊重这个开关。
 static CLIPBOARD_WINDOW_PINNED: AtomicBool = AtomicBool::new(false);
 /// 剪贴板窗口自动隐藏的临时暂停状态，用于系统文件选择等会短暂转移焦点的原生交互。
 static CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED: AtomicBool = AtomicBool::new(false);
@@ -68,16 +63,7 @@ pub fn set_clipboard_window_auto_hide_suspended(suspended: bool) {
 }
 
 pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    return windows::set_clipboard_window_editing(app_handle, editing);
-
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app_handle;
-        let _ = editing;
-
-        Ok(())
-    }
+    windows::set_clipboard_window_editing(app_handle, editing)
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -139,11 +125,8 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    let result = macos::show_window(app_handle, label);
-    #[cfg(target_os = "windows")]
     let result = windows::show_window(app_handle, label);
-    if result.is_ok() && !delays_clipboard_visibility_event(label) {
+    if result.is_ok() {
         if label == CLIPBOARD_WINDOW_LABEL {
             preview::resume_after_clipboard_show();
         }
@@ -151,11 +134,6 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         lifecycle::on_shown(app_handle, label);
     }
     result
-}
-
-/// macOS 剪贴板窗口有延迟 show，visibility 需等 NSPanel 真的显示后再 emit。
-fn delays_clipboard_visibility_event(label: &str) -> bool {
-    cfg!(target_os = "macos") && label == CLIPBOARD_WINDOW_LABEL
 }
 
 pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
@@ -171,9 +149,6 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         preview::suppress_for_clipboard_hide(app_handle);
     }
 
-    #[cfg(target_os = "macos")]
-    let result = macos::hide_window(app_handle, label);
-    #[cfg(target_os = "windows")]
     let result = windows::hide_window(app_handle, label);
     if result.is_ok() {
         emit_visibility(app_handle, label, false);
@@ -196,10 +171,7 @@ pub fn toggle_window(app_handle: &AppHandle, label: &str) -> Result<()> {
 }
 
 pub fn show_taskbar_icon(app_handle: &AppHandle, visible: bool) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    return macos::show_taskbar_icon(app_handle, visible);
-    #[cfg(target_os = "windows")]
-    return windows::show_taskbar_icon(app_handle, visible);
+    windows::show_taskbar_icon(app_handle, visible)
 }
 
 pub fn position_window(app_handle: &AppHandle, label: &str, pos: WindowPosition) -> Result<()> {
@@ -294,14 +266,8 @@ pub fn build_preference_window(app_handle: &AppHandle) -> Result<()> {
     .center()
     .maximizable(false)
     .skip_taskbar(true)
-    .accept_first_mouse(true)
     .disable_drag_drop_handler()
     .visible(false);
-
-    #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true);
 
     builder
         .build()
@@ -331,7 +297,6 @@ pub fn build_onboarding_window(app_handle: &AppHandle) -> Result<()> {
     .maximizable(false)
     .decorations(false)
     .transparent(true)
-    .accept_first_mouse(true)
     .disable_drag_drop_handler()
     .visible(false)
     .build()

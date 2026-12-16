@@ -2,7 +2,7 @@
   "name": "reco-paste",
   "private": true,
   "version": "0.1.0",
-  "description": "A local-first clipboard manager for macOS and Windows.",
+  "description": "A local-first clipboard manager for Windows.",
   "author": "voici5986",
   "contributors": [
     "ayangweb"
@@ -46,7 +46,6 @@
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-log": "^2.10.2",
-    "@tauri-apps/plugin-os": "^2.4.0",
     "ahooks": "^3.11.0",
     "antd": "^6.7.4",
     "clsx": "^2.1.1",
@@ -61,7 +60,6 @@
     "react-router": "^8.5.4",
     "react-virtuoso": "^4.18.26",
     "tailwind-merge": "^3.7.3",
-    "tauri-plugin-macos-permissions-api": "2.3.0",
     "valtio": "^2.3.2"
   },
   "devDependencies": {

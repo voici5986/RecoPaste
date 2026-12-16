@@ -13,11 +13,6 @@ import OnboardingPreferenceCard from "./OnboardingPreferenceCard";
 import OnboardingStepLayout from "./OnboardingStepLayout";
 
 const PERMISSION_SETTINGS = findPreferenceSectionSettings("permissions");
-const DESCRIPTION_PLATFORM = PERMISSION_SETTINGS.some((setting) => {
-  return setting.id === "permissions.runAsAdministrator";
-})
-  ? "windows"
-  : "macos";
 
 const PermissionsStep: FC = () => {
   const { t } = useTranslation("onboarding");
@@ -33,7 +28,7 @@ const PermissionsStep: FC = () => {
   return (
     <OnboardingStepLayout
       contentClassName="flex flex-col gap-4"
-      description={t(`permissions.description.${DESCRIPTION_PLATFORM}`)}
+      description={t("permissions.description")}
       icon={<i aria-hidden="true" className="i-lucide:shield-check" />}
       title={t("permissions.title")}
     >
