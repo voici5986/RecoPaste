@@ -143,7 +143,7 @@ export function getCurrentGroupName(
 }
 
 /**
- * 根据方向键和当前选中 id 计算下一项索引。
+ * 根据方向键计算下一项，分页加载期间从待处理索引继续移动。
  */
 export function getNextKeyboardIndex(
   getItemIndexById: (id: string) => number | null,
@@ -151,10 +151,23 @@ export function getNextKeyboardIndex(
   selectedId: string | null,
   total: number,
   key: string,
+  pendingIndex: number | null = null,
 ) {
+  if (total <= 0) return null;
+
   const selectedIndex =
     selectedId === null ? null : getItemIndexById(selectedId);
-  const currentIndex = selectedIndex ?? firstVisibleIndex;
+  const validPendingIndex =
+    pendingIndex !== null && pendingIndex >= 0 && pendingIndex < total
+      ? pendingIndex
+      : null;
+  const currentIndex = Math.max(
+    0,
+    Math.min(
+      validPendingIndex ?? selectedIndex ?? firstVisibleIndex,
+      total - 1,
+    ),
+  );
 
   if (key === "ArrowUp") {
     return Math.max(0, currentIndex - 1);
@@ -179,13 +192,12 @@ export function getAllowedClipboardActions(
 }
 
 /**
- * 从后端声明的右键动作中取出可由 Cmd/Ctrl+O 触发的“打开”动作。
+ * 从后端声明的右键动作中取出可由 Ctrl+O 触发的“打开”动作。
  */
 export function getOpenClipboardAction(actions: ClipboardAction[] | undefined) {
   const openActions: ClipboardAction[] = [
     "openLink",
     "sendEmail",
-    "revealInFinder",
     "revealInExplorer",
   ];
 
@@ -268,6 +280,20 @@ export function shouldRefreshCurrentGroup(
   if (range === "favorite") return false;
   if (!category) return true;
   if (kind === void 0) return false;
+
+  return category === kind;
+}
+
+/** 判断去重后的条目是否可能影响当前列表成员或排序。 */
+export function shouldRefreshDeduplicatedClipboardItem(
+  range: ClipboardRange,
+  category: ClipboardKind | null,
+  groupId: string | null,
+  kind?: ClipboardKind,
+) {
+  if (groupId || range === "favorite" || !category || kind === void 0) {
+    return true;
+  }
 
   return category === kind;
 }

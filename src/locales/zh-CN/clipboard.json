@@ -25,7 +25,8 @@
   },
   "footer": {
     "shortcuts": "快捷键",
-    "total": "共 {{count}} 项"
+    "total": "共 {{count}} 项",
+    "totalLoading": "正在更新数量…"
   },
   "groups": {
     "add": "新增分组",

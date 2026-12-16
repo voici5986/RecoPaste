@@ -52,7 +52,6 @@ import {
   requiresClipboardItemDeleteConfirmation,
 } from "@/utils/clipboardItemDeletion";
 import { cn } from "@/utils/cn";
-import { isMac } from "@/utils/is";
 import {
   isSpaceKey,
   useClipboardPreviewController,
@@ -73,6 +72,7 @@ import {
   getOpenClipboardAction,
   getSelectedIdAfterDelete,
   shouldRefreshCurrentGroup,
+  shouldRefreshDeduplicatedClipboardItem,
 } from "./listUtils";
 import NoteModal from "./NoteModal";
 
@@ -111,8 +111,13 @@ const List: FC = () => {
   const closePreviewRef = useRef<(reason: string) => void>(() => {});
   const displaySettingsMountedRef = useRef(false);
   const keywordRef = useRef("");
+  const pendingKeyboardTargetRef = useRef<{
+    index: number;
+    total: number;
+  } | null>(null);
   const reloadCurrentRangeRef = useRef<() => void>(() => {});
   const deferredReloadRef = useRef(false);
+  const deferredRefreshTotalRef = useRef(false);
   const pendingGroupsReloadRef = useRef(true);
 
   const snapshot = useSnapshot(clipboardViewState);
@@ -134,6 +139,8 @@ const List: FC = () => {
     findItemById,
     getItem,
     getItemIndexById,
+    invalidateItems,
+    invalidateTotal,
     loadRange,
     loadedInitial,
     loading,
@@ -142,6 +149,7 @@ const List: FC = () => {
     reloadCurrentRange,
     removeItemById,
     total,
+    totalValid,
   } = useClipboardItems(
     {
       favorite: range === "favorite" ? true : void 0,
@@ -166,23 +174,31 @@ const List: FC = () => {
   } = useClipboardPreviewController({
     getActiveItem,
     itemElementMapRef,
-    onHoverSelect: setSelectedId,
+    onHoverSelect: selectItem,
   });
   closePreviewRef.current = closePreview;
   reloadCurrentRangeRef.current = reloadCurrentRange;
 
   // 把 Rust 返回的同过滤下总数同步给 Footer（共享 store），避免 Footer 单独 IPC 计数。
   useEffect(() => {
-    if (loadedInitial) clipboardStatsState.total = total;
-  }, [loadedInitial, total]);
+    if (!loadedInitial || !totalValid) {
+      clipboardStatsState.total = null;
+      return;
+    }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: snapshot 作触发器，不需在回调内读取
+    clipboardStatsState.total = total;
+  }, [loadedInitial, total, totalValid]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: snapshot 和 sort 作查询变化触发器
   useEffect(() => {
+    pendingKeyboardTargetRef.current = null;
     setSelectedId(null);
+    clipboardStatsState.total = null;
     if (keywordRef.current !== keyword) keywordRef.current = keyword;
     deferredReloadRef.current = false;
+    deferredRefreshTotalRef.current = false;
     closePreview("filterChange");
-  }, [snapshot]);
+  }, [snapshot, sort]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅按影响列表 payload 的展示设置触发重拉，函数引用用 ref 读取最新值
   useEffect(() => {
@@ -194,6 +210,7 @@ const List: FC = () => {
     if (!windowLifecycleState.visible) return;
 
     closePreviewRef.current("displaySettingChange");
+    pendingKeyboardTargetRef.current = null;
     reloadCurrentRangeRef.current();
   }, [fileMaxCount, redactSecrets]);
 
@@ -233,12 +250,7 @@ const List: FC = () => {
       closePreview("cleanup");
       setSelectedId(null);
       deferredReloadRef.current = false;
-      if (clipboardStatsState.total !== null) {
-        clipboardStatsState.total = Math.max(
-          clipboardStatsState.total - payload.cleanup,
-          0,
-        );
-      }
+      // cleanup 是全局删除数，当前筛选总数只能由下一次精确查询校正。
       requestReloadAtTop();
       return;
     }
@@ -251,8 +263,9 @@ const List: FC = () => {
     }
 
     if (payload.deduplicated) {
+      // 复用会改变排序；收藏与自定义组也需刷新，但成员总数保持有效。
       if (
-        !shouldRefreshCurrentGroup(
+        !shouldRefreshDeduplicatedClipboardItem(
           clipboardViewState.range,
           clipboardViewState.category,
           clipboardViewState.groupId,
@@ -262,7 +275,8 @@ const List: FC = () => {
         return;
       }
 
-      requestReloadAtTop();
+      if (!isAtTopRef.current) invalidateItems();
+      requestReloadAtTop(false);
       return;
     }
 
@@ -291,7 +305,9 @@ const List: FC = () => {
    * 显示时按偏好重置分组与滚动位置，查询 hook 会统一补拉隐藏期数据。
    */
   const handleWindowShown = () => {
+    pendingKeyboardTargetRef.current = null;
     deferredReloadRef.current = false;
+    deferredRefreshTotalRef.current = false;
     if (pendingGroupsReloadRef.current) {
       pendingGroupsReloadRef.current = false;
       void loadGroups();
@@ -336,16 +352,45 @@ const List: FC = () => {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在窗口恢复 visible 时应用打开偏好，使用当前 render 的处理函数
   useEffect(() => {
+    pendingKeyboardTargetRef.current = null;
     if (!lifecycle.visible) return;
 
     handleWindowShown();
   }, [lifecycle.visible]);
+
+  // 分页提交后消费最新目标；查询与窗口重置效果会先清理无效目标。
+  useEffect(() => {
+    const target = pendingKeyboardTargetRef.current;
+    if (!target) return;
+
+    if (
+      !windowLifecycleState.visible ||
+      target.total !== total ||
+      target.index < 0 ||
+      target.index >= total
+    ) {
+      pendingKeyboardTargetRef.current = null;
+      return;
+    }
+
+    const item = getItem(target.index);
+    if (!item) return;
+
+    pendingKeyboardTargetRef.current = null;
+    setSelectedId(item.id);
+    virtuosoRef.current?.scrollIntoView({
+      behavior: "smooth",
+      index: target.index,
+    });
+    handleKeyboardPreviewMove(item);
+  }, [getItem, handleKeyboardPreviewMove, total]);
 
   /**
    * 删除 / 收藏 / 备注命令均不广播 clipboard://updated，故就地改本地镜像，
    * 避免整页 reload 打断滚动与选中态。
    */
   const removeItem = (id: string) => {
+    pendingKeyboardTargetRef.current = null;
     removeItemById(id);
   };
 
@@ -373,6 +418,14 @@ const List: FC = () => {
     note: string | null,
     autoFavorited: boolean,
   ) => {
+    if (keyword.trim().length > 0) {
+      pendingKeyboardTargetRef.current = null;
+      setSelectedId(null);
+      invalidateTotal();
+      reloadCurrentRange();
+      return;
+    }
+
     patchItem(id, autoFavorited ? { isFavorite: true, note } : { note });
   };
 
@@ -489,11 +542,12 @@ const List: FC = () => {
     const next = await toggleClipboardItemPinned(id, !current.isPinned);
 
     patchItem(id, { isPinned: next });
+    pendingKeyboardTargetRef.current = null;
     reloadCurrentRange();
   };
 
   /**
-   * 按当前条目后端声明的可用动作执行“打开”：链接 / 邮箱 / 定位文件共用 Cmd/Ctrl+O。
+   * 按当前条目后端声明的可用动作执行“打开”：链接 / 邮箱 / 定位文件共用 Ctrl+O。
    */
   const handleShortcutOpen = async (
     item: ClipboardItem,
@@ -508,7 +562,6 @@ const List: FC = () => {
       case "sendEmail":
         await openClipboardItemLink(item.id, true);
         return;
-      case "revealInFinder":
       case "revealInExplorer":
         await revealClipboardItem(item.id);
         return;
@@ -557,7 +610,6 @@ const List: FC = () => {
         if (previewSession?.itemId === target.id) closePreview("sendEmail");
         openClipboardItemLink(target.id, true);
         return;
-      case "revealInFinder":
       case "revealInExplorer":
         if (previewSession?.itemId === target.id) closePreview("reveal");
         revealClipboardItem(target.id);
@@ -593,7 +645,7 @@ const List: FC = () => {
   const handleKeyDown = (event: KeyboardEvent) => {
     if (!windowLifecycleState.visible) return;
 
-    const eventModifierPressed = isMac ? event.metaKey : event.ctrlKey;
+    const eventModifierPressed = event.ctrlKey;
 
     setIsModifierPressed(eventModifierPressed);
 
@@ -717,19 +769,13 @@ const List: FC = () => {
 
     if (!next) return;
 
-    setSelectedId(next.item.id);
-    virtuosoRef.current?.scrollIntoView({
-      behavior: "smooth",
-      index: next.index,
-    });
-
-    handleKeyboardPreviewMove(next.item);
+    applyKeyboardTarget(next.index, next.item);
   };
 
   useKeyboardEvent("keydown", handleKeyDown);
 
   const handleKeyUp = (event: KeyboardEvent) => {
-    const eventModifierPressed = isMac ? event.metaKey : event.ctrlKey;
+    const eventModifierPressed = event.ctrlKey;
 
     setIsModifierPressed(eventModifierPressed);
   };
@@ -762,14 +808,21 @@ const List: FC = () => {
   /**
    * 自动刷新请求只在顶部执行；离开顶部时保留 pending，等待回顶后消费。
    */
-  function requestReloadAtTop() {
+  function requestReloadAtTop(refreshTotal = true) {
+    pendingKeyboardTargetRef.current = null;
+
     if (!windowLifecycleState.visible || !isAtTopRef.current) {
+      if (refreshTotal) invalidateItems();
       deferredReloadRef.current = true;
+      deferredRefreshTotalRef.current ||= refreshTotal;
       return;
     }
 
+    if (refreshTotal) invalidateTotal();
+
     deferredReloadRef.current = false;
-    reload();
+    deferredRefreshTotalRef.current = false;
+    reload(refreshTotal);
   }
 
   /**
@@ -778,7 +831,10 @@ const List: FC = () => {
   function consumeDeferredReloadAtTop() {
     if (!deferredReloadRef.current) return;
 
-    requestReloadAtTop();
+    const refreshTotal = deferredRefreshTotalRef.current;
+    deferredReloadRef.current = false;
+    deferredRefreshTotalRef.current = false;
+    requestReloadAtTop(refreshTotal);
   }
 
   if (loading && !loadedInitial) {
@@ -943,28 +999,28 @@ const List: FC = () => {
         event.preventDefault();
 
         if (middleClick === "singleClickPaste") {
-          setSelectedId(item.id);
+          selectItem(item.id);
           closePreview("middleClickPaste");
           pasteClipboardItem(item.id, false);
           return;
         }
 
         if (middleClick === "singleClickPastePlain") {
-          setSelectedId(item.id);
+          selectItem(item.id);
           closePreview("middleClickPastePlain");
           pasteClipboardItem(item.id, true);
           return;
         }
 
         if (middleClick === "singleClickCopy") {
-          setSelectedId(item.id);
+          selectItem(item.id);
           closePreview("middleClickCopy");
           writeToClipboard(item.id, false);
           return;
         }
 
         if (middleClick === "singleClickCopyPlain") {
-          setSelectedId(item.id);
+          selectItem(item.id);
           closePreview("middleClickCopyPlain");
           writeToClipboard(item.id, true);
         }
@@ -972,7 +1028,7 @@ const List: FC = () => {
         return;
       }
 
-      setSelectedId(item.id);
+      selectItem(item.id);
 
       if (autoPaste === "singleClickPaste") {
         closePreview("singleClickPaste");
@@ -1060,14 +1116,37 @@ const List: FC = () => {
       selectedId,
       total,
       event.key,
+      pendingKeyboardTargetRef.current?.total === total
+        ? pendingKeyboardTargetRef.current.index
+        : null,
     );
+    if (nextIndex === null) return null;
+
     const item = getItem(nextIndex);
     if (!item) {
+      pendingKeyboardTargetRef.current = { index: nextIndex, total };
       loadRange(nextIndex, nextIndex);
       return null;
     }
 
     return { index: nextIndex, item };
+  }
+
+  /**
+   * 直接选中条目时取消尚未完成的键盘导航。
+   */
+  function selectItem(id: string) {
+    pendingKeyboardTargetRef.current = null;
+    setSelectedId(id);
+  }
+
+  /**
+   * 统一完成即时或分页加载后的键盘选中、滚动与预览移动。
+   */
+  function applyKeyboardTarget(index: number, item: ClipboardItem) {
+    selectItem(item.id);
+    virtuosoRef.current?.scrollIntoView({ behavior: "smooth", index });
+    handleKeyboardPreviewMove(item);
   }
 
   /**
@@ -1081,6 +1160,8 @@ const List: FC = () => {
    * ESC 按预览、分组、分类、窗口的顺序逐层退出。
    */
   function closeTopEscapeLayer() {
+    pendingKeyboardTargetRef.current = null;
+
     if (previewSession !== null) {
       closePreview("escape");
       return;

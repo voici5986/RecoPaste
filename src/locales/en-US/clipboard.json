@@ -25,7 +25,8 @@
   },
   "footer": {
     "shortcuts": "Shortcuts",
-    "total": "{{count}} items"
+    "total": "{{count}} items",
+    "totalLoading": "Updating count…"
   },
   "groups": {
     "add": "New group",

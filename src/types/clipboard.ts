@@ -8,6 +8,7 @@ export type ClipboardKind = "text" | "image" | "files";
 export type ClipboardSubKind =
   "rtf" | "html" | "url" | "email" | "color" | "path";
 
+/** `macos` is retained only for records from the historical database format. */
 export type ClipboardPlatform = "macos" | "windows";
 
 /**
@@ -22,7 +23,6 @@ export type ClipboardAction =
   | "saveImage"
   | "openLink"
   | "sendEmail"
-  | "revealInFinder"
   | "revealInExplorer"
   | "toggleFavorite"
   | "togglePinned"
@@ -132,15 +132,16 @@ export interface ClipboardItemQuery {
   sort?: ClipboardItemSort;
   limit?: number;
   offset?: number;
+  /** 是否返回精确 total；缺省时由 Rust 为旧调用兼容按 true 处理。 */
+  includeTotal?: boolean;
 }
 
 /**
- * 列表查询的一页结果，Rust 直接给出 `total` 与 `hasMore`，
- * 前端无需再用 `length === pageSize` 近似。
+ * 列表查询的一页结果；普通范围加载省略精确 `total`，`hasMore` 始终准确。
  */
 export interface ClipboardItemPage {
   list: ClipboardItem[];
-  total: number;
+  total: number | null;
   hasMore: boolean;
 }
 

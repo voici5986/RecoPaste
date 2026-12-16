@@ -42,7 +42,10 @@ beforeEach(async () => {
     return { id: String(index), isPinned: false } as ClipboardItem;
   });
   list.mockReset().mockImplementation(async (query) => {
-    return page(query.offset, query.limit);
+    const result = page(query.offset, query.limit);
+    if (query.includeTotal === false) result.total = null;
+
+    return result;
   });
   await render();
 });
@@ -62,6 +65,105 @@ test("隐藏期清空后恢复为空列表", async () => {
   expect(result.total).toBe(0);
   expect(result.getItem(0)).toBeNull();
   expect(result.loadingMore).toBe(false);
+});
+
+test("初始与过滤变化精确计数，滚动范围复用总数缓存", async () => {
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: true, offset: 0 }),
+  );
+  expect(result.total).toBe(300);
+
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: false, offset: 30 }),
+  );
+  expect(result.total).toBe(300);
+
+  await render(false, "new filter");
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: true, keyword: "new filter" }),
+  );
+});
+
+test("过滤变化的首页不受旧过滤总数限制", async () => {
+  rows = rows.slice(0, 5);
+  await render(true);
+  await render();
+  expect(result.total).toBe(5);
+
+  rows = Array.from({ length: 300 }, (_, index) => {
+    return { id: `next-${index}`, isPinned: false } as ClipboardItem;
+  });
+  await render(false, "expanded filter");
+
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: true, limit: 30, offset: 0 }),
+  );
+  expect(result.total).toBe(300);
+  expect(result.getItem(29)?.id).toBe("next-29");
+});
+
+test("精确总数失效后下一次范围请求会刷新总数", async () => {
+  rows = rows.slice(0, 250);
+  await act(async () => {
+    result.invalidateTotal();
+  });
+  expect(result.totalValid).toBe(false);
+  expect(result.total).toBe(300);
+
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: true, offset: 30 }),
+  );
+  expect(result.total).toBe(250);
+  expect(result.totalValid).toBe(true);
+});
+
+test("精确计数刷新后，返回旧缓存范围会重新读取数据", async () => {
+  await act(async () => {
+    result.loadRange(120, 130);
+  });
+  rows[100] = { ...rows[100], id: "updated" };
+  await act(async () => {
+    result.invalidateTotal();
+    result.loadRange(240, 250);
+  });
+  expect(result.totalValid).toBe(true);
+
+  await act(async () => {
+    result.loadRange(120, 130);
+  });
+
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: false, offset: 90 }),
+  );
+  expect(result.getItem(100)?.id).toBe("updated");
+});
+
+test("总数失效期间重拉深页会替换旧缓存范围", async () => {
+  await act(async () => {
+    result.loadRange(120, 130);
+  });
+  const callCount = list.mock.calls.length;
+  rows[100] = { ...rows[100], id: "reused" };
+
+  await act(async () => {
+    result.invalidateTotal();
+    result.loadRange(120, 130);
+  });
+
+  expect(list.mock.calls.length).toBeGreaterThan(callCount);
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: true, offset: 90 }),
+  );
+  expect(result.getItem(100)?.id).toBe("reused");
+  expect(result.total).toBe(300);
+  expect(result.totalValid).toBe(true);
 });
 
 test("导入后旧范围越界时补拉新首页", async () => {
@@ -103,6 +205,9 @@ test("同一查询的重叠范围乱序返回不会回退总数和内容", async
     result.loadRange(60, 70);
   });
   rows = rows.slice(1);
+  await act(async () => {
+    result.invalidateTotal();
+  });
   await act(async () => {
     result.loadRange(90, 100);
   });
@@ -176,13 +281,16 @@ test("回滚到被旧请求覆盖的范围后，总数变化仍补齐可见缺�
   });
   rows.shift();
   await act(async () => {
+    result.invalidateTotal();
+  });
+  await act(async () => {
     result.loadRange(120, 130);
   });
   await act(async () => {
     result.loadRange(60, 70);
   });
-  expect(list).toHaveBeenCalledTimes(3);
-  expect(result.getItem(60)).toBeNull();
+  expect(list).toHaveBeenCalledTimes(5);
+  expect(result.getItem(60)?.id).toBe("61");
   await act(async () => {
     old.resolve(previous);
   });

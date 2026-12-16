@@ -18,6 +18,7 @@ interface ClipboardItemsRange {
 interface FetchRangeOptions {
   force?: boolean;
   replace?: boolean;
+  refreshTotal?: boolean;
   token: number;
 }
 
@@ -40,7 +41,10 @@ export const useClipboardItems = (
   const requestSequenceRef = useRef(0);
   const committedSequenceRef = useRef(0);
   const itemsRef = useRef(new Map<number, ClipboardItem>());
+  const loadedIndicesRef = useRef(new Set<number>());
+  const itemsValidRef = useRef(false);
   const totalRef = useRef(0);
+  const totalValidRef = useRef(false);
   const loadingRangesRef = useRef<ClipboardItemsRange[]>([]);
   const loadedInitialRef = useRef(false);
   const viewRangeRef = useRef<ClipboardItemsRange>({
@@ -50,6 +54,7 @@ export const useClipboardItems = (
 
   const [items, setItems] = useState(() => new Map<number, ClipboardItem>());
   const [total, setTotal] = useState(0);
+  const [totalValid, setTotalValid] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadedInitial, setLoadedInitial] = useState(false);
   const [loadingRangeCount, setLoadingRangeCount] = useState(0);
@@ -62,6 +67,11 @@ export const useClipboardItems = (
   const commitTotal = useCallback((nextTotal: number) => {
     totalRef.current = nextTotal;
     setTotal(nextTotal);
+  }, []);
+
+  const commitTotalValid = useCallback((nextTotalValid: boolean) => {
+    totalValidRef.current = nextTotalValid;
+    setTotalValid(nextTotalValid);
   }, []);
 
   const commitLoadedInitial = useCallback((nextLoadedInitial: boolean) => {
@@ -97,41 +107,66 @@ export const useClipboardItems = (
       const range = normalizeFetchRange(
         rawStartIndex,
         rawEndIndex,
-        totalRef.current,
+        totalValidRef.current ? totalRef.current : 0,
       );
       if (range === null) return;
 
-      const currentItems = itemsRef.current;
       if (!options.force) {
-        if (isRangeLoaded(currentItems, range)) return;
+        if (
+          itemsValidRef.current &&
+          isRangeLoaded(loadedIndicesRef.current, range)
+        )
+          return;
         if (hasCoveringLoadingRange(loadingRangesRef.current, range)) return;
       }
 
       const sequence = ++requestSequenceRef.current;
       addLoadingRange(range);
+      const cacheWasInvalid = !itemsValidRef.current;
 
       try {
         const query = queryRef.current;
         const isStale = () => {
           return options.token !== requestTokenRef.current || pausedRef.current;
         };
-        const page = await listClipboardItems({
+        const includeTotal = options.refreshTotal ?? !totalValidRef.current;
+        let page = await listClipboardItems({
           ...query,
+          includeTotal,
           limit: range.end - range.start + 1,
           offset: range.start,
         });
         if (isStale()) return;
 
+        // 空深页可能来自清理或导入造成的越界；用一次精确计数校正缓存边界。
+        if (
+          page.total === null &&
+          page.list.length === 0 &&
+          range.start > 0 &&
+          range.start < totalRef.current
+        ) {
+          page = await listClipboardItems({
+            ...query,
+            includeTotal: true,
+            limit: range.end - range.start + 1,
+            offset: range.start,
+          });
+          if (isStale()) return;
+        }
+
+        const pageTotal = page.total ?? totalRef.current;
+
         // 深页刷新还需恢复置顶区。导入导致旧页越界时直接使用新首页。
-        const outOfBounds = range.start >= page.total;
+        const outOfBounds = range.start >= pageTotal;
         let head = range.start === 0 ? page : null;
         if (
           range.start > 0 &&
-          page.total > 0 &&
-          (options.replace || outOfBounds)
+          pageTotal > 0 &&
+          (options.replace || outOfBounds || cacheWasInvalid)
         ) {
           head = await listClipboardItems({
             ...query,
+            includeTotal: false,
             limit: PAGE_SIZE,
             offset: 0,
           });
@@ -142,7 +177,6 @@ export const useClipboardItems = (
         const leading = head ? [...head.list] : [];
         while (
           head?.hasMore &&
-          leading.length < head.total &&
           head.list.length > 0 &&
           head.list.every((item) => {
             return item.isPinned;
@@ -150,6 +184,7 @@ export const useClipboardItems = (
         ) {
           head = await listClipboardItems({
             ...query,
+            includeTotal: false,
             limit: PAGE_SIZE,
             offset: leading.length,
           });
@@ -157,7 +192,7 @@ export const useClipboardItems = (
           leading.push(...head.list);
         }
 
-        const nextTotal = Math.max(0, head?.total ?? page.total);
+        const nextTotal = Math.max(0, page.total ?? totalRef.current);
         // 同一轮并发分页允许旧响应补齐缺口，但不能覆盖较新行或回退总数。
         const fillOnly = sequence < committedSequenceRef.current;
         if (fillOnly && nextTotal !== totalRef.current) {
@@ -170,7 +205,7 @@ export const useClipboardItems = (
             visible.start <= range.end &&
             visible.end >= range.start &&
             visible.start <= visible.end &&
-            !isRangeLoaded(itemsRef.current, visible)
+            !isRangeLoaded(loadedIndicesRef.current, visible)
           ) {
             await requestRange(visible.start, visible.end, {
               force: true,
@@ -181,9 +216,13 @@ export const useClipboardItems = (
         }
         if (!fillOnly) committedSequenceRef.current = sequence;
         const nextItems =
-          !fillOnly && (options.replace || outOfBounds)
+          !fillOnly && (options.replace || outOfBounds || cacheWasInvalid)
             ? new Map<number, ClipboardItem>()
             : new Map(itemsRef.current);
+        const nextLoadedIndices =
+          !fillOnly && (options.replace || outOfBounds || cacheWasInvalid)
+            ? new Set<number>()
+            : new Set(loadedIndicesRef.current);
 
         if (!fillOnly && range.start >= nextTotal) {
           viewRangeRef.current = { end: PAGE_SIZE - 1, start: 0 };
@@ -191,17 +230,29 @@ export const useClipboardItems = (
         if (range.start > 0)
           page.list.forEach((item, offset) => {
             const index = range.start + offset;
-            if (index < nextTotal && (!fillOnly || !nextItems.has(index)))
+            if (index < nextTotal && (!fillOnly || !nextItems.has(index))) {
               nextItems.set(index, item);
+              nextLoadedIndices.add(index);
+            }
           });
         leading.forEach((item, index) => {
-          if (index < nextTotal && (!fillOnly || !nextItems.has(index)))
+          if (index < nextTotal && (!fillOnly || !nextItems.has(index))) {
             nextItems.set(index, item);
+            nextLoadedIndices.add(index);
+          }
         });
 
         trimCache(nextItems, viewRangeRef.current, nextTotal);
+        for (const index of nextLoadedIndices) {
+          if (!nextItems.has(index)) nextLoadedIndices.delete(index);
+        }
         commitItems(nextItems);
-        commitTotal(nextTotal);
+        loadedIndicesRef.current = nextLoadedIndices;
+        itemsValidRef.current = true;
+        if (page.total !== null) {
+          commitTotal(nextTotal);
+          commitTotalValid(true);
+        }
         commitLoadedInitial(true);
       } catch {
         // 命令包装层已统一 log + toast；这里只避免初始请求失败后卡在 loading。
@@ -210,7 +261,9 @@ export const useClipboardItems = (
           !loadedInitialRef.current
         ) {
           commitItems(new Map());
+          itemsValidRef.current = false;
           commitTotal(0);
+          commitTotalValid(false);
           commitLoadedInitial(true);
         }
       } finally {
@@ -225,44 +278,56 @@ export const useClipboardItems = (
       commitItems,
       commitLoadedInitial,
       commitTotal,
+      commitTotalValid,
       removeLoadingRange,
     ],
   );
 
-  const reload = useCallback(() => {
-    if (pausedRef.current) {
-      pendingRefreshRef.current = true;
-      return;
-    }
+  const reload = useCallback(
+    (refreshTotal = true) => {
+      itemsValidRef.current = false;
+      loadedIndicesRef.current.clear();
+      if (refreshTotal) {
+        commitTotalValid(false);
+      }
+      if (pausedRef.current) {
+        pendingRefreshRef.current = true;
+        return;
+      }
 
-    const token = requestTokenRef.current + 1;
-    requestTokenRef.current = token;
-    resetLoadingRanges();
-    if (!loadedInitialRef.current) {
-      commitItems(new Map());
-      commitTotal(0);
-      commitLoadedInitial(false);
-      setLoading(true);
-    }
-    viewRangeRef.current = {
-      end: PAGE_SIZE - 1,
-      start: 0,
-    };
+      const token = requestTokenRef.current + 1;
+      requestTokenRef.current = token;
+      resetLoadingRanges();
+      if (!loadedInitialRef.current) {
+        commitItems(new Map());
+        commitLoadedInitial(false);
+        setLoading(true);
+      }
+      viewRangeRef.current = {
+        end: PAGE_SIZE - 1,
+        start: 0,
+      };
 
-    void fetchRange(0, PAGE_SIZE - 1, {
-      force: true,
-      replace: true,
-      token,
-    });
-  }, [
-    commitItems,
-    commitLoadedInitial,
-    commitTotal,
-    fetchRange,
-    resetLoadingRanges,
-  ]);
+      void fetchRange(0, PAGE_SIZE - 1, {
+        force: true,
+        refreshTotal: refreshTotal || !totalValidRef.current,
+        replace: true,
+        token,
+      });
+    },
+    [
+      commitItems,
+      commitLoadedInitial,
+      commitTotalValid,
+      fetchRange,
+      resetLoadingRanges,
+    ],
+  );
 
   const resetAndReload = useCallback(() => {
+    itemsValidRef.current = false;
+    commitTotalValid(false);
+    loadedIndicesRef.current.clear();
     if (pausedRef.current) {
       pendingResetRef.current = true;
       return;
@@ -274,7 +339,7 @@ export const useClipboardItems = (
     requestTokenRef.current = token;
     resetLoadingRanges();
     commitItems(new Map());
-    commitTotal(0);
+    loadedIndicesRef.current.clear();
     commitLoadedInitial(false);
     setLoading(true);
     viewRangeRef.current = {
@@ -284,13 +349,14 @@ export const useClipboardItems = (
 
     void fetchRange(0, PAGE_SIZE - 1, {
       force: true,
+      refreshTotal: true,
       replace: true,
       token,
     });
   }, [
     commitItems,
     commitLoadedInitial,
-    commitTotal,
+    commitTotalValid,
     fetchRange,
     resetLoadingRanges,
   ]);
@@ -304,11 +370,14 @@ export const useClipboardItems = (
     const token = requestTokenRef.current + 1;
     requestTokenRef.current = token;
     resetLoadingRanges();
+    itemsValidRef.current = false;
+    loadedIndicesRef.current.clear();
     commitItems(new Map());
 
     const { end, start } = viewRangeRef.current;
     void fetchRange(start - PRELOAD_ROWS, end + PRELOAD_ROWS, {
       force: true,
+      refreshTotal: !totalValidRef.current,
       replace: true,
       token,
     });
@@ -327,6 +396,18 @@ export const useClipboardItems = (
     },
     [fetchRange],
   );
+
+  const invalidateItems = useCallback(() => {
+    requestTokenRef.current += 1;
+    resetLoadingRanges();
+    itemsValidRef.current = false;
+    loadedIndicesRef.current.clear();
+  }, [resetLoadingRanges]);
+
+  const invalidateTotal = useCallback(() => {
+    invalidateItems();
+    commitTotalValid(false);
+  }, [commitTotalValid, invalidateItems]);
 
   const getItem = useCallback(
     (index: number) => {
@@ -358,12 +439,15 @@ export const useClipboardItems = (
     (id: string) => {
       const removeIndex = getItemIndexById(id);
       if (removeIndex === null) {
+        invalidateTotal();
         reloadCurrentRange();
         return;
       }
 
       requestTokenRef.current += 1;
       resetLoadingRanges();
+      itemsValidRef.current = false;
+      loadedIndicesRef.current.clear();
 
       const nextItems = new Map<number, ClipboardItem>();
       for (const [index, item] of itemsRef.current) {
@@ -381,6 +465,7 @@ export const useClipboardItems = (
         viewRangeRef.current.end + PRELOAD_ROWS,
         {
           force: true,
+          refreshTotal: !totalValidRef.current,
           token: requestTokenRef.current,
         },
       );
@@ -390,6 +475,7 @@ export const useClipboardItems = (
       commitTotal,
       fetchRange,
       getItemIndexById,
+      invalidateTotal,
       reloadCurrentRange,
       resetLoadingRanges,
     ],
@@ -435,8 +521,7 @@ export const useClipboardItems = (
   // 隐藏时保留缓存并丢弃进行中查询的结果；恢复时只消费最新查询或当前可视范围。
   useEffect(() => {
     if (paused) {
-      requestTokenRef.current += 1;
-      resetLoadingRanges();
+      invalidateTotal();
       pendingRefreshRef.current = true;
       return;
     }
@@ -450,12 +535,14 @@ export const useClipboardItems = (
 
     pendingRefreshRef.current = false;
     reloadCurrentRange();
-  }, [paused, reloadCurrentRange, resetAndReload, resetLoadingRanges]);
+  }, [invalidateTotal, paused, reloadCurrentRange, resetAndReload]);
 
   return {
     findItemById,
     getItem,
     getItemIndexById,
+    invalidateItems,
+    invalidateTotal,
     loadedInitial,
     loading,
     loadingMore: loadingRangeCount > 0 && loadedInitial,
@@ -465,6 +552,7 @@ export const useClipboardItems = (
     reloadCurrentRange,
     removeItemById,
     total,
+    totalValid,
   };
 };
 
@@ -490,12 +578,9 @@ function normalizeFetchRange(
   };
 }
 
-function isRangeLoaded(
-  items: Map<number, ClipboardItem>,
-  range: ClipboardItemsRange,
-) {
+function isRangeLoaded(loadedIndices: Set<number>, range: ClipboardItemsRange) {
   for (let index = range.start; index <= range.end; index += 1) {
-    if (!items.has(index)) return false;
+    if (!loadedIndices.has(index)) return false;
   }
 
   return true;
