@@ -6,8 +6,9 @@ allowBuilds:
 # 不把 pnpm 自身版本写入 lockfile，保持单文档格式，兼容只读取首个 YAML 文档的工具。
 pmOnFail: ignore
 
-# 使用项目内虚拟存储，避免全局虚拟存储下 TypeScript 无法解析类型包。
-virtualStoreType: project
+# 全局虚拟存储下补齐 peer 类型包链接，保证 TypeScript 可解析依赖声明。
+virtualStoreType: global
+addMissingPeerTypes: true
 
 # 以下包在升级 pnpm 12 时发布不足 24 小时，满足冷却时间后可移除。
 minimumReleaseAgeExclude:
