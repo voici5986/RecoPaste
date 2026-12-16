@@ -697,6 +697,25 @@ export const listClipboardItems = (query: ClipboardItemQuery) => {
 };
 
 /**
+ * 为当前可见的剪贴板图片按需取得缩略图路径；资源加载失败只记日志，避免虚拟列表 toast 风暴。
+ */
+export const getClipboardImagePath = async (
+  fileName: string,
+  thumbnail = true,
+) => {
+  try {
+    return await invoke<string>(TAURI_COMMAND.GET_CLIPBOARD_IMAGE_PATH, {
+      fileName,
+      thumbnail,
+    });
+  } catch (error) {
+    log.error("get clipboard image path failed", toAppError(error));
+
+    return null;
+  }
+};
+
+/**
  * 列出自定义剪贴板分组；隐藏态由调用方按场景决定是否过滤。
  */
 export const listClipboardGroups = () => {
@@ -869,7 +888,7 @@ export const pasteClipboardItem = (id: string, plain: boolean) => {
  * - Text（含 HTML / RTF 富格式）：接收方按偏好选格式；Rust 端用文本首几行
  *   现场渲染的 PNG 作预览，缺失则退回来源 app 图标。
  *
- * macOS 立即返回（drop 由 OS 异步处理）；Windows 会 await 至 drop 完成。
+ * 等待 Windows 外部 drop 完成后返回。
  * 失败已在 `call` 内统一 toast，调用方一般不需要再处理。
  */
 export const startDragClipboardItem = (id: string) => {
@@ -1118,7 +1137,7 @@ export const getWindowLifecycleSnapshot = async () => {
 };
 
 /**
- * 显示或隐藏 macOS Dock / Windows 任务栏图标。
+ * 显示或隐藏 Windows 任务栏图标。
  */
 export const showTaskbarIcon = (visible: boolean) => {
   return call<void>(

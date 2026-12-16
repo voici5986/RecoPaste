@@ -14,7 +14,7 @@
 //! [`ImageStore::ensure_thumbnail`] 在前端首次取图时懒生成并缓存。
 
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -105,6 +105,7 @@ impl ImageStore {
         let content_digest = blake3_hex(&image.bytes);
         let file_name = format!("{content_digest}.png");
 
+        self.ensure_shard_dir(ORIGIN_DIR, &file_name, true)?;
         let origin_path = self.shard_path(ORIGIN_DIR, &content_digest, &file_name);
         write_if_absent(&origin_path, &image.bytes)?;
 
@@ -123,8 +124,42 @@ impl ImageStore {
     /// 既将解码/编码移出复制热路径，又因「返回前文件已确保存在」天然避免前端加载到半成品文件。
     pub fn ensure_thumbnail(&self, file_name: &str) -> Result<PathBuf> {
         let thumb_path = self.thumbnail_path(file_name)?;
-        if thumb_path.exists() {
-            return Ok(thumb_path);
+        self.ensure_shard_dir(THUMBNAILS_DIR, file_name, false)?;
+        let thumb_metadata = match std::fs::symlink_metadata(&thumb_path) {
+            Ok(metadata) => Some(metadata),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(AppError::from(anyhow::Error::new(error).context(format!(
+                    "failed to inspect thumbnail image {}",
+                    safe_path_basename(&thumb_path)
+                ))));
+            }
+        };
+        if let Some(metadata) = thumb_metadata {
+            if metadata.file_type().is_symlink() {
+                remove_if_present(&thumb_path)?;
+            } else if !metadata.is_file() {
+                return Err(AppError::Clipboard(format!(
+                    "thumbnail path is not a regular file: {}",
+                    safe_path_basename(&thumb_path)
+                )));
+            } else {
+                let thumb_bytes = std::fs::read(&thumb_path).with_context(|| {
+                    format!(
+                        "failed to read thumbnail image {}",
+                        safe_path_basename(&thumb_path)
+                    )
+                })?;
+                if is_valid_thumbnail(&thumb_bytes) {
+                    return Ok(thumb_path);
+                }
+
+                log::warn!(
+                    "discarding invalid thumbnail image {}",
+                    safe_path_basename(&thumb_path)
+                );
+                remove_if_present(&thumb_path)?;
+            }
         }
 
         let origin_path = self.origin_path(file_name)?;
@@ -135,6 +170,7 @@ impl ImageStore {
             )
         })?;
         let thumb_bytes = encode_thumbnail(&origin_bytes)?;
+        self.ensure_shard_dir(THUMBNAILS_DIR, file_name, true)?;
         write_if_absent(&thumb_path, &thumb_bytes)?;
         Ok(thumb_path)
     }
@@ -159,13 +195,44 @@ impl ImageStore {
     /// 由文件名解析原图绝对路径（分片目录从文件名前 2 位推导）。供写回/粘贴使用。
     pub fn origin_path(&self, file_name: &str) -> Result<PathBuf> {
         Self::validate_file_name(file_name)?;
-        Ok(self.shard_path(ORIGIN_DIR, shard_key(file_name), file_name))
+        self.ensure_shard_dir(ORIGIN_DIR, file_name, false)?;
+        let origin_path = self.shard_path(ORIGIN_DIR, shard_key(file_name), file_name);
+        if let Ok(metadata) = std::fs::symlink_metadata(&origin_path) {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(AppError::Clipboard(format!(
+                    "origin image is not a regular file: {}",
+                    safe_path_basename(&origin_path)
+                )));
+            }
+        }
+
+        Ok(origin_path)
     }
 
     /// 由文件名解析缩略图绝对路径。供前端预览取图。
     pub fn thumbnail_path(&self, file_name: &str) -> Result<PathBuf> {
         Self::validate_file_name(file_name)?;
+        self.ensure_shard_dir(THUMBNAILS_DIR, file_name, false)?;
         Ok(self.shard_path(THUMBNAILS_DIR, shard_key(file_name), file_name))
+    }
+
+    /// Rejects symlinks below the image-store root before a shard path is read or written.
+    fn ensure_shard_dir(&self, kind_dir: &str, file_name: &str, create: bool) -> Result<()> {
+        let root = self.images_root();
+        if create {
+            std::fs::create_dir_all(&root).map_err(anyhow::Error::new)?;
+        }
+        if let Ok(metadata) = std::fs::symlink_metadata(&root) {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(AppError::Clipboard(format!(
+                    "image root is not a regular directory: {}",
+                    safe_path_basename(&root)
+                )));
+            }
+        }
+        let kind_path = root.join(kind_dir);
+        ensure_directory(&kind_path, create)?;
+        ensure_directory(&kind_path.join(shard_dir(file_name)), create)
     }
 
     fn shard_path(&self, kind_dir: &str, shard_src: &str, file_name: &str) -> PathBuf {
@@ -204,14 +271,93 @@ fn blake3_hex(bytes: &[u8]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
+/// Creates a store directory if requested and rejects non-directories or symlinks at that path.
+fn ensure_directory(path: &Path, create: bool) -> Result<()> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !create => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(path)
+                .or_else(|create_error| {
+                    if create_error.kind() == std::io::ErrorKind::AlreadyExists {
+                        Ok(())
+                    } else {
+                        Err(create_error)
+                    }
+                })
+                .map_err(anyhow::Error::new)?;
+            std::fs::symlink_metadata(path).map_err(anyhow::Error::new)?
+        }
+        Err(error) => return Err(anyhow::Error::new(error).into()),
+    };
+
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(AppError::Clipboard(format!(
+            "image directory is not a regular directory: {}",
+            safe_path_basename(path)
+        )));
+    }
+
+    Ok(())
+}
+
+/// Returns whether an existing regular file exactly matches the expected content.
+fn existing_file_matches(path: &Path, expected: &[u8]) -> Result<bool> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(anyhow::Error::new(error).into()),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(AppError::Clipboard(format!(
+            "image path is not a regular file: {}",
+            safe_path_basename(path)
+        )));
+    }
+
+    let existing = std::fs::read(path)
+        .with_context(|| format!("failed to read existing image {}", safe_path_basename(path)))?;
+    if existing != expected {
+        return Err(AppError::Clipboard(format!(
+            "content-addressed image has unexpected data: {}",
+            safe_path_basename(path)
+        )));
+    }
+
+    Ok(true)
+}
+
 /// 原子写文件（自动建分片目录）；目标已存在则跳过，保证幂等且不会暴露半成品。
 ///
 /// 临时文件与目标文件位于同一目录，写完并 `sync_all` 后再 rename。并发写同一内容时，
 /// 最终只有一个 rename 成功；其余写入发现目标已存在后删除各自临时文件并视为成功。
 fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
-    if path.exists() {
-        return Ok(());
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => remove_if_present(path)?,
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(AppError::Clipboard(format!(
+                "image path is not a regular file: {}",
+                safe_path_basename(path)
+            )));
+        }
+        Ok(_) => {
+            let existing = std::fs::read(path).with_context(|| {
+                format!("failed to read existing image {}", safe_path_basename(path))
+            })?;
+            if existing == bytes {
+                return Ok(());
+            }
+
+            log::warn!(
+                "replacing invalid content-addressed image {}",
+                safe_path_basename(path)
+            );
+            remove_if_present(path)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(anyhow::Error::new(error).into()),
     }
+
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| {
             format!("failed to create image dir {}", safe_path_basename(parent))
@@ -251,7 +397,7 @@ fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
 
         match std::fs::rename(&temp_path, path) {
             Ok(()) => Ok(()),
-            Err(_err) if path.exists() => {
+            Err(_err) if existing_file_matches(path, bytes)? => {
                 std::fs::remove_file(&temp_path).ok();
                 Ok(())
             }
@@ -296,6 +442,19 @@ fn encode_thumbnail(png_bytes: &[u8]) -> Result<Vec<u8>> {
         .thumbnail(THUMBNAIL_MAX, THUMBNAIL_MAX)
         .map_err(clip_err)?;
     Ok(thumb.to_png().map_err(clip_err)?.get_bytes().to_vec())
+}
+
+/// Confirms a cached thumbnail has a readable PNG header and expected dimensions.
+fn is_valid_thumbnail(bytes: &[u8]) -> bool {
+    let reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
+    let Ok((width, height)) = reader.into_dimensions() else {
+        return false;
+    };
+    width > 0
+        && height > 0
+        && width <= THUMBNAIL_MAX
+        && height <= THUMBNAIL_MAX
+        && image::load_from_memory_with_format(bytes, image::ImageFormat::Png).is_ok()
 }
 
 fn clip_err<E: std::fmt::Display>(err: E) -> AppError {
@@ -379,6 +538,51 @@ mod tests {
     }
 
     #[test]
+    fn ensure_thumbnail_replaces_a_corrupt_cached_thumbnail() {
+        let (_dir, store) = temp_store();
+        let payload = ImagePayload {
+            bytes: sample_png(64, 48),
+            width: 64,
+            height: 48,
+        };
+        let stored = store.store(&payload).unwrap();
+        let thumb_path = store.thumbnail_path(&stored.file_name).unwrap();
+        std::fs::create_dir_all(thumb_path.parent().unwrap()).unwrap();
+        std::fs::write(&thumb_path, b"corrupt thumbnail").unwrap();
+
+        let repaired = store.ensure_thumbnail(&stored.file_name).unwrap();
+        let repaired_bytes = std::fs::read(repaired).unwrap();
+
+        assert!(is_valid_thumbnail(&repaired_bytes));
+    }
+
+    #[test]
+    fn ensure_thumbnail_replaces_truncated_png_with_valid_dimensions() {
+        let (_dir, store) = temp_store();
+        let payload = ImagePayload {
+            bytes: sample_png(64, 48),
+            width: 64,
+            height: 48,
+        };
+        let stored = store.store(&payload).unwrap();
+        let thumbnail = store.thumbnail_path(&stored.file_name).unwrap();
+        std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+        std::fs::write(&thumbnail, &payload.bytes[..24]).unwrap();
+
+        let repaired = store.ensure_thumbnail(&stored.file_name).unwrap();
+        let repaired_bytes = std::fs::read(repaired).unwrap();
+
+        assert!(is_valid_thumbnail(&repaired_bytes));
+    }
+
+    #[test]
+    fn truncated_png_with_valid_header_is_not_a_valid_thumbnail() {
+        let png = sample_png(64, 48);
+
+        assert!(!is_valid_thumbnail(&png[..24]));
+    }
+
+    #[test]
     fn ensure_thumbnail_errors_when_origin_missing() {
         let (_dir, store) = temp_store();
         // 原图从未落盘：ensure_thumbnail 读不到原图，报错而非 panic。
@@ -400,6 +604,23 @@ mod tests {
         // 同字节 → 同文件名 / 同 digest，幂等。
         assert_eq!(a.file_name, b.file_name);
         assert_eq!(a.content_digest, b.content_digest);
+    }
+
+    #[test]
+    fn store_repairs_corrupt_existing_content_addressed_image() {
+        let (_dir, store) = temp_store();
+        let payload = ImagePayload {
+            bytes: sample_png(32, 32),
+            width: 32,
+            height: 32,
+        };
+        let stored = store.store(&payload).unwrap();
+        let origin = store.origin_path(&stored.file_name).unwrap();
+        std::fs::write(&origin, b"corrupt origin").unwrap();
+
+        store.store(&payload).unwrap();
+
+        assert_eq!(std::fs::read(origin).unwrap(), payload.bytes);
     }
 
     #[test]

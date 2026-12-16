@@ -336,11 +336,7 @@ pub async fn write_to_clipboard(
 
 /// 「点击列表项 → 自动粘贴」的组合命令：写回剪贴板 + 隐藏剪贴板窗口 + 触发系统级粘贴。
 ///
-/// 窗口已是非激活面板（macOS NSPanel `nonactivating_panel` / Windows `focusable=false`），
-/// show 时不会把前台 App 推走，前台焦点始终在用户原窗口。
-/// macOS 上 panel 会成为 key window，CGEvent ⌘V 若不先 hide 会被 panel 自己吞掉，
-/// hide 后插入 50ms 让 panel 真正 order_out（hide_window 是 run_on_main_thread 异步派发，
-/// 右键菜单触发时主线程仍在处理菜单关闭，不等会出现 ⌘V 早于 hide 完成的竞态）。
+/// 窗口为非激活窗口（`focusable=false`），show 时不会把前台 App 推走。
 #[tauri::command]
 pub async fn paste_clipboard_item(
     app: AppHandle,
@@ -366,34 +362,16 @@ pub async fn paste_clipboard_item(
     crate::clipboard::write_to_clipboard(&store, guard.inner().as_ref(), &item, write_plain)?;
     mark_item_reused_if_enabled(&app, &pool, &id, item.kind).await?;
 
-    if window::is_clipboard_window_pinned() {
-        // 固定时窗口保持可见：macOS 上 panel 仍是 key window 会吞掉 ⌘V，需先 resign key
-        // 让键焦点回到前台 App 的窗口；Windows 剪贴板窗口 focusable=false，无需处理。
-        #[cfg(target_os = "macos")]
-        if let Err(err) = window::macos::resign_clipboard_panel_key(&app) {
-            log::warn!("resign clipboard panel key before paste failed: {err:?}");
+    if !window::is_clipboard_window_pinned() {
+        if let Err(err) = window::hide_window(&app, CLIPBOARD_WINDOW_LABEL) {
+            log::warn!("hide clipboard window before paste failed: {err:?}");
         }
-    } else if let Err(err) = window::hide_window(&app, CLIPBOARD_WINDOW_LABEL) {
-        log::warn!("hide clipboard window before paste failed: {err:?}");
     }
 
-    // hide / resign 都是 run_on_main_thread 异步派发；不等一拍，simulate_paste 的 ⌘V
-    // 会赶在 panel 真正 order_out / 让出 key 前命中 panel 自己（webview 吞掉）。
+    // 等待窗口隐藏完成，避免模拟粘贴先于异步 hide 命中剪贴板窗口。
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     crate::keystroke::simulate_paste()?;
-
-    // 固定窗口下粘贴完把 key 拿回来，让用户继续用键盘 / 列表操作；
-    // 再等一拍让 ⌘V 事件被目标 App 消费完，避免 make_key 抢回焦点把按键吞回 panel。
-    if window::is_clipboard_window_pinned() {
-        #[cfg(target_os = "macos")]
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if let Err(err) = window::macos::make_clipboard_panel_key(&app) {
-                log::warn!("restore clipboard panel key after paste failed: {err:?}");
-            }
-        }
-    }
 
     Ok(())
 }
@@ -947,11 +925,7 @@ pub async fn reveal_clipboard_item(
         .ok_or_else(|| AppError::Clipboard(format!("clipboard item not found: {id}")))?;
 
     let target = if item.kind == ClipboardKind::Files {
-        item.content
-            .split('\n')
-            .find(|s| !s.is_empty())
-            .unwrap_or("")
-            .to_owned()
+        first_file_path(&item.content)?
     } else {
         item.content.trim().to_owned()
     };
@@ -963,6 +937,13 @@ pub async fn reveal_clipboard_item(
     app.opener()
         .reveal_item_in_dir(&target)
         .map_err(|err| AppError::Clipboard(err.to_string()))
+}
+
+fn first_file_path(content: &str) -> Result<String> {
+    Ok(crate::clipboard::decode_file_paths(content)?
+        .into_iter()
+        .next()
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -997,7 +978,7 @@ mod tests {
             is_favorite: false,
             is_pinned: false,
             is_sensitive,
-            platform: Platform::Macos,
+            platform: Platform::Windows,
             note: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -1021,6 +1002,14 @@ mod tests {
         item.content_hash = content_hash(ClipboardKind::Image, &content);
         item.content = content;
         item
+    }
+
+    #[test]
+    fn reveal_uses_the_first_decoded_file_path() {
+        let paths = vec!["/tmp/first\nsecond.txt".to_owned(), "/tmp/other".to_owned()];
+        let encoded = crate::clipboard::encode_file_paths(&paths);
+
+        assert_eq!(first_file_path(&encoded).unwrap(), paths[0]);
     }
 
     #[test]

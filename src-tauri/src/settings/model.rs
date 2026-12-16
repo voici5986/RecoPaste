@@ -26,9 +26,9 @@ pub struct General {
     pub auto_start: bool,
     /// Windows: persist the user's intent to run RecoPaste with administrator privileges.
     pub run_as_admin: bool,
-    /// macOS 菜单栏 / Windows 系统托盘图标。
+    /// 系统托盘图标。
     pub tray_icon: bool,
-    /// macOS Dock / Windows 任务栏图标。
+    /// 任务栏图标。
     pub dock_icon: bool,
 }
 
@@ -160,7 +160,7 @@ impl Default for Capture {
             image: true,
             files: true,
             max_text_mb: 4,
-            max_image_mb: 100,
+            max_image_mb: 30,
             order: CaptureKind::default_order(),
         }
     }
@@ -268,39 +268,7 @@ impl Default for Filters {
 }
 
 fn default_excluded_app_ids() -> Vec<String> {
-    #[cfg(target_os = "macos")]
-    {
-        // 系统级密码 / 密钥工具：用户从这里复制的几乎都是敏感凭据，默认不入库。
-        // - com.apple.keychainaccess：钥匙串访问
-        // - com.apple.Passwords：macOS 15 起的「密码」App
-        vec![
-            "com.apple.keychainaccess".to_owned(),
-            "com.apple.Passwords".to_owned(),
-        ]
-    }
-    #[cfg(target_os = "windows")]
-    {
-        // Windows 无系统内置的密码管理 App（凭据管理器是 Control Panel 子项，不会作为复制来源）。
-        // 第三方密码管理器（1Password / Bitwarden / KeePass 等）因人而异，留给用户在 UI 勾选。
-        Vec::new()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        Vec::new()
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn macos_defaults_keep_sensitive_system_apps_excluded() {
-        let ids = default_excluded_app_ids();
-
-        assert!(ids.contains(&"com.apple.keychainaccess".to_owned()));
-        assert!(ids.contains(&"com.apple.Passwords".to_owned()));
-    }
+    Vec::new()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

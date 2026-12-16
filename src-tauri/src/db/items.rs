@@ -166,25 +166,34 @@ pub async fn insert_item(pool: &SqlitePool, item: &ClipboardItem) -> Result<()> 
     Ok(())
 }
 
-/// 仅返回项的轻量查询：生产路径走 [`query_items_page`]（顺带返回 total），
+/// 仅返回项的轻量查询：生产路径走 [`query_items_page`]（可选返回 total），
 /// 本函数留给单元测试做断言。
 #[cfg(test)]
 pub async fn query_items(pool: &SqlitePool, q: &ClipboardItemQuery) -> Result<Vec<ClipboardItem>> {
-    fetch_items(pool, q, KeywordFilter::from_keyword(q.keyword.as_deref())).await
+    let (items, _) =
+        fetch_items(pool, q, KeywordFilter::from_keyword(q.keyword.as_deref())).await?;
+    Ok(items)
 }
 
-/// 列表 + 总数一次返回，供命令层组装 [`ClipboardItemPage`]：
-/// 一次 IPC 拿到「本页项 / 当前过滤下的总数 / 是否还有下一页」。
+/// 查询一页并按需统计总数；lookahead 行只用于计算 `has_more`，不会返回给调用方。
 /// `keyword` 按字符长度分流：≥3 走 FTS5（trigram 分词），1–2 走 `LIKE '%kw%'`
 /// （兜底短词；trigram 索引最短 3 字符，对 1–2 字符词永远 0 命中）。
 pub async fn query_items_page(
     pool: &SqlitePool,
     q: &ClipboardItemQuery,
-) -> Result<(Vec<ClipboardItem>, i64)> {
+) -> Result<(Vec<ClipboardItem>, Option<i64>, bool)> {
     let keyword = KeywordFilter::from_keyword(q.keyword.as_deref());
-    let items = fetch_items(pool, q, keyword.clone()).await?;
-    let total = fetch_items_count(pool, q, keyword).await?;
-    Ok((items, total))
+    let (items, total) = if q.include_total {
+        let (items, total) = tokio::try_join!(
+            fetch_items(pool, q, keyword.clone()),
+            fetch_items_count(pool, q, keyword),
+        )?;
+        (items, Some(total))
+    } else {
+        (fetch_items(pool, q, keyword).await?, None)
+    };
+    let (items, has_more) = items;
+    Ok((items, total, has_more))
 }
 
 /// 按 `id` 查找单条记录，不存在时返回 `None`。
@@ -490,7 +499,7 @@ async fn fetch_items(
     pool: &SqlitePool,
     q: &ClipboardItemQuery,
     keyword: KeywordFilter,
-) -> Result<Vec<ClipboardItem>> {
+) -> Result<(Vec<ClipboardItem>, bool)> {
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(LIST_SELECT_ITEM);
     qb.push(" WHERE 1 = 1");
     push_filter_clauses(&mut qb, q, &keyword);
@@ -508,15 +517,18 @@ async fn fetch_items(
         }
     }
 
-    qb.push(" LIMIT ").push_bind(q.limit);
+    let limit = q.limit.max(0);
+    qb.push(" LIMIT ").push_bind(limit.saturating_add(1));
     qb.push(" OFFSET ").push_bind(q.offset);
 
-    let items = qb
+    let mut items = qb
         .build_query_as::<ClipboardItem>()
         .fetch_all(pool)
         .await
         .context("failed to query clipboard items")?;
-    Ok(items)
+    let has_more = items.len() > limit as usize;
+    items.truncate(limit as usize);
+    Ok((items, has_more))
 }
 
 /// 统计满足同样过滤条件的总条数（不参与排序 / 分页），与 [`fetch_items`] 共用 [`push_filter_clauses`]。
@@ -620,7 +632,7 @@ mod tests {
             is_favorite: false,
             is_pinned: false,
             is_sensitive: false,
-            platform: Platform::Macos,
+            platform: Platform::Windows,
             note: None,
             created_at: ts,
             updated_at: ts,
@@ -854,6 +866,15 @@ mod tests {
     }
 
     #[test]
+    fn query_missing_include_total_uses_default_true() {
+        let query: ClipboardItemQuery = serde_json::from_str(r#"{"limit":7}"#).unwrap();
+
+        assert!(query.include_total);
+        assert_eq!(query.limit, 7);
+        assert_eq!(query.offset, 0);
+    }
+
+    #[test]
     fn content_hash_is_stable_and_kind_scoped() {
         // 同 kind 同内容 → 同哈希（稳定、可去重）。
         assert_eq!(
@@ -1062,6 +1083,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn query_items_page_returns_filtered_page_and_total() {
+        let pool = memory_pool().await;
+        for (index, id) in ["a", "b", "c", "d"].iter().enumerate() {
+            let mut item = sample_item(id);
+            let timestamp = 1_700_000_000 + index as i64;
+            item.created_at = DateTime::from_timestamp(timestamp, 0).unwrap();
+            item.updated_at = item.created_at;
+            if *id != "a" {
+                item.kind = ClipboardKind::Image;
+                item.content_hash = content_hash(item.kind, &item.content);
+            }
+            insert_item(&pool, &item).await.unwrap();
+        }
+
+        let (items, total, has_more) = query_items_page(
+            &pool,
+            &ClipboardItemQuery {
+                kind: Some(ClipboardKind::Image),
+                limit: 2,
+                offset: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(ids(&items), ["c", "b"]);
+        assert_eq!(total, Some(3));
+        assert!(!has_more);
+    }
+
+    #[tokio::test]
+    async fn query_items_page_skips_total_but_keeps_lookahead_has_more() {
+        let pool = memory_pool().await;
+        for (index, id) in ["a", "b", "c"].iter().enumerate() {
+            let mut item = sample_item(id);
+            item.created_at = DateTime::from_timestamp(1_700_000_000 + index as i64, 0).unwrap();
+            item.updated_at = item.created_at;
+            insert_item(&pool, &item).await.unwrap();
+        }
+
+        let (items, total, has_more) = query_items_page(
+            &pool,
+            &ClipboardItemQuery {
+                include_total: false,
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(ids(&items), ["c", "b"]);
+        assert_eq!(total, None);
+        assert!(has_more);
+    }
+
+    #[tokio::test]
+    async fn query_items_page_reports_no_more_for_exact_page() {
+        let pool = memory_pool().await;
+        for (index, id) in ["a", "b"].iter().enumerate() {
+            let mut item = sample_item(id);
+            item.created_at = DateTime::from_timestamp(1_700_000_000 + index as i64, 0).unwrap();
+            item.updated_at = item.created_at;
+            insert_item(&pool, &item).await.unwrap();
+        }
+
+        let (items, total, has_more) = query_items_page(
+            &pool,
+            &ClipboardItemQuery {
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(ids(&items), ["b", "a"]);
+        assert_eq!(total, Some(2));
+        assert!(!has_more);
+    }
+
+    #[tokio::test]
     async fn search_fts_matches_prefix_across_columns() {
         let pool = memory_pool().await;
         let mut a = sample_item("a");
@@ -1115,6 +1219,60 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ids(&query_items(&pool, &q).await.unwrap()), ["x"]);
+    }
+
+    #[tokio::test]
+    async fn fts_updates_only_when_search_fields_change() {
+        let pool = memory_pool().await;
+        let mut item = sample_item("fts-updates");
+        item.search_text = Some("initialtoken".to_owned());
+        item.note = Some("notetoken".to_owned());
+        insert_item(&pool, &item).await.unwrap();
+
+        increment_item_use_count(&pool, &item.id).await.unwrap();
+        let initial_matches: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?",
+        )
+        .bind("initialtoken")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(initial_matches, 1);
+
+        update_item_note(&pool, &item.id, Some("changednote"))
+            .await
+            .unwrap();
+        let old_note_matches: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?",
+        )
+        .bind("notetoken")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let new_note_matches: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?",
+        )
+        .bind("changednote")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(old_note_matches, 0);
+        assert_eq!(new_note_matches, 1);
+
+        sqlx::query("UPDATE clipboard_items SET search_text = ? WHERE id = ?")
+            .bind("updatedtoken")
+            .bind(&item.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let updated_search_matches: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?",
+        )
+        .bind("updatedtoken")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(updated_search_matches, 1);
     }
 
     #[tokio::test]

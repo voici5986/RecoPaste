@@ -7,7 +7,6 @@ pub enum ClipboardMenuKey {
     SaveImage,
     OpenLink,
     SendEmail,
-    RevealInFinder,
     RevealInExplorer,
     Favorite,
     Unfavorite,
@@ -25,6 +24,9 @@ pub enum CommandKey {
     DragImageMissing,
     BackupImageUnavailable,
     BackupInvalidImageFileName,
+    BackupResourceRootInvalid,
+    BackupResourcePathInvalid,
+    BackupResourcePathUnsupported,
     DragTextEmpty,
     ExternalUrlUnsupported,
 }

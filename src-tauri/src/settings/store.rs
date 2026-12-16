@@ -382,6 +382,7 @@ mod tests {
             parsed.clipboard.content.sort,
             crate::db::models::ClipboardItemSort::UpdatedAt
         );
+        assert_eq!(parsed.clipboard.capture.max_image_mb, 30);
         assert!(!parsed.clipboard.content.copy_then_hide_window);
         assert!(
             parsed
@@ -408,6 +409,14 @@ mod tests {
             parsed.clipboard.window.select_group_on_open,
             crate::settings::WINDOW_OPEN_SELECTION_PRESERVE
         );
+    }
+
+    #[test]
+    fn explicit_image_limit_is_preserved() {
+        let saved = r#"{"clipboard":{"capture":{"maxImageMb":100}}}"#;
+        let parsed: Settings = serde_json::from_str(saved).unwrap();
+
+        assert_eq!(parsed.clipboard.capture.max_image_mb, 100);
     }
 
     #[test]

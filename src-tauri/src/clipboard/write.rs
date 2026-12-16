@@ -8,7 +8,7 @@
 //! 哈希必须与 [`crate::clipboard::ingest::build_item`] 在 watcher 路径上将算出的哈希一致：
 //! - text / html / rtf：watcher 拿到的 plain/html/rtf 经 `draft_from_text` 后 `content` 即我们写入的串，
 //!   `content_hash(Text, written)` 自然匹配；
-//! - files：watcher 把路径列表用 `\n` 连接后哈希，与我们 `item.content` 一致；
+//! - files：watcher 使用统一的文件路径编码后哈希，与我们 `item.content` 一致；
 //! - image：watcher 把 PNG 字节再 sha256 → 文件名 → 哈希。前提是 OS pasteboard 不改像素，
 //!   且 clipboard-rs 的 PNG 重新编码确定。绝大多数复制路径满足，极端情况可能漏抑制一次（最多多入一条新行）。
 //!
@@ -116,12 +116,7 @@ fn write_image(
 }
 
 fn write_files(ctx: &ClipboardContext, guard: &WritebackGuard, item: &ClipboardItem) -> Result<()> {
-    let paths: Vec<String> = item
-        .content
-        .split('\n')
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let paths = crate::clipboard::decode_file_paths(&item.content)?;
     if paths.is_empty() {
         return Err(AppError::Clipboard("no files to write".to_owned()));
     }
@@ -138,11 +133,15 @@ fn write_files_as_text(
     guard: &WritebackGuard,
     item: &ClipboardItem,
 ) -> Result<()> {
-    let text = item.content.clone();
+    let text = files_as_text(&item.content)?;
 
     guard.suppress(content_hash(ClipboardKind::Text, &text));
     ctx.set_text(text).map_err(clip_err)?;
     Ok(())
+}
+
+fn files_as_text(content: &str) -> Result<String> {
+    Ok(crate::clipboard::decode_file_paths(content)?.join("\n"))
 }
 
 fn clip_err<E: std::fmt::Display>(err: E) -> AppError {
@@ -157,6 +156,14 @@ mod tests {
     use crate::clipboard::{build_item, ImageStore, WritebackGuard};
     use crate::db::models::Platform;
     use chrono::Utc;
+
+    #[test]
+    fn files_as_text_decodes_versioned_path_lists() {
+        let paths = vec!["/tmp/first\nsecond.txt".to_owned(), "/tmp/other".to_owned()];
+        let encoded = crate::clipboard::encode_file_paths(&paths);
+
+        assert_eq!(files_as_text(&encoded).unwrap(), paths.join("\n"));
+    }
 
     fn text_item(
         content: &str,
@@ -181,7 +188,7 @@ mod tests {
             is_favorite: false,
             is_pinned: false,
             is_sensitive: false,
-            platform: Platform::Macos,
+            platform: Platform::Windows,
             note: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -285,7 +292,7 @@ mod tests {
             is_favorite: false,
             is_pinned: false,
             is_sensitive: false,
-            platform: Platform::Macos,
+            platform: Platform::Windows,
             note: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

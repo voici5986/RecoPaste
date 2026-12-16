@@ -6,8 +6,6 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{anyhow, Context};
@@ -35,11 +33,12 @@ pub const BACKUP_EXTENSION: &str = "recopastebak";
 pub use crate::core::events::BACKUP_RECEIVED_EVENT;
 
 const LEGACY_EXTENSION: &str = "ecopastebak";
-// v1 加密容器与 EcoPaste 兼容，扩展名和文件关联独立。
+// 固定容器魔数保留 EcoPaste/v1 兼容；具体版本由 header.formatVersion 标记。
 const MAGIC: &[u8; 12] = b"ECOPASTEBAK1";
 const ZIP_MAGIC: &[u8; 2] = b"PK";
 const HEADER_LEN_BYTES: usize = 4;
-const FORMAT_VERSION: u16 = 1;
+const MIN_SUPPORTED_FORMAT_VERSION: u16 = 1;
+const FORMAT_VERSION: u16 = 2;
 const ARGON2_MEMORY_KIB: u32 = 64 * 1024;
 const ARGON2_TIME_COST: u32 = 3;
 const ARGON2_PARALLELISM: u32 = 1;
@@ -90,20 +89,6 @@ impl Default for ZipLimits {
 /// 两条路径（存活 push / 销毁 pull）互斥，避免事件丢失。
 static PENDING_BACKUP: LazyLock<Mutex<Option<BackupReceivedPayload>>> =
     LazyLock::new(|| Mutex::new(None));
-
-/// 应用是否已进入可安全建窗的就绪态（由 `RunEvent::Ready` 置位）。
-///
-/// macOS 冷启动用文件关联打开 app 时，系统会在事件循环刚起步、`setup` 尚未跑完时，
-/// 经 ObjC `application:openURLs:` **同步**投递 `RunEvent::Opened`。此刻去建偏好窗口会
-/// panic，而该回调跨 `extern "C"` 边界不可 unwind，直接 abort（应用闪退）。
-/// 故未就绪时只把文件路径压入 [`PENDING_OPEN_FILES`]，待 `Ready` 后由
-/// [`mark_app_ready`] 统一补投。
-#[cfg(target_os = "macos")]
-static APP_READY: AtomicBool = AtomicBool::new(false);
-
-/// 就绪前到达的待处理打开文件路径队列（仅冷启动文件关联场景会用到）。
-#[cfg(target_os = "macos")]
-static PENDING_OPEN_FILES: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -348,13 +333,7 @@ pub async fn import_history_backup(
     let temp = extract_payload_zip(&payload)?;
     validate_extracted_payload(temp.path())?;
     let manifest = read_json_file(&temp.path().join(MANIFEST_FILENAME))?;
-    if manifest
-        .get("formatVersion")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(FORMAT_VERSION))
-    {
-        return app_error("暂不支持该备份格式版本");
-    }
+    validate_manifest_format_version(&manifest)?;
     let legacy_import = manifest.get("appName").and_then(serde_json::Value::as_str)
         == Some("EcoPaste")
         || path
@@ -368,11 +347,12 @@ pub async fn import_history_backup(
         &image_names,
         crate::i18n::current_language(app),
     )?;
+    discard_thumbnail_cache(&temp.path().join(RESOURCES_ARCHIVE_DIR))?;
 
     match options.strategy {
         BackupImportStrategy::Merge => merge_import(app, db, temp.path(), legacy_import).await,
         BackupImportStrategy::Overwrite => {
-            overwrite_import(app, db, temp.path(), legacy_import).await
+            overwrite_import(app, db, temp.path(), legacy_import, &image_names).await
         }
     }
 }
@@ -438,63 +418,6 @@ pub fn take_pending_backup() -> Option<BackupReceivedPayload> {
         poisoned.into_inner()
     });
     guard.take()
-}
-
-/// 处理一次「系统打开文件」请求，对应用就绪状态鲁棒。
-///
-/// macOS 冷启动双击文件关联时，系统会在 `setup` 完成前从 ObjC `application:openURLs:`
-/// 同步投递 `RunEvent::Opened`。此时建窗会读取尚未 `manage` 的 state 而 panic，且 panic
-/// 无法穿过 tao 的 `extern "C"` 回调边界（`panic_cannot_unwind`）→ abort。
-///
-/// 故未就绪时只把路径压入 [`PENDING_OPEN_FILES`]，待 [`mark_app_ready`] 在 `RunEvent::Ready`
-/// 时排空处理；已就绪则立即处理。调用方仍应额外用 `catch_unwind` 兜底，杜绝任何残余 panic 越界。
-#[cfg(target_os = "macos")]
-pub fn handle_open_file(app: &AppHandle, path: PathBuf, source: BackupReceiveSource) {
-    if !is_backup_path(&path) {
-        return;
-    }
-
-    if !APP_READY.load(Ordering::Acquire) {
-        let mut guard = PENDING_OPEN_FILES.lock().unwrap_or_else(|poisoned| {
-            log::error!("pending open files mutex poisoned on push, recovering");
-            poisoned.into_inner()
-        });
-        guard.push(path);
-        return;
-    }
-
-    if let Err(err) = emit_received_backup(app, path, source) {
-        log::error!(
-            "handle open backup file failed: {}",
-            crate::core::logging::root_cause(&err)
-        );
-    }
-}
-
-/// 标记应用已就绪并排空启动期暂存的待打开文件。
-///
-/// 在 `RunEvent::Ready` 调用——此时事件循环已运行、所有 state 已 `manage`，建窗安全。
-/// 排空前先置位 [`APP_READY`]，使其后到达的 `Opened` 直接走立即处理路径。
-#[cfg(target_os = "macos")]
-pub fn mark_app_ready(app: &AppHandle) {
-    APP_READY.store(true, Ordering::Release);
-
-    let pending: Vec<PathBuf> = {
-        let mut guard = PENDING_OPEN_FILES.lock().unwrap_or_else(|poisoned| {
-            log::error!("pending open files mutex poisoned on drain, recovering");
-            poisoned.into_inner()
-        });
-        std::mem::take(&mut *guard)
-    };
-
-    for path in pending {
-        if let Err(err) = emit_received_backup(app, path, BackupReceiveSource::OpenFile) {
-            log::error!(
-                "drain pending open backup file failed: {}",
-                crate::core::logging::root_cause(&err)
-            );
-        }
-    }
 }
 
 /// 从进程参数中查找 `.recopastebak` 路径，供 Windows 文件关联和第二实例回调使用。
@@ -752,6 +675,9 @@ fn copy_resources_for_export(
         if relative.as_os_str().is_empty() {
             continue;
         }
+        if is_thumbnail_image_resource(relative) {
+            continue;
+        }
 
         let target = destination.join(relative);
         if entry.file_type().is_dir() {
@@ -765,6 +691,12 @@ fn copy_resources_for_export(
         }
         if !entry.file_type().is_file() {
             return app_error("备份源目录包含不支持的文件类型");
+        }
+
+        if relative.starts_with(Path::new("clipboard-images").join("origin"))
+            && !is_referenced_origin_image_resource(relative, included_image_files)
+        {
+            continue;
         }
 
         let file_name = path
@@ -806,6 +738,7 @@ fn copy_resources_for_export(
     Ok(total_bytes)
 }
 
+/// 校验数据库引用的原图存在，并验证路径、内容哈希和 PNG 图像数据。
 fn validate_snapshot_image_resources(
     resources: &Path,
     image_names: &[String],
@@ -822,14 +755,77 @@ fn validate_snapshot_image_resources(
             .join("origin")
             .join(&file_name[..2])
             .join(file_name);
-        if !fs::symlink_metadata(&origin).is_ok_and(|metadata| metadata.is_file()) {
-            return app_error(format!(
-                "{} ({file_name})",
-                label(language, Key::BackupImageUnavailable)
-            ));
+        validate_image_resource_file(&origin, file_name, language)?;
+    }
+
+    Ok(())
+}
+
+/// 校验原图为普通文件、文件哈希与规范文件名一致，且 PNG 数据可逐行解码。
+fn validate_image_resource_file(
+    path: &Path,
+    file_name: &str,
+    language: crate::settings::Language,
+) -> Result<Vec<u8>> {
+    use crate::i18n::commands::{label, Key};
+
+    let unavailable = || {
+        AppError::Other(anyhow!(
+            "{} ({file_name})",
+            label(language, Key::BackupImageUnavailable)
+        ))
+    };
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err(unavailable());
+    }
+
+    let bytes = fs::read(path).map_err(|_| unavailable())?;
+    let expected_name = format!("{}.png", blake3::hash(&bytes).to_hex());
+    if file_name != expected_name || !png_is_decodable_within_limits(&bytes) {
+        return Err(unavailable());
+    }
+
+    Ok(bytes)
+}
+
+/// Validates a PNG without allocating its complete decoded image in memory.
+fn png_is_decodable_within_limits(bytes: &[u8]) -> bool {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    decoder.set_limits(png::Limits {
+        bytes: crate::clipboard::MAX_IMAGE_ALLOC,
+    });
+    let Ok(mut reader) = decoder.read_info() else {
+        return false;
+    };
+
+    let width = reader.info().width;
+    let height = reader.info().height;
+    if !crate::clipboard::image_dimensions_within_decode_limits(width, height) {
+        return false;
+    }
+    let Some(decoded_bytes) = reader.output_buffer_size() else {
+        return false;
+    };
+    if decoded_bytes as u64 > crate::clipboard::MAX_IMAGE_DECODED_BYTES {
+        return false;
+    }
+    let Some(row_bytes) = reader.output_line_size(width) else {
+        return false;
+    };
+    if row_bytes > crate::clipboard::MAX_IMAGE_ALLOC {
+        return false;
+    }
+
+    loop {
+        match reader.next_row() {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => return false,
         }
     }
-    Ok(())
+
+    reader.finish().is_ok()
 }
 
 fn is_valid_image_file_name(file_name: &str) -> bool {
@@ -860,6 +856,45 @@ fn clipboard_image_resource_file_name(relative: &Path) -> Option<&str> {
     components[3].to_str()
 }
 
+/// Returns whether an origin image is referenced by the database and stored in its hash shard.
+fn is_referenced_origin_image_resource(
+    relative: &Path,
+    included_image_files: &HashSet<String>,
+) -> bool {
+    let components = relative
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(value) => Some(value),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if components.len() != 4 || components[0] != "clipboard-images" || components[1] != "origin" {
+        return false;
+    }
+
+    let Some(file_name) = components[3].to_str() else {
+        return false;
+    };
+    is_valid_image_file_name(file_name)
+        && components[2] == &file_name[..2]
+        && included_image_files.contains(file_name)
+}
+
+/// Thumbnails are disposable cache files and are rebuilt from validated originals on demand.
+fn is_thumbnail_image_resource(relative: &Path) -> bool {
+    relative.starts_with(Path::new("clipboard-images").join("thumbnails"))
+}
+
+/// Remove untrusted derived images before merge or overwrite can install their resource tree.
+fn discard_thumbnail_cache(resources: &Path) -> Result<()> {
+    let thumbnails = resources.join("clipboard-images").join("thumbnails");
+    if path_exists(&thumbnails)? {
+        remove_any_path(&thumbnails)?;
+    }
+
+    Ok(())
+}
+
 fn build_manifest(
     app: &AppHandle,
     exported_at: DateTime<Utc>,
@@ -886,11 +921,7 @@ fn build_manifest(
 }
 
 fn current_platform() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "windows"
-    }
+    "windows"
 }
 
 /// 汇总备份允许写入包内的源路径，避免把日志、缓存、临时文件等环境杂项带进迁移包。
@@ -1650,6 +1681,25 @@ fn validate_extracted_payload(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn validate_manifest_format_version(manifest: &serde_json::Value) -> Result<()> {
+    let Some(version) = manifest
+        .get("formatVersion")
+        .and_then(serde_json::Value::as_u64)
+    else {
+        return app_error("暂不支持该备份格式版本");
+    };
+
+    validate_supported_format_version(version)
+}
+
+fn validate_supported_format_version(version: u64) -> Result<()> {
+    if version < u64::from(MIN_SUPPORTED_FORMAT_VERSION) || version > u64::from(FORMAT_VERSION) {
+        return app_error("暂不支持该备份格式版本");
+    }
+
+    Ok(())
+}
+
 fn inspect_backup_reader<R: Read>(reader: &mut R) -> Result<BackupContainerMode> {
     let mut magic = [0u8; MAGIC.len()];
     let read = reader
@@ -1682,9 +1732,7 @@ fn read_container_header_after_magic<R: Read>(reader: &mut R) -> Result<Containe
         .context("failed to read backup header")?;
     let header: ContainerHeader =
         serde_json::from_slice(&header).context("failed to parse backup header")?;
-    if header.format_version != FORMAT_VERSION {
-        return app_error("暂不支持该备份格式版本");
-    }
+    validate_supported_format_version(u64::from(header.format_version))?;
 
     Ok(header)
 }
@@ -1718,13 +1766,19 @@ async fn merge_import(
     }
     let db_path = root.join(DB_ARCHIVE_DIR).join(DB_FILENAME);
     let backup_pool = open_backup_db(&db_path).await?;
+    let image_names = load_exportable_image_names(&db_path).await?;
+    let image_names = image_names.into_iter().collect::<HashSet<_>>();
     let settings_path = root.join(CONFIG_ARCHIVE_DIR).join(SETTINGS_FILENAME);
     let patch = read_json_file(&settings_path)?;
     let next_settings = settings_store.preview_update(patch)?;
     let resources = root.join(RESOURCES_ARCHIVE_DIR);
     ingest_guard.pause_and_drain().await;
-    let imported_resources =
-        copy_dir_missing(&resources, &crate::core::paths::resources_dir(app)?)?;
+    let imported_resources = copy_dir_missing(
+        &resources,
+        &crate::core::paths::resources_dir(app)?,
+        crate::i18n::current_language(app),
+        &image_names,
+    )?;
     let settings_json =
         serde_json::to_string(&next_settings).context("failed to serialize imported settings")?;
     let outcome = merge_history(&pool, &backup_pool, Some(&settings_json)).await?;
@@ -1756,6 +1810,7 @@ async fn overwrite_import(
     db: &crate::db::DatabaseState,
     root: &Path,
     legacy_import: bool,
+    referenced_image_names: &[String],
 ) -> Result<ImportHistoryBackupResult> {
     let Some(mut ingest_guard) = reserve_maintenance(app).await else {
         return Err(anyhow!("application is shutting down").into());
@@ -1777,8 +1832,17 @@ async fn overwrite_import(
     clear_snapshot_import_intents(staged_db.path()).await?;
     let resources_src = root.join(RESOURCES_ARCHIVE_DIR);
     let resources_dst = crate::core::paths::resources_dir(app)?;
+    let referenced_image_names = referenced_image_names
+        .iter()
+        .cloned()
+        .collect::<HashSet<_>>();
     let staged_resources = if resources_src.exists() {
-        Some(stage_directory(&resources_src, &resources_dst)?)
+        Some(stage_directory(
+            &resources_src,
+            &resources_dst,
+            crate::i18n::current_language(app),
+            &referenced_image_names,
+        )?)
     } else {
         None
     };
@@ -2438,7 +2502,12 @@ impl Drop for StagedDirectory {
     }
 }
 
-fn stage_directory(src: &Path, dst: &Path) -> Result<StagedDirectory> {
+fn stage_directory(
+    src: &Path,
+    dst: &Path,
+    language: crate::settings::Language,
+    referenced_image_files: &HashSet<String>,
+) -> Result<StagedDirectory> {
     let parent = dst
         .parent()
         .ok_or_else(|| anyhow!("target directory has no parent"))?;
@@ -2449,10 +2518,15 @@ fn stage_directory(src: &Path, dst: &Path) -> Result<StagedDirectory> {
         .and_then(|name| name.to_str())
         .unwrap_or("resources");
     let staging = parent.join(format!(".{name}.importing-{}", uuid::Uuid::new_v4()));
-    if let Err(err) = copy_dir_all(src, &staging) {
-        fs::remove_dir_all(&staging).ok();
-        return Err(err);
-    }
+    let copied = match copy_dir_missing(src, &staging, language, referenced_image_files) {
+        Ok(copied) => copied,
+        Err(err) => {
+            fs::remove_dir_all(&staging).ok();
+            return Err(err);
+        }
+    };
+    copied.commit();
+
     Ok(StagedDirectory { path: staging })
 }
 
@@ -2906,43 +2980,6 @@ async fn rollback_database_replacement(
     .await
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<u64> {
-    if !src.exists() {
-        return Ok(0);
-    }
-
-    let mut copied = 0;
-    for entry in WalkDir::new(src).into_iter() {
-        let entry = entry.context("failed to walk backup resource directory")?;
-        let path = entry.path();
-        if entry.file_type().is_symlink() {
-            return app_error("备份资源包含不支持的符号链接");
-        }
-        let relative = path.strip_prefix(src).with_context(|| {
-            format!(
-                "failed to resolve resource path {}",
-                safe_path_basename(path)
-            )
-        })?;
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
-
-        let target = dst.join(relative);
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target).with_context(|| {
-                format!("failed to create directory {}", safe_path_basename(&target))
-            })?;
-            continue;
-        }
-
-        copy_file_to(path, &target)?;
-        copied += 1;
-    }
-
-    Ok(copied)
-}
-
 struct ImportedResourceFiles {
     paths: Vec<PathBuf>,
     committed: bool,
@@ -2975,13 +3012,37 @@ impl Drop for ImportedResourceFiles {
     }
 }
 
-fn copy_dir_missing(src: &Path, dst: &Path) -> Result<ImportedResourceFiles> {
+fn copy_dir_missing(
+    src: &Path,
+    dst: &Path,
+    language: crate::settings::Language,
+    referenced_image_files: &HashSet<String>,
+) -> Result<ImportedResourceFiles> {
     let mut copied = ImportedResourceFiles {
         paths: Vec::new(),
         committed: false,
     };
     if !src.exists() {
         return Ok(copied);
+    }
+    let destination_metadata = match fs::symlink_metadata(dst) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(dst).with_context(|| {
+                format!(
+                    "failed to create resource directory {}",
+                    safe_path_basename(dst)
+                )
+            })?;
+            fs::symlink_metadata(dst).map_err(anyhow::Error::new)?
+        }
+        Err(error) => return Err(anyhow::Error::new(error).into()),
+    };
+    if destination_metadata.file_type().is_symlink() || !destination_metadata.is_dir() {
+        return app_error(crate::i18n::commands::label(
+            language,
+            crate::i18n::commands::Key::BackupResourceRootInvalid,
+        ));
     }
 
     for entry in WalkDir::new(src).into_iter() {
@@ -3000,20 +3061,33 @@ fn copy_dir_missing(src: &Path, dst: &Path) -> Result<ImportedResourceFiles> {
                 safe_path_basename(path)
             )
         })?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        if is_thumbnail_image_resource(relative) {
+            continue;
+        }
+        if relative.starts_with(Path::new("clipboard-images").join("origin"))
+            && !is_referenced_origin_image_resource(relative, referenced_image_files)
+        {
+            continue;
+        }
+        ensure_safe_resource_target(dst, relative, true, language)?;
         let target = dst.join(relative);
         if path_exists(&target)? {
+            validate_existing_image_resource(
+                path,
+                &target,
+                relative,
+                language,
+                referenced_image_files,
+            )?;
             continue;
         }
 
         let parent = target
             .parent()
             .ok_or_else(|| anyhow!("imported resource has no parent"))?;
-        fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "failed to create resource directory {}",
-                safe_path_basename(parent)
-            )
-        })?;
         let mut temp = NamedTempFile::new_in(parent).with_context(|| {
             format!(
                 "failed to stage imported resource under {}",
@@ -3027,7 +3101,16 @@ fn copy_dir_missing(src: &Path, dst: &Path) -> Result<ImportedResourceFiles> {
             .context("failed to sync imported resource")?;
         match temp.persist_noclobber(&target) {
             Ok(_) => copied.paths.push(target),
-            Err(_err) if path_exists(&target)? => {}
+            Err(_err) if path_exists(&target)? => {
+                ensure_safe_resource_target(dst, relative, false, language)?;
+                validate_existing_image_resource(
+                    path,
+                    &target,
+                    relative,
+                    language,
+                    referenced_image_files,
+                )?;
+            }
             Err(err) => {
                 return Err(anyhow!(err.error)
                     .context(format!(
@@ -3040,6 +3123,95 @@ fn copy_dir_missing(src: &Path, dst: &Path) -> Result<ImportedResourceFiles> {
     }
 
     Ok(copied)
+}
+
+/// Checks every existing destination component and creates missing directories without following symlinks.
+fn ensure_safe_resource_target(
+    root: &Path,
+    relative: &Path,
+    create_directories: bool,
+    language: crate::settings::Language,
+) -> Result<()> {
+    let components = relative.components().collect::<Vec<_>>();
+    if components.is_empty()
+        || components
+            .iter()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return app_error(crate::i18n::commands::label(
+            language,
+            crate::i18n::commands::Key::BackupResourcePathInvalid,
+        ));
+    }
+
+    let mut current = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let is_leaf = index + 1 == components.len();
+        let is_directory = !is_leaf;
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && is_directory
+                    && create_directories =>
+            {
+                fs::create_dir(&current)
+                    .or_else(|create_error| {
+                        if create_error.kind() == std::io::ErrorKind::AlreadyExists {
+                            Ok(())
+                        } else {
+                            Err(create_error)
+                        }
+                    })
+                    .map_err(anyhow::Error::new)?;
+                fs::symlink_metadata(&current).map_err(anyhow::Error::new)?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(anyhow::Error::new(error).into()),
+        };
+
+        if metadata.file_type().is_symlink()
+            || (is_directory && !metadata.is_dir())
+            || (!is_directory && !metadata.is_file())
+        {
+            return app_error(crate::i18n::commands::label(
+                language,
+                crate::i18n::commands::Key::BackupResourcePathUnsupported,
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// 同名原图仅在有效且字节完全相同时复用；检查也用于安装期间目标被并发创建的情况。
+fn validate_existing_image_resource(
+    source: &Path,
+    target: &Path,
+    relative: &Path,
+    language: crate::settings::Language,
+    referenced_image_files: &HashSet<String>,
+) -> Result<()> {
+    let Some(file_name) = clipboard_image_resource_file_name(relative) else {
+        return Ok(());
+    };
+    if !is_referenced_origin_image_resource(relative, referenced_image_files) {
+        return Ok(());
+    }
+
+    let target_bytes = validate_image_resource_file(target, file_name, language)?;
+    let source_bytes = validate_image_resource_file(source, file_name, language)?;
+    if target_bytes != source_bytes {
+        use crate::i18n::commands::{label, Key};
+
+        return app_error(format!(
+            "{} ({file_name})",
+            label(language, Key::BackupImageUnavailable)
+        ));
+    }
+
+    Ok(())
 }
 
 fn emit_clipboard_imported(app: &AppHandle) {
@@ -3133,7 +3305,8 @@ mod tests {
         let temp = tempdir().unwrap();
         let file = temp.path().join("old.ecopastebak");
         let mut payload = b"legacy data".to_vec();
-        let encrypted = encrypt_payload(&mut payload, "test-password").unwrap();
+        let mut encrypted = encrypt_payload(&mut payload, "test-password").unwrap();
+        encrypted.header.format_version = MIN_SUPPORTED_FORMAT_VERSION;
         let mut bytes = Vec::new();
         write_header(&mut bytes, &encrypted.header).unwrap();
         assert!(bytes.starts_with(b"ECOPASTEBAK1"));
@@ -3154,6 +3327,7 @@ mod tests {
     fn encrypted_payload_header_round_trips() {
         let mut payload = b"hello".to_vec();
         let encrypted = encrypt_payload(&mut payload, "password-123").unwrap();
+        assert_eq!(encrypted.header.format_version, FORMAT_VERSION);
         let mut bytes = Vec::new();
         write_header(&mut bytes, &encrypted.header).unwrap();
         bytes.extend_from_slice(&encrypted.ciphertext);
@@ -3164,6 +3338,51 @@ mod tests {
             inspect_backup_reader(&mut cursor).unwrap(),
             BackupContainerMode::Encrypted
         );
+
+        let file = NamedTempFile::new().unwrap();
+        fs::write(file.path(), cursor.into_inner()).unwrap();
+        assert_eq!(
+            read_backup_payload(file.path(), Some("password-123")).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[test]
+    fn backup_format_versions_accept_v1_and_v2_and_reject_unsupported_versions() {
+        assert_eq!(FORMAT_VERSION, 2);
+
+        for version in MIN_SUPPORTED_FORMAT_VERSION..=FORMAT_VERSION {
+            let manifest = serde_json::json!({ "formatVersion": version });
+            validate_manifest_format_version(&manifest).unwrap();
+
+            let header = ContainerHeader {
+                format_version: version,
+                mode: BackupContainerMode::Encrypted,
+                kdf: None,
+                cipher: None,
+            };
+            let mut bytes = Vec::new();
+            write_header(&mut bytes, &header).unwrap();
+            assert_eq!(
+                inspect_backup_reader(&mut Cursor::new(bytes)).unwrap(),
+                BackupContainerMode::Encrypted
+            );
+        }
+
+        for version in [0, u64::from(FORMAT_VERSION) + 1] {
+            let manifest = serde_json::json!({ "formatVersion": version });
+            assert!(validate_manifest_format_version(&manifest).is_err());
+
+            let header = ContainerHeader {
+                format_version: u16::try_from(version).unwrap(),
+                mode: BackupContainerMode::Encrypted,
+                kdf: None,
+                cipher: None,
+            };
+            let mut bytes = Vec::new();
+            write_header(&mut bytes, &header).unwrap();
+            assert!(inspect_backup_reader(&mut Cursor::new(bytes)).is_err());
+        }
     }
 
     #[test]
@@ -3346,7 +3565,12 @@ mod tests {
         let result = (|| -> Result<()> {
             let staged_database = stage_file(&source_database, &database)?;
             let _database_guard = install_staged_path(staged_database.path(), &database)?;
-            let staged_resources = stage_directory(&source_resources, &resources)?;
+            let staged_resources = stage_directory(
+                &source_resources,
+                &resources,
+                crate::settings::Language::ZhCN,
+                &HashSet::new(),
+            )?;
             let _resources_guard = install_staged_path(staged_resources.path(), &resources)?;
             assert_eq!(fs::read(&database).unwrap(), b"new database");
             assert_eq!(fs::read(resources.join("image.png")).unwrap(), b"new image");
@@ -3464,7 +3688,13 @@ mod tests {
         fs::write(destination.join("images/existing.png"), b"current").unwrap();
 
         {
-            let imported = copy_dir_missing(&source, &destination).unwrap();
+            let imported = copy_dir_missing(
+                &source,
+                &destination,
+                crate::settings::Language::ZhCN,
+                &HashSet::new(),
+            )
+            .unwrap();
             assert_eq!(imported.paths.len(), 1);
             assert_eq!(
                 fs::read(destination.join("images/existing.png")).unwrap(),
@@ -3473,7 +3703,13 @@ mod tests {
         }
         assert!(!destination.join("images/new.png").exists());
 
-        let imported = copy_dir_missing(&source, &destination).unwrap();
+        let imported = copy_dir_missing(
+            &source,
+            &destination,
+            crate::settings::Language::ZhCN,
+            &HashSet::new(),
+        )
+        .unwrap();
         assert_eq!(imported.commit(), 1);
         assert_eq!(
             fs::read(destination.join("images/new.png")).unwrap(),
@@ -3491,7 +3727,13 @@ mod tests {
         fs::create_dir_all(source.join("new")).unwrap();
         fs::write(source.join("new/item.bin"), b"new").unwrap();
 
-        let staging = stage_directory(&source, &target).unwrap();
+        let staging = stage_directory(
+            &source,
+            &target,
+            crate::settings::Language::ZhCN,
+            &HashSet::new(),
+        )
+        .unwrap();
         let mut replacement = install_staged_path(staging.path(), &target).unwrap();
         assert!(target.join("new/item.bin").exists());
         assert!(!target.join("old/item.bin").exists());
@@ -3502,7 +3744,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_image_validation_rejects_paths_and_missing_resources() {
+    fn backup_image_validation_rejects_paths_and_invalid_images() {
         let temp = tempdir().unwrap();
         let resources = temp.path();
         let hash = "a".repeat(64);
@@ -3539,15 +3781,370 @@ mod tests {
             assert!(!message.contains(resources.to_string_lossy().as_ref()));
         }
 
+        let invalid_png = b"png";
+        let invalid_name = format!("{}.png", blake3::hash(invalid_png).to_hex());
         let origin = resources
-            .join("clipboard-images")
-            .join("origin")
+            .join("clipboard-images/origin")
+            .join(&invalid_name[..2]);
+        fs::create_dir_all(&origin).unwrap();
+        fs::write(origin.join(&invalid_name), invalid_png).unwrap();
+        let invalid_error = validate_snapshot_image_resources(
+            resources,
+            std::slice::from_ref(&invalid_name),
+            crate::settings::Language::ZhCN,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(invalid_error.contains(&invalid_name));
+        assert!(invalid_error.contains("不可读"));
+
+        fs::remove_file(origin.join(&invalid_name)).unwrap();
+        let png = valid_test_png();
+        let valid_name = format!("{}.png", blake3::hash(&png).to_hex());
+        let valid_origin = resources
+            .join("clipboard-images/origin")
+            .join(&valid_name[..2]);
+        fs::create_dir_all(&valid_origin).unwrap();
+        fs::write(valid_origin.join(&valid_name), &png).unwrap();
+        fs::write(
+            resources.join("clipboard-images/origin/Thumbs.db"),
+            b"unreferenced Windows metadata",
+        )
+        .unwrap();
+        fs::write(
+            valid_origin.join("desktop.ini"),
+            b"unreferenced Windows metadata",
+        )
+        .unwrap();
+        fs::write(valid_origin.join("unrelated.png"), b"unreferenced resource").unwrap();
+
+        validate_snapshot_image_resources(
+            resources,
+            std::slice::from_ref(&valid_name),
+            crate::settings::Language::ZhCN,
+        )
+        .unwrap();
+
+        let mismatch_temp = tempdir().unwrap();
+        let mismatch_name = format!("{}.png", "0".repeat(64));
+        let mismatch_origin = mismatch_temp
+            .path()
+            .join("clipboard-images/origin")
+            .join(&mismatch_name[..2]);
+        fs::create_dir_all(&mismatch_origin).unwrap();
+        fs::write(mismatch_origin.join(&mismatch_name), &png).unwrap();
+        let mismatch_error = validate_snapshot_image_resources(
+            mismatch_temp.path(),
+            std::slice::from_ref(&mismatch_name),
+            crate::settings::Language::ZhCN,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(mismatch_error.contains(&mismatch_name));
+        assert!(mismatch_error.contains("不可读"));
+    }
+
+    #[test]
+    fn export_filters_unreferenced_and_mis_sharded_origin_files() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("snapshot");
+        let png = valid_test_png();
+        let file_name = format!("{}.png", blake3::hash(&png).to_hex());
+        let shard = &file_name[..2];
+        let correct_origin = source.join("clipboard-images/origin").join(shard);
+        let wrong_origin = source.join("clipboard-images/origin/wrong-shard");
+        fs::create_dir_all(&correct_origin).unwrap();
+        fs::create_dir_all(&wrong_origin).unwrap();
+        fs::write(correct_origin.join(&file_name), &png).unwrap();
+        fs::write(
+            source.join("clipboard-images/origin/Thumbs.db"),
+            b"metadata",
+        )
+        .unwrap();
+        fs::write(correct_origin.join("desktop.ini"), b"metadata").unwrap();
+        fs::write(correct_origin.join("old-unreferenced.png"), b"old resource").unwrap();
+        fs::write(wrong_origin.join(&file_name), &png).unwrap();
+
+        let copied_bytes = copy_resources_for_export(
+            &source,
+            &destination,
+            &HashSet::from([file_name.clone()]),
+            &HashSet::new(),
+            &temp.path().join("backup.recopastebak"),
+        )
+        .unwrap();
+
+        assert_eq!(copied_bytes, png.len() as u64);
+        assert!(destination
+            .join("clipboard-images/origin")
+            .join(shard)
+            .join(&file_name)
+            .exists());
+        assert!(!destination
+            .join("clipboard-images/origin/Thumbs.db")
+            .exists());
+        assert!(!destination
+            .join("clipboard-images/origin")
+            .join(shard)
+            .join("desktop.ini")
+            .exists());
+        assert!(!destination
+            .join("clipboard-images/origin")
+            .join(shard)
+            .join("old-unreferenced.png")
+            .exists());
+        assert!(!destination
+            .join("clipboard-images/origin/wrong-shard")
+            .join(&file_name)
+            .exists());
+        validate_snapshot_image_resources(
+            &destination,
+            std::slice::from_ref(&file_name),
+            crate::settings::Language::ZhCN,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn backup_image_validation_accepts_large_valid_pngs() {
+        let temp = tempdir().unwrap();
+        let resources = temp.path();
+
+        let png = large_test_png(9_000, 9_000);
+        assert!(png.len() < 30 * 1024 * 1024);
+        let file_name = format!("{}.png", blake3::hash(&png).to_hex());
+        let origin = resources
+            .join("clipboard-images/origin")
             .join(&file_name[..2]);
         fs::create_dir_all(&origin).unwrap();
-        fs::write(origin.join(&file_name), b"png").unwrap();
+        fs::write(origin.join(&file_name), png).unwrap();
 
-        validate_snapshot_image_resources(resources, &[file_name], crate::settings::Language::ZhCN)
+        validate_snapshot_image_resources(
+            resources,
+            std::slice::from_ref(&file_name),
+            crate::settings::Language::ZhCN,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn backup_image_validation_accepts_tall_images_with_bounded_allocation() {
+        let temp = tempdir().unwrap();
+        let resources = temp.path();
+        let image = image::RgbaImage::from_pixel(100, 40_000, image::Rgba([10, 20, 30, 255]));
+        let mut encoded = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut encoded, image::ImageFormat::Png)
             .unwrap();
+        let png = encoded.into_inner();
+        let file_name = format!("{}.png", blake3::hash(&png).to_hex());
+        let origin = resources
+            .join("clipboard-images/origin")
+            .join(&file_name[..2]);
+        fs::create_dir_all(&origin).unwrap();
+        fs::write(origin.join(&file_name), png).unwrap();
+
+        validate_snapshot_image_resources(
+            resources,
+            std::slice::from_ref(&file_name),
+            crate::settings::Language::ZhCN,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn merge_rejects_corrupt_existing_image_with_same_name() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("resources");
+        let png = valid_test_png();
+        let file_name = format!("{}.png", blake3::hash(&png).to_hex());
+        let relative = Path::new("clipboard-images")
+            .join("origin")
+            .join(&file_name[..2])
+            .join(&file_name);
+        let source_image = source.join(&relative);
+        let target_image = destination.join(&relative);
+        fs::create_dir_all(source_image.parent().unwrap()).unwrap();
+        fs::create_dir_all(target_image.parent().unwrap()).unwrap();
+        fs::write(&source_image, &png).unwrap();
+        fs::write(&target_image, b"corrupt image").unwrap();
+
+        let error = copy_dir_missing(
+            &source,
+            &destination,
+            crate::settings::Language::ZhCN,
+            &HashSet::from([file_name.clone()]),
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains(&file_name), "{error}");
+        assert!(error.contains("不可读"), "{error}");
+        assert_eq!(fs::read(target_image).unwrap(), b"corrupt image");
+    }
+
+    #[test]
+    fn merge_ignores_unreferenced_origin_files_already_at_destination() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("resources");
+        let png = valid_test_png();
+        let old_name = format!("{}.png", blake3::hash(&png).to_hex());
+        let relative = Path::new("clipboard-images")
+            .join("origin")
+            .join(&old_name[..2])
+            .join(&old_name);
+        let source_image = source.join(&relative);
+        let target_image = destination.join(&relative);
+        fs::create_dir_all(source_image.parent().unwrap()).unwrap();
+        fs::create_dir_all(target_image.parent().unwrap()).unwrap();
+        fs::write(source_image, b"stale unreferenced image").unwrap();
+        fs::write(&target_image, b"existing unrelated resource").unwrap();
+        fs::write(
+            source.join("clipboard-images/origin/Thumbs.db"),
+            b"Windows metadata",
+        )
+        .unwrap();
+
+        let imported = copy_dir_missing(
+            &source,
+            &destination,
+            crate::settings::Language::ZhCN,
+            &HashSet::new(),
+        )
+        .unwrap();
+
+        assert_eq!(imported.paths.len(), 0);
+        assert!(!destination
+            .join("clipboard-images/origin/Thumbs.db")
+            .exists());
+        assert_eq!(
+            fs::read(target_image).unwrap(),
+            b"existing unrelated resource"
+        );
+    }
+
+    #[test]
+    fn merge_discards_untrusted_thumbnail_cache_files() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("resources");
+        let thumbnail = source.join("clipboard-images/thumbnails/ab/thumbnail.png");
+        fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+        fs::write(&thumbnail, b"invalid thumbnail data").unwrap();
+
+        let imported = copy_dir_missing(
+            &source,
+            &destination,
+            crate::settings::Language::ZhCN,
+            &HashSet::new(),
+        )
+        .unwrap();
+
+        assert_eq!(imported.paths.len(), 0);
+        assert!(!destination.join("clipboard-images/thumbnails").exists());
+    }
+
+    #[test]
+    fn overwrite_staging_filters_image_resources_like_merge_import() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let destination = temp.path().join("resources");
+        let png = valid_test_png();
+        let file_name = format!("{}.png", blake3::hash(&png).to_hex());
+        let shard = &file_name[..2];
+        let origin = source.join("clipboard-images/origin").join(shard);
+        let wrong_shard = if shard == "ff" { "ee" } else { "ff" };
+        let wrong_origin = source.join("clipboard-images/origin").join(wrong_shard);
+        let thumbnail = source
+            .join("clipboard-images/thumbnails")
+            .join(shard)
+            .join(&file_name);
+        fs::create_dir_all(&origin).unwrap();
+        fs::create_dir_all(&wrong_origin).unwrap();
+        fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+        fs::write(origin.join(&file_name), &png).unwrap();
+        fs::write(wrong_origin.join(&file_name), &png).unwrap();
+        fs::write(origin.join(format!("{}.png", "a".repeat(64))), b"orphan").unwrap();
+        fs::write(&thumbnail, b"thumbnail cache").unwrap();
+        fs::create_dir_all(source.join("other-cache")).unwrap();
+        fs::write(source.join("other-cache/icon.bin"), b"other resource").unwrap();
+
+        let staging = stage_directory(
+            &source,
+            &destination,
+            crate::settings::Language::ZhCN,
+            &HashSet::from([file_name.clone()]),
+        )
+        .unwrap();
+        let staged = staging.path();
+
+        assert!(staged
+            .join("clipboard-images/origin")
+            .join(shard)
+            .join(&file_name)
+            .exists());
+        assert!(!staged
+            .join("clipboard-images/origin")
+            .join(wrong_shard)
+            .join(&file_name)
+            .exists());
+        assert!(!staged
+            .join("clipboard-images/origin")
+            .join(shard)
+            .join(format!("{}.png", "a".repeat(64)))
+            .exists());
+        assert!(!staged.join("clipboard-images/thumbnails").exists());
+        assert_eq!(
+            fs::read(staged.join("other-cache/icon.bin")).unwrap(),
+            b"other resource"
+        );
+    }
+
+    #[test]
+    fn discard_thumbnail_cache_preserves_original_images() {
+        let temp = tempdir().unwrap();
+        let resources = temp.path().join("resources");
+        let origin = resources.join("clipboard-images/origin/ab/image.png");
+        let thumbnail = resources.join("clipboard-images/thumbnails/ab/image.png");
+        fs::create_dir_all(origin.parent().unwrap()).unwrap();
+        fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+        fs::write(&origin, b"original image").unwrap();
+        fs::write(&thumbnail, b"untrusted thumbnail").unwrap();
+
+        discard_thumbnail_cache(&resources).unwrap();
+
+        assert_eq!(fs::read(origin).unwrap(), b"original image");
+        assert!(!thumbnail.exists());
+    }
+
+    fn valid_test_png() -> Vec<u8> {
+        let mut encoded = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(1, 1)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        encoded.into_inner()
+    }
+
+    fn large_test_png(width: u32, height: u32) -> Vec<u8> {
+        let mut encoded = Cursor::new(Vec::new());
+        let mut encoder = png::Encoder::new(&mut encoded, width, height);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_depth(png::BitDepth::One);
+        encoder.set_palette(vec![0, 0, 0, 255, 255, 255]);
+        encoder.set_trns(vec![0, 255]);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().unwrap();
+        let row = vec![0; width.div_ceil(8) as usize];
+        let mut stream = writer.stream_writer().unwrap();
+        for _ in 0..height {
+            stream.write_all(&row).unwrap();
+        }
+        stream.finish().unwrap();
+        writer.finish().unwrap();
+        encoded.into_inner()
     }
 
     #[test]
@@ -3581,18 +4178,26 @@ mod tests {
         let temp = tempdir().unwrap();
         let source = temp.path().join("source");
         let destination = temp.path().join("snapshot");
-        let sensitive_dir = source.join("clipboard-images/origin/se");
-        let regular_dir = source.join("clipboard-images/origin/re");
+        let sensitive_bytes = b"secret-image";
+        let regular_bytes = b"regular-image";
+        let sensitive_name = format!("{}.png", blake3::hash(sensitive_bytes).to_hex());
+        let regular_name = format!("{}.png", blake3::hash(regular_bytes).to_hex());
+        let sensitive_dir = source
+            .join("clipboard-images/origin")
+            .join(&sensitive_name[..2]);
+        let regular_dir = source
+            .join("clipboard-images/origin")
+            .join(&regular_name[..2]);
         fs::create_dir_all(&sensitive_dir).unwrap();
         fs::create_dir_all(&regular_dir).unwrap();
-        fs::write(sensitive_dir.join("secret.png"), b"secret-image").unwrap();
-        fs::write(regular_dir.join("regular.png"), b"regular-image").unwrap();
+        fs::write(sensitive_dir.join(&sensitive_name), sensitive_bytes).unwrap();
+        fs::write(regular_dir.join(&regular_name), regular_bytes).unwrap();
 
-        let excluded = HashSet::from(["secret.png".to_owned()]);
+        let excluded = HashSet::from([sensitive_name.clone()]);
         let copied_bytes = copy_resources_for_export(
             &source,
             &destination,
-            &HashSet::from(["regular.png".to_owned()]),
+            &HashSet::from([regular_name.clone()]),
             &excluded,
             &temp.path().join("backup.recopastebak"),
         )
@@ -3600,10 +4205,14 @@ mod tests {
 
         assert_eq!(copied_bytes, b"regular-image".len() as u64);
         assert!(!destination
-            .join("clipboard-images/origin/se/secret.png")
+            .join("clipboard-images/origin")
+            .join(&sensitive_name[..2])
+            .join(&sensitive_name)
             .exists());
         assert!(destination
-            .join("clipboard-images/origin/re/regular.png")
+            .join("clipboard-images/origin")
+            .join(&regular_name[..2])
+            .join(&regular_name)
             .exists());
     }
 
@@ -3689,23 +4298,54 @@ mod tests {
         let root = temp.path();
         let resources = root.join("resources");
         fs::create_dir_all(resources.join("clipboard-images/origin")).unwrap();
-        fs::create_dir_all(resources.join("clipboard-images/origin/se")).unwrap();
         fs::create_dir_all(resources.join("clipboard-images/thumbnails/se")).unwrap();
+        let regular_name = format!("{}.png", blake3::hash(b"image").to_hex());
+        let sensitive_name = format!("{}.png", blake3::hash(b"sensitive image").to_hex());
+        fs::create_dir_all(
+            resources
+                .join("clipboard-images/origin")
+                .join(&regular_name[..2]),
+        )
+        .unwrap();
+        fs::create_dir_all(
+            resources
+                .join("clipboard-images/origin")
+                .join(&sensitive_name[..2]),
+        )
+        .unwrap();
         fs::write(root.join("clipboard.db"), b"db").unwrap();
         fs::write(root.join("settings.json"), b"{}").unwrap();
         fs::write(root.join("window-state.json"), b"skip").unwrap();
         fs::write(root.join("settings.json.bak"), b"skip").unwrap();
-        fs::write(resources.join("clipboard-images/origin/demo.png"), b"image").unwrap();
         fs::write(
-            resources.join("clipboard-images/origin/se/secret.png"),
+            resources
+                .join("clipboard-images/origin")
+                .join(&regular_name[..2])
+                .join(&regular_name),
+            b"image",
+        )
+        .unwrap();
+        fs::write(
+            resources
+                .join("clipboard-images/origin")
+                .join(&sensitive_name[..2])
+                .join(&sensitive_name),
             b"sensitive image",
         )
         .unwrap();
         fs::write(
-            resources.join("clipboard-images/thumbnails/se/secret.png"),
+            resources
+                .join("clipboard-images/thumbnails/se")
+                .join(&sensitive_name),
             b"sensitive thumbnail",
         )
         .unwrap();
+        let regular_thumbnail = resources
+            .join("clipboard-images/thumbnails")
+            .join(&regular_name[..2])
+            .join(&regular_name);
+        fs::create_dir_all(regular_thumbnail.parent().unwrap()).unwrap();
+        fs::write(&regular_thumbnail, b"corrupt regular thumbnail").unwrap();
 
         let payload = root.join("payload.zip");
         let target = root.join("backup.recopastebak");
@@ -3714,7 +4354,7 @@ mod tests {
             app_name: "RecoPaste".to_owned(),
             app_version: "0.0.0".to_owned(),
             exported_at: Utc::now(),
-            platform: "macos".to_owned(),
+            platform: "windows".to_owned(),
             encryption: ManifestEncryption::None,
             item_count: 1,
             text_count: 1,
@@ -3722,9 +4362,9 @@ mod tests {
             files_count: 0,
             resource_bytes: 5,
         };
-        let excluded_sensitive_image_files = HashSet::from(["secret.png".to_owned()]);
+        let excluded_sensitive_image_files = HashSet::from([sensitive_name]);
         let resource_snapshot = root.join("resource-snapshot");
-        let included_images = HashSet::from(["demo.png".to_owned()]);
+        let included_images = HashSet::from([regular_name.clone()]);
         let resource_bytes = copy_resources_for_export(
             &resources,
             &resource_snapshot,
@@ -3760,10 +4400,14 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "config/settings.json",
-                "db/clipboard.db",
-                "manifest.json",
-                "resources/clipboard-images/origin/demo.png",
+                "config/settings.json".to_owned(),
+                "db/clipboard.db".to_owned(),
+                "manifest.json".to_owned(),
+                format!(
+                    "resources/clipboard-images/origin/{}/{}",
+                    &regular_name[..2],
+                    regular_name
+                ),
             ]
         );
     }
@@ -3867,7 +4511,7 @@ mod tests {
             is_favorite: false,
             is_pinned: false,
             is_sensitive: true,
-            platform: Platform::Macos,
+            platform: Platform::Windows,
             note: None,
             created_at: ts,
             updated_at: ts,

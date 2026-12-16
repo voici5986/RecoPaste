@@ -32,14 +32,12 @@ enum DragPayload {
 /// 把指定条目作为 OS drag 拖出剪贴板窗口。
 ///
 /// 支持 kind：
-/// - Files：从 `content` 按 `\n` 切出路径列表，过滤已删除项。
+/// - Files：从 `content` 解码路径列表，过滤已删除项。
 /// - Image：从 `ImageStore` 解析 `<hash>.png` 绝对路径，作为单文件 drag。
-/// - Text：纯文本（`public.utf8-plain-text` / `CF_UNICODETEXT`）。
+/// - Text：纯文本（`CF_UNICODETEXT`）。
 ///
-/// 平台差异（共用）：
-/// - macOS：`beginDraggingSession` 必须主线程；用 `run_on_main_thread` fire-and-forget。
-/// - Windows：`DoDragDrop` 必须在拥有窗口的线程（= Tauri 主线程）跑，否则 `QueryContinueDrag`
-///   立刻 `DRAGDROP_S_CANCEL`；这里用 `run_on_main_thread` + `mpsc` 同步等待。
+/// `DoDragDrop` 必须在拥有窗口的线程（= Tauri 主线程）跑，否则 `QueryContinueDrag`
+/// 立刻 `DRAGDROP_S_CANCEL`；这里用 `run_on_main_thread` + `mpsc` 同步等待。
 #[tauri::command]
 pub async fn start_drag_clipboard_item(
     app: AppHandle,
@@ -60,28 +58,14 @@ pub async fn start_drag_clipboard_item(
 
     let preview = build_preview(&item, &payload, &store, &file_icon_store, &pool).await;
 
-    #[cfg(target_os = "macos")]
-    {
-        let window = window.clone();
-        app.run_on_main_thread(move || {
-            if let Err(err) = dispatch_drag(&window, payload, preview) {
-                log::error!("start drag (macos) failed: {err}");
-            }
-        })
-        .map_err(|err| AppError::Clipboard(format!("dispatch to main thread failed: {err}")))?;
-    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(dispatch_drag(&window, payload, preview));
+    })
+    .map_err(|err| AppError::Clipboard(format!("dispatch to main thread failed: {err}")))?;
 
-    #[cfg(target_os = "windows")]
-    {
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.run_on_main_thread(move || {
-            let _ = tx.send(dispatch_drag(&window, payload, preview));
-        })
-        .map_err(|err| AppError::Clipboard(format!("dispatch to main thread failed: {err}")))?;
-
-        rx.recv()
-            .map_err(|err| AppError::Clipboard(format!("drag result channel closed: {err}")))??;
-    }
+    rx.recv()
+        .map_err(|err| AppError::Clipboard(format!("drag result channel closed: {err}")))??;
 
     Ok(())
 }
@@ -110,10 +94,8 @@ fn resolve_drag_payload(
 
     match item.kind {
         ClipboardKind::Files => {
-            let paths: Vec<PathBuf> = item
-                .content
-                .split('\n')
-                .filter(|s| !s.is_empty())
+            let paths: Vec<PathBuf> = crate::clipboard::decode_file_paths(&item.content)?
+                .into_iter()
                 .map(PathBuf::from)
                 .filter(|p| p.exists())
                 .collect();
@@ -241,12 +223,5 @@ async fn read_cached_file_icon(
 }
 
 fn current_platform() -> Platform {
-    #[cfg(target_os = "macos")]
-    {
-        Platform::Macos
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Platform::Windows
-    }
+    Platform::Windows
 }

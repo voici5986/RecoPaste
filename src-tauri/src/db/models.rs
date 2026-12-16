@@ -27,6 +27,7 @@ pub enum ClipboardSubKind {
 #[sqlx(rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
+    /// 保留旧数据库与备份中的值；Windows runtime 不再写入此 variant。
     Macos,
     Windows,
 }
@@ -38,7 +39,7 @@ pub struct ClipboardItem {
     pub kind: ClipboardKind,
     pub sub_kind: Option<ClipboardSubKind>,
     pub group_id: Option<String>,
-    /// 复制时的来源应用 id（macOS = bundle id，Windows = 可执行文件绝对路径）；
+    /// 复制时的来源应用 id（Windows 可执行文件绝对路径）；
     /// 监听 / 命令链路若未能取到前台应用则为 `None`。引用 `clipboard_apps(id)`，
     /// 删除应用记录时置 NULL，不会级联删条目。
     pub source_app_id: Option<String>,
@@ -133,8 +134,6 @@ pub enum ClipboardAction {
     OpenLink,
     /// 调起邮件客户端（`sub_kind = email`）。
     SendEmail,
-    /// 在 Finder 中显示（macOS，`sub_kind = path` 或 `kind = files`）。
-    RevealInFinder,
     /// 在资源管理器中显示（Windows，`sub_kind = path` 或 `kind = files`）。
     RevealInExplorer,
     /// 切换收藏（恒在；前端按 `is_favorite` 切「收藏 / 取消收藏」文案）。
@@ -171,7 +170,7 @@ pub enum FilesPreviewKind {
     List,
 }
 
-/// 剪贴板来源应用（macOS bundle id / Windows exe 路径作主键），
+/// 剪贴板来源应用（Windows exe 路径作主键），
 /// 名称与图标按 id 去重共享，单条剪贴板记录通过 `source_app_id` 引用。
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -223,6 +222,8 @@ pub struct ClipboardItemQuery {
     pub sort: ClipboardItemSort,
     pub limit: i64,
     pub offset: i64,
+    /// 是否返回过滤后的精确总数；旧调用未传时保持原有精确计数行为。
+    pub include_total: bool,
 }
 
 /// 列表顶部分组 Tab：UI 概念，与 `ClipboardGroup`（用户自建分组）不同。
@@ -248,18 +249,61 @@ impl Default for ClipboardItemQuery {
             sort: ClipboardItemSort::UpdatedAt,
             limit: 20,
             offset: 0,
+            include_total: true,
         }
     }
 }
 
 /// 列表查询的一页结果：项 + 当前过滤下的总数 + 是否还有下一页。
-/// `total` 让 Footer 等 UI 无需再单独 IPC `count_clipboard_items`，
-/// `has_more` 由 Rust 用 `offset + list.len() < total` 精确计算，
-/// 避免前端用 `len == page_size` 近似（恰好整除时多一次空请求）。
+/// `total` 仅在请求精确计数时返回；`has_more` 始终由 DB lookahead 行计算。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardItemPage {
     pub list: Vec<ClipboardItem>,
-    pub total: i64,
+    pub total: Option<i64>,
     pub has_more: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClipboardApp, Platform};
+    use chrono::DateTime;
+
+    #[test]
+    fn deserializes_legacy_macos_platform_value() {
+        let platform: Platform = serde_json::from_str("\"macos\"").unwrap();
+
+        assert_eq!(platform, Platform::Macos);
+    }
+
+    #[tokio::test]
+    async fn reads_legacy_macos_platform_from_database() {
+        let pool = crate::db::test_support::memory_pool().await;
+        let timestamp = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+
+        sqlx::query(
+            "INSERT INTO clipboard_apps (id, name, icon_file, platform, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind("legacy-app")
+        .bind("Legacy app")
+        .bind(Option::<String>::None)
+        .bind("macos")
+        .bind(timestamp)
+        .bind(timestamp)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let app = sqlx::query_as::<_, ClipboardApp>(
+            "SELECT id, name, icon_file, platform, created_at, updated_at \
+             FROM clipboard_apps WHERE id = ?",
+        )
+        .bind("legacy-app")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(app.platform, Platform::Macos);
+    }
 }

@@ -7,6 +7,9 @@ pub fn label(key: Key) -> &'static str {
         Key::DragImageMissing => "图片文件已不存在",
         Key::BackupImageUnavailable => "图片原件缺失或不可读，请恢复原件或换用完整备份后重试",
         Key::BackupInvalidImageFileName => "备份数据库包含无效的图片文件名",
+        Key::BackupResourceRootInvalid => "备份资源目标根目录不是普通目录",
+        Key::BackupResourcePathInvalid => "备份资源包含无效的目标路径",
+        Key::BackupResourcePathUnsupported => "备份资源目标路径包含不支持的符号链接或文件类型",
         Key::DragTextEmpty => "文本内容为空",
         Key::ExternalUrlUnsupported => "只能打开 http 或 https 开头的链接",
     }

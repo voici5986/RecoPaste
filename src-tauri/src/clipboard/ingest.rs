@@ -34,20 +34,9 @@ fn make_summary(plain: &str) -> Option<String> {
     Some(trimmed.chars().take(SUMMARY_MAX_CHARS).collect())
 }
 
-/// 当前平台标记。仅 macOS / Windows 双平台（见 AGENTS.md），其余 target 不应被编译进来。
+/// 当前平台标记。非 Windows target 在 crate 入口处被拒绝编译。
 fn current_platform() -> Platform {
-    #[cfg(target_os = "macos")]
-    {
-        Platform::Macos
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Platform::Windows
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        compile_error!("RecoPaste only supports macOS and Windows")
-    }
+    Platform::Windows
 }
 
 /// 转换中间产物：决定一条记录的核心字段，其余字段由 [`build_item`] 补齐。
@@ -63,9 +52,9 @@ struct Draft {
     size: Option<i64>,
 }
 
-/// files 列表入库时的 `content`：换行连接的路径串（与去重哈希、FTS 检索单一来源）。
+/// files 列表入库时的 `content`：普通路径沿用换行分隔，含换行路径使用版本化编码。
 fn files_to_content(files: &[String]) -> String {
-    files.join("\n")
+    super::files::encode_file_paths(files)
 }
 
 /// 文本载荷 → 草稿。优先级来自用户配置：
@@ -266,6 +255,14 @@ pub fn build_item_with_settings(
                     "clipboard image skipped because size {} exceeds limit {:?}",
                     image.bytes.len(),
                     capture.max_image_bytes()
+                );
+                return Ok(None);
+            }
+            if !super::image_dimensions_within_decode_limits(image.width, image.height) {
+                log::info!(
+                    "clipboard image skipped because dimensions {}x{} exceed decode limits",
+                    image.width,
+                    image.height
                 );
                 return Ok(None);
             }
@@ -745,6 +742,20 @@ mod tests {
     }
 
     #[test]
+    fn newline_file_paths_keep_file_types_aligned() {
+        let (_d, s) = store();
+        let paths = vec!["/tmp/first\nsecond.txt".to_owned(), "/tmp/other".to_owned()];
+        let payload = ClipboardPayload::Files(paths.clone());
+
+        let item = build_item(&s, &payload).unwrap().unwrap();
+        let decoded = super::super::files::decode_file_paths(&item.content).unwrap();
+        let file_types = item.file_types.unwrap();
+
+        assert_eq!(decoded, paths);
+        assert_eq!(file_types.split(',').count(), decoded.len());
+    }
+
+    #[test]
     fn files_are_not_filtered_by_text_limit() {
         let (_d, s) = store();
         let capture = Capture {
@@ -778,6 +789,18 @@ mod tests {
         );
         // 原图确实落盘。
         assert!(s.origin_path(&item.content).unwrap().exists());
+    }
+
+    #[test]
+    fn default_image_capture_limit_is_30_mb() {
+        let capture = Capture::default();
+
+        assert_eq!(capture.max_image_bytes(), Some(30 * 1024 * 1024));
+        assert!(!exceeds_limit(30 * 1024 * 1024, capture.max_image_bytes()));
+        assert!(exceeds_limit(
+            30 * 1024 * 1024 + 1,
+            capture.max_image_bytes()
+        ));
     }
 
     #[test]
@@ -818,6 +841,23 @@ mod tests {
             .origin_path(&format!("{}.png", blake3::hash(&bytes).to_hex()))
             .unwrap()
             .exists());
+    }
+
+    #[test]
+    fn excessive_decoded_image_size_is_skipped_before_writing_origin() {
+        let (_d, s) = store();
+        let bytes = b"small encoded image".to_vec();
+        let file_name = format!("{}.png", blake3::hash(&bytes).to_hex());
+        let payload = ClipboardPayload::Image(ImagePayload {
+            bytes,
+            width: 16_384,
+            height: 16_384,
+        });
+
+        let item = build_item(&s, &payload).unwrap();
+
+        assert!(item.is_none());
+        assert!(!s.origin_path(&file_name).unwrap().exists());
     }
 
     #[test]

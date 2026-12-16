@@ -1,6 +1,6 @@
 //! 剪贴板读取：基于 [`clipboard_rs`] 的薄封装，产出带类型标记的 [`ClipboardPayload`]。
 //!
-//! [`clipboard_rs`] 已内置 macOS（`NSPasteboard`）/ Windows 的平台读取，
+//! [`clipboard_rs`] 已内置 Windows 的平台读取，
 //! 这里只负责按用户设置的优先级归类，并过滤掉空内容。
 //!
 //! 图片读取走「PNG 直通优先」：源本身是 PNG 时直取原始字节、从头部解析尺寸（零解码/编码）；
@@ -118,11 +118,15 @@ impl ClipboardReader {
     /// 快路径：剪贴板原生就带 PNG（浏览器复制图片等）时，直接取原始 PNG 字节，
     /// 宽高从 PNG 头（IHDR）解析——全程零图像解码/编码。
     ///
-    /// 慢路径回退：源是 TIFF（macOS 截图/多数 App）/ DIB（Windows）等非 PNG 时，
+    /// 慢路径回退：源是 DIB 等非 PNG 时，
     /// 交给 [`clipboard_rs`] 解码再编码为 PNG（存储格式恒为 PNG，这次转码无法避免）。
     fn read_image(&self) -> Result<Option<ImagePayload>> {
         if let Ok(bytes) = self.ctx.get_buffer(PNG_FORMAT) {
             if let Some((width, height)) = png_dimensions(&bytes) {
+                if !super::image_dimensions_within_decode_limits(width, height) {
+                    return Ok(None);
+                }
+
                 return Ok(Some(ImagePayload {
                     bytes,
                     width,
@@ -134,7 +138,7 @@ impl ClipboardReader {
 
         let image = self.ctx.get_image().map_err(clip_err)?;
         let (width, height) = image.get_size();
-        if width == 0 || height == 0 {
+        if !super::image_dimensions_within_decode_limits(width, height) {
             return Ok(None);
         }
 
@@ -152,9 +156,6 @@ impl ClipboardReader {
 }
 
 /// 平台剪贴板里 PNG 的原始格式标识符，用于 `get_buffer` 直取原始字节。
-#[cfg(target_os = "macos")]
-const PNG_FORMAT: &str = "public.png";
-#[cfg(target_os = "windows")]
 const PNG_FORMAT: &str = "PNG";
 
 /// 从 PNG 字节解析宽高（不解码像素）。

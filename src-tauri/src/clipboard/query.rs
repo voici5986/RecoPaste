@@ -74,7 +74,7 @@ pub struct ClipboardPreviewFileEntry {
     pub icon_path: Option<String>,
 }
 
-/// 查询一页记录并组装列表 DTO、图标路径和缩略图预热任务。
+/// 查询一页记录并组装列表 DTO 与图标路径。DB 已在 enrichment 前剔除 lookahead 行。
 pub(crate) async fn list_clipboard_items(
     pool: &SqlitePool,
     image_store: &ImageStore,
@@ -84,7 +84,7 @@ pub(crate) async fn list_clipboard_items(
     file_entry_limit: usize,
     redact_sensitive: bool,
 ) -> Result<ClipboardItemPage> {
-    let (mut items, total) = crate::db::items::query_items_page(pool, query).await?;
+    let (mut items, total, has_more) = crate::db::items::query_items_page(pool, query).await?;
     let now = Local::now();
 
     for item in &mut items {
@@ -100,7 +100,6 @@ pub(crate) async fn list_clipboard_items(
         item.available_actions = compute_available_actions(item);
     }
 
-    let has_more = query.offset + (items.len() as i64) < total;
     Ok(ClipboardItemPage {
         list: items,
         total,
@@ -221,7 +220,7 @@ pub(crate) async fn build_clipboard_preview_payload(
             image_path = Some(path_to_string(&path, "image path")?);
         }
         ClipboardKind::Files => {
-            total_files = count_file_paths(&item.content);
+            total_files = count_file_paths(&item.content)?;
             files = build_preview_file_entries(pool, file_icon_store, &item).await?;
         }
     }
@@ -439,9 +438,7 @@ fn file_icon_cache_key(
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("");
-    if (cfg!(target_os = "macos") && extension == "app")
-        || (cfg!(target_os = "windows") && extension == "exe")
-    {
+    if extension.eq_ignore_ascii_case("exe") {
         return path.to_string_lossy().to_string();
     }
     if extension.is_empty() {
@@ -456,11 +453,7 @@ fn file_icon_cache_key(
 }
 
 fn current_platform() -> Platform {
-    if cfg!(target_os = "macos") {
-        Platform::Macos
-    } else {
-        Platform::Windows
-    }
+    Platform::Windows
 }
 
 async fn attach_file_entries(
@@ -475,10 +468,10 @@ async fn attach_file_entries(
     for item in items.iter() {
         let start = requests.len();
         if item.kind == ClipboardKind::Files {
-            let paths = file_paths(&item.content, limit);
-            for (index, path) in paths.into_iter().enumerate() {
+            let paths = file_paths(&item.content, limit)?;
+            for (index, path) in paths.iter().enumerate() {
                 requests.push(FileIconRequest {
-                    path: path.to_owned(),
+                    path: path.clone(),
                     file_types: item.file_types.clone(),
                     index,
                 });
@@ -493,7 +486,7 @@ async fn attach_file_entries(
             continue;
         }
 
-        let paths = file_paths(&item.content, limit);
+        let paths = file_paths(&item.content, limit)?;
         let types = item
             .file_types
             .as_deref()
@@ -505,7 +498,7 @@ async fn attach_file_entries(
             let icon = &resolved[range.start + offset];
             let is_dir = types.get(offset).copied() == Some("d");
             entries.push(FileEntry {
-                path: (*path).to_owned(),
+                path: path.clone(),
                 name: file_name(path),
                 is_dir,
                 is_image: !is_dir && is_image_path(path),
@@ -528,12 +521,12 @@ async fn build_preview_file_entries(
     store: &FileIconStore,
     item: &ClipboardItem,
 ) -> Result<Vec<ClipboardPreviewFileEntry>> {
-    let paths = file_paths(&item.content, PREVIEW_FILE_ENTRY_LIMIT);
+    let paths = file_paths(&item.content, PREVIEW_FILE_ENTRY_LIMIT)?;
     let requests = paths
         .iter()
         .enumerate()
         .map(|(index, path)| FileIconRequest {
-            path: (*path).to_owned(),
+            path: path.clone(),
             file_types: item.file_types.clone(),
             index,
         })
@@ -555,7 +548,7 @@ async fn build_preview_file_entries(
                 .is_dir
                 .unwrap_or_else(|| types.get(index).copied() == Some("d"));
             ClipboardPreviewFileEntry {
-                path: (*path).to_owned(),
+                path: path.clone(),
                 name: file_name(path),
                 is_dir,
                 is_image: !is_dir && is_image_path(path),
@@ -567,12 +560,11 @@ async fn build_preview_file_entries(
         .collect())
 }
 
-fn file_paths(content: &str, limit: usize) -> Vec<&str> {
-    content
-        .split('\n')
-        .filter(|path| !path.is_empty())
+fn file_paths(content: &str, limit: usize) -> Result<Vec<String>> {
+    Ok(crate::clipboard::decode_file_paths(content)?
+        .into_iter()
         .take(limit)
-        .collect()
+        .collect())
 }
 
 fn file_name(path: &str) -> String {
@@ -583,8 +575,8 @@ fn file_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
-fn count_file_paths(content: &str) -> usize {
-    content.split('\n').filter(|path| !path.is_empty()).count()
+fn count_file_paths(content: &str) -> Result<usize> {
+    Ok(crate::clipboard::decode_file_paths(content)?.len())
 }
 
 fn attach_image_thumbnail_path(store: &ImageStore, item: &mut ClipboardItem) -> Result<()> {
@@ -598,25 +590,12 @@ fn attach_image_thumbnail_path(store: &ImageStore, item: &mut ClipboardItem) -> 
 
     let file_name = item.content.clone();
     let thumb_path = store.thumbnail_path(&file_name)?;
-    let thumb_exists = thumb_path.exists();
-    let immediate_path = if thumb_exists {
-        thumb_path
-    } else {
-        store.origin_path(&file_name)?
-    };
-    item.image_thumbnail_path = immediate_path.to_str().map(str::to_owned);
-
-    if !thumb_exists {
-        let store = store.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if let Err(err) = store.ensure_thumbnail(&file_name) {
-                log::warn!(
-                    "ensure image thumbnail failed for {file_name:?}: {}",
-                    crate::core::logging::root_cause(&err)
-                );
-            }
-        });
-    }
+    item.image_thumbnail_path =
+        if std::fs::symlink_metadata(&thumb_path).is_ok_and(|metadata| metadata.is_file()) {
+            thumb_path.to_str().map(str::to_owned)
+        } else {
+            None
+        };
     Ok(())
 }
 
@@ -727,9 +706,6 @@ pub(crate) fn compute_available_actions(item: &ClipboardItem) -> Vec<ClipboardAc
     let can_reveal =
         item.kind == ClipboardKind::Files || item.sub_kind == Some(ClipboardSubKind::Path);
     if can_reveal {
-        #[cfg(target_os = "macos")]
-        actions.push(ClipboardAction::RevealInFinder);
-        #[cfg(target_os = "windows")]
         actions.push(ClipboardAction::RevealInExplorer);
     }
     actions.push(ClipboardAction::ToggleFavorite);
@@ -770,6 +746,33 @@ fn path_to_string(path: &Path, label: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_list_and_total_decode_versioned_and_legacy_content() {
+        let encoded = crate::clipboard::encode_file_paths(&[
+            "/tmp/first\nsecond.txt".to_owned(),
+            "/tmp/other".to_owned(),
+        ]);
+
+        assert_eq!(
+            file_paths(&encoded, 1).unwrap(),
+            vec!["/tmp/first\nsecond.txt"]
+        );
+        assert_eq!(count_file_paths(&encoded).unwrap(), 2);
+        assert_eq!(
+            file_paths("/tmp/first\n/tmp/other", 64).unwrap(),
+            vec!["/tmp/first", "/tmp/other"]
+        );
+        assert_eq!(count_file_paths("/tmp/first\n/tmp/other").unwrap(), 2);
+    }
+
+    #[test]
+    fn file_list_reports_broken_versioned_content() {
+        let content = "\0recopaste-files-v1\0[broken";
+
+        assert!(file_paths(content, 64).is_err());
+        assert!(count_file_paths(content).is_err());
+    }
 
     #[tokio::test]
     async fn merge_repairs_changed_icon_hash_without_persisting_running_apps() {

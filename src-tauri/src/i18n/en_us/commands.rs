@@ -11,6 +11,13 @@ pub fn label(key: Key) -> &'static str {
         Key::BackupInvalidImageFileName => {
             "The backup database contains an invalid image file name"
         }
+        Key::BackupResourceRootInvalid => "The backup resource root is not a regular directory",
+        Key::BackupResourcePathInvalid => {
+            "The backup contains an invalid resource destination path"
+        }
+        Key::BackupResourcePathUnsupported => {
+            "The backup resource destination contains an unsupported symlink or file type"
+        }
         Key::DragTextEmpty => "Text content is empty",
         Key::ExternalUrlUnsupported => "Only links starting with http or https can be opened",
     }

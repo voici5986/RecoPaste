@@ -1,7 +1,7 @@
 //! OS 级剪贴板监听：把 [`clipboard_rs`] 的 watcher 接到「读取 → 去重入库 → emit」闭环。
 //!
-//! [`clipboard_rs`] 内部已实现 macOS（`NSPasteboard.changeCount` 轮询）/ Windows
-//! （`AddClipboardFormatListener` → `WM_CLIPBOARDUPDATE`）的平台监听，这里不重复造。
+//! [`clipboard_rs`] 内部已实现 Windows（`AddClipboardFormatListener` →
+//! `WM_CLIPBOARDUPDATE`）的平台监听，这里不重复造。
 //!
 //! 线程模型：`ClipboardWatcherContext::start_watch()` 是阻塞调用，故整个监听跑在独立
 //! `std::thread` 上。`ClipboardContext` 等平台句柄**在该线程内构造**，不跨线程移动，
@@ -35,9 +35,7 @@ use crate::settings::SettingsStore;
 /// 剪贴板更新事件名。前端监听此事件后增量刷新 / 重新拉取列表。
 pub use crate::core::events::CLIPBOARD_UPDATED_EVENT;
 
-/// macOS 轮询 `changeCount` 的间隔。上游 clipboard-rs 默认 500ms，对复制响应（尤其图片）
-/// 偏慢；我们 fork 出 `new_with_interval` 后调到 120ms，跟手且 CPU 开销可忽略。
-/// Windows 走事件驱动（`WM_CLIPBOARDUPDATE`），此值被忽略。
+/// Windows 监听使用系统事件；该间隔由 `clipboard-rs` 的 watcher API 接收。
 const CLIPBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
 const INGEST_QUEUE_CAPACITY: usize = 128;
 
@@ -62,6 +60,11 @@ fn read_with_retry<T, E>(
         result = read();
     }
     result
+}
+
+/// Blocks the dedicated watcher thread until the bounded ingest queue accepts the job.
+fn send_to_ingest_queue<T>(queue: &mpsc::Sender<T>, job: T) -> Result<(), T> {
+    queue.blocking_send(job).map_err(|error| error.0)
 }
 
 /// 监听暂停开关。托盘菜单「停止监听」翻转，handler 早返回跳过整条入库链路。
@@ -511,7 +514,7 @@ fn spawn_watch_thread(app: AppHandle, dependencies: WatcherDependencies) {
 }
 
 /// Serializes persistence behind a bounded queue so clipboard bursts cannot create unlimited
-/// detached database tasks. A full queue drops the newest item after logging the backpressure.
+/// detached database tasks. A full queue applies backpressure on the dedicated watcher thread.
 fn spawn_ingest_worker(app: AppHandle, mut jobs: mpsc::Receiver<IngestJob>) {
     let supervisor = app
         .state::<crate::core::supervisor::AppSupervisor>()
@@ -524,6 +527,8 @@ fn spawn_ingest_worker(app: AppHandle, mut jobs: mpsc::Receiver<IngestJob>) {
             let Some(job) =
                 crate::core::supervisor::race_cancelled(&mut shutdown, jobs.recv()).await
             else {
+                // Keep receiving after cancellation: this frees capacity for any watcher callback
+                // blocked in `blocking_send`, then waits for the watcher to drop its sender.
                 while let Some(job) = jobs.recv().await {
                     persist_ingest_job(&app, job).await;
                 }
@@ -548,7 +553,64 @@ async fn persist_ingest_job(app: &AppHandle, job: IngestJob) {
     let pool = app.state::<crate::db::DatabaseState>().pool().await;
     if let Err(err) = persist_and_notify(app, &pool, &item, source_app.as_ref()).await {
         log::error!("clipboard watcher: persist failed: {err}");
+        if item.kind == crate::db::models::ClipboardKind::Image {
+            // Another queued job may reference the same content-addressed image and persist later.
+            log::warn!(
+                "clipboard watcher: retaining image after persist failure; resource cleanup will remove any orphan"
+            );
+        }
     }
+}
+
+/// Removes an image written for a job that could not be ingested, unless a persisted item
+/// already references the content-addressed file.
+async fn cleanup_unpersisted_image(pool: &SqlitePool, store: &ImageStore, item: &ClipboardItem) {
+    if item.kind != crate::db::models::ClipboardKind::Image {
+        return;
+    }
+
+    let persisted = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM clipboard_items WHERE content_hash = ?)",
+    )
+    .bind(item.content_hash.as_str())
+    .fetch_one(pool)
+    .await;
+
+    match persisted {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(err) => {
+            log::warn!(
+                "clipboard watcher: cannot verify image persistence; retaining {}: {err}",
+                item.content
+            );
+            return;
+        }
+    }
+
+    if let Err(err) = store.remove(&item.content) {
+        log::warn!(
+            "clipboard watcher: failed to remove unpersisted image {}: {err}",
+            item.content
+        );
+    }
+}
+
+/// Bridges async orphan cleanup from the dedicated synchronous clipboard watcher thread.
+fn cleanup_unpersisted_image_from_watcher(
+    app: &AppHandle,
+    store: &ImageStore,
+    item: &ClipboardItem,
+) {
+    let Some(database) = app.try_state::<crate::db::DatabaseState>() else {
+        log::warn!(
+            "clipboard watcher: cannot check whether image is persisted; retaining {}",
+            item.content
+        );
+        return;
+    };
+    let pool = tauri::async_runtime::block_on(database.pool());
+    tauri::async_runtime::block_on(cleanup_unpersisted_image(&pool, store, item));
 }
 
 struct ClipboardChangeHandler {
@@ -651,14 +713,15 @@ impl ClipboardHandler for ClipboardChangeHandler {
             item.source_app_id = Some(src.id.clone());
         }
 
-        // 交给有界单 worker 队列；队列满时丢弃最新项，避免无限创建任务。
+        // 回调运行在专用 std 线程上，可同步等待有界队列腾出容量，不丢已读取的更新。
         let job = IngestJob {
             item,
             source_app,
             _permit: permit,
         };
-        if self.ingest_queue.try_send(job).is_err() {
-            log::warn!("clipboard watcher: ingest queue is full; dropping newest update");
+        if let Err(job) = send_to_ingest_queue(&self.ingest_queue, job) {
+            log::error!("clipboard watcher: ingest receiver closed; dropping unqueued update");
+            cleanup_unpersisted_image_from_watcher(&self.app, &self.store, &job.item);
         }
     }
 }
@@ -670,6 +733,7 @@ mod tests {
     use clipboard_rs::{Clipboard, ClipboardContext};
 
     use super::*;
+    use crate::clipboard::payload::{ClipboardPayload, ImagePayload};
     use crate::clipboard::{build_item, ImageStore, WritebackGuard};
     use crate::db::items::find_item_by_id;
     use crate::db::test_support::memory_pool;
@@ -730,6 +794,59 @@ mod tests {
 
         assert_eq!(result, Err(4));
         assert_eq!(attempts.get(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn full_ingest_queue_waits_and_receives_the_second_job() {
+        let (queue, mut jobs) = mpsc::channel(1);
+        queue.try_send(1).unwrap();
+
+        let queue_for_thread = queue.clone();
+        let (started, wait_started) = std::sync::mpsc::channel();
+        let sender = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            send_to_ingest_queue(&queue_for_thread, 2)
+        });
+        wait_started.recv().unwrap();
+        drop(queue);
+
+        assert_eq!(jobs.recv().await, Some(1));
+        let second_job = jobs.recv().await;
+        assert_eq!(sender.join().unwrap(), Ok(()));
+        assert_eq!(second_job, Some(2));
+    }
+
+    #[tokio::test]
+    async fn cleanup_unpersisted_image_keeps_images_referenced_by_database() {
+        let pool = memory_pool().await;
+        let (_dir, store) = temp_image_store();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            16,
+            16,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+        let payload = ClipboardPayload::Image(ImagePayload {
+            bytes: png.into_inner(),
+            width: 16,
+            height: 16,
+        });
+
+        let orphan = build_item(&store, &payload).unwrap().unwrap();
+        let orphan_path = store.origin_path(&orphan.content).unwrap();
+        assert!(orphan_path.exists());
+        cleanup_unpersisted_image(&pool, &store, &orphan).await;
+        assert!(!orphan_path.exists());
+
+        let persisted = build_item(&store, &payload).unwrap().unwrap();
+        let persisted_path = store.origin_path(&persisted.content).unwrap();
+        crate::db::items::upsert_item(&pool, &persisted)
+            .await
+            .unwrap();
+        cleanup_unpersisted_image(&pool, &store, &persisted).await;
+        assert!(persisted_path.exists());
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ mod apps_registry;
 mod cleanup;
 mod detect;
 mod file_icon_store;
+mod files;
 mod guard;
 mod icon;
 mod ingest;
@@ -22,6 +23,9 @@ pub use apps_registry::{
 };
 pub use detect::sanitize_css_color;
 pub use file_icon_store::FileIconStore;
+pub(crate) use files::decode_file_paths;
+#[cfg(test)]
+pub(crate) use files::encode_file_paths;
 pub use guard::WritebackGuard;
 pub use icon::{get_icon_cache_key, icon_png, DIR_CACHE_KEY};
 #[cfg(test)]
@@ -36,6 +40,29 @@ pub use watcher::{
     WatcherPause,
 };
 pub use write::write_to_clipboard;
+
+pub(crate) const MAX_IMAGE_ALLOC: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_DECODED_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Keep image row buffers and worst-case RGBA16 decoded size within backup limits.
+pub(crate) fn image_dimensions_within_decode_limits(width: u32, height: u32) -> bool {
+    const MAX_BYTES_PER_PIXEL: u64 = 8;
+
+    if width == 0 || height == 0 {
+        return false;
+    }
+
+    let Some(row_bytes) = u64::from(width).checked_mul(MAX_BYTES_PER_PIXEL) else {
+        return false;
+    };
+    if row_bytes > MAX_IMAGE_ALLOC as u64 {
+        return false;
+    }
+
+    row_bytes
+        .checked_mul(u64::from(height))
+        .is_some_and(|decoded_bytes| decoded_bytes <= MAX_IMAGE_DECODED_BYTES)
+}
 
 #[cfg(test)]
 pub(crate) mod test_lock {
