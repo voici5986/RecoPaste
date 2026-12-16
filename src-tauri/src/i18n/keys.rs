@@ -23,6 +23,8 @@ pub enum ClipboardMenuKey {
 pub enum CommandKey {
     DragSourceFilesMissing,
     DragImageMissing,
+    BackupImageUnavailable,
+    BackupInvalidImageFileName,
     DragTextEmpty,
     ExternalUrlUnsupported,
 }
@@ -33,7 +35,6 @@ pub enum TrayKey {
     StartListening,
     StopListening,
     OpenSourceAddress,
-    CheckForUpdates,
     Version,
     Relaunch,
     Exit,

@@ -2,3 +2,26 @@ allowBuilds:
   "@parcel/watcher": true
   esbuild: true
   simple-git-hooks: true
+
+# 不把 pnpm 自身版本写入 lockfile，保持单文档格式，兼容只读取首个 YAML 文档的工具。
+pmOnFail: ignore
+
+# 使用项目内虚拟存储，避免全局虚拟存储下 TypeScript 无法解析类型包。
+virtualStoreType: project
+
+# 以下包在升级 pnpm 12 时发布不足 24 小时，满足冷却时间后可移除。
+minimumReleaseAgeExclude:
+  - "@babel/code-frame@7.29.20"
+  - "@babel/helper-validator-identifier@7.29.20"
+  - "@babel/runtime@7.29.20"
+  - "@babel/runtime@8.1.8"
+  - "framer-motion@15.0.3"
+  - "i18next@27.2.13"
+  - "magic-string@1.5.0"
+  - "motion-dom@15.0.3"
+  - "motion@15.0.3"
+  - "quickjs-wasi@3.10.0"
+  - "tldts-core@7.6.9"
+  - "tldts@7.6.9"
+  - "vite@8.4.4"
+  - "yargs-parser@22.0.1"

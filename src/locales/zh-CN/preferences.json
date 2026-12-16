@@ -1,15 +1,9 @@
 {
-  "about": {
-    "checkUpdates": "检查更新",
-    "sponsor": "赞赏支持",
-    "sponsorHint": "如果 EcoPaste 帮到了你，可以给项目一点支持。",
-    "sponsorQrAlt": "赞赏二维码"
-  },
   "backup": {
     "export": {
       "confirmPassword": "确认密码",
       "confirmRequired": "请再次输入备份密码",
-      "encryptedHint": "备份会用你输入的密码加密。EcoPaste 不会保存密码，忘记后无法恢复。",
+      "encryptedHint": "备份会用你输入的密码加密。RecoPaste 不会保存密码，忘记后无法恢复。",
       "modeEncrypted": "加密备份（推荐）",
       "modePlain": "明文备份",
       "ok": "选择保存位置",
@@ -21,13 +15,13 @@
       "passwordRequired": "请输入备份密码",
       "plainConfirm": "我已阅读风险提示，确认导出未加密备份",
       "plainConfirmRequired": "请确认明文备份风险",
-      "plainWarning": "任何拿到文件的人都可以直接读取备份内容。",
+      "plainWarning": "任何拿到文件的人都可以直接读取备份内容。已标记为敏感的历史记录不会包含在明文备份中。",
       "plainWarningTitle": "明文备份不受密码保护",
-      "title": "导出 EcoPaste 备份"
+      "title": "导出 RecoPaste 备份"
     },
-    "fileFilter": "EcoPaste 备份",
+    "fileFilter": "RecoPaste 备份",
     "import": {
-      "fileFallback": "EcoPaste 备份文件",
+      "fileFallback": "RecoPaste 备份文件",
       "ok": "导入",
       "overwriteConfirm": "我已阅读风险提示，确认覆盖当前数据",
       "overwriteConfirmRequired": "请确认覆盖导入风险",
@@ -36,11 +30,11 @@
       "overwriteWarning": "覆盖导入会立即替换已选择的当前数据。合并导入更适合日常恢复；只有确定要以备份为准时再选择覆盖。",
       "password": "备份密码",
       "passwordRequired": "请输入备份密码",
-      "pickTitle": "选择 EcoPaste 备份",
+      "pickTitle": "选择 RecoPaste 或 EcoPaste 备份",
       "strategy": "导入方式",
       "strategyMerge": "合并导入",
       "strategyOverwrite": "覆盖导入",
-      "title": "导入 EcoPaste 备份",
+      "title": "导入 RecoPaste 备份",
       "typeEncrypted": "加密备份，导入时需要密码",
       "typePlain": "未加密备份"
     },
@@ -84,7 +78,7 @@
         "title": "外观与语言"
       },
       "backup": {
-        "description": "导出或导入 EcoPaste 备份包。",
+        "description": "导出或导入 RecoPaste 备份包。",
         "title": "备份迁移"
       },
       "capture": {
@@ -132,27 +126,15 @@
       "source": {
         "title": "应用过滤"
       },
-      "updates": {
-        "title": "更新"
-      },
       "window": {
         "title": "剪贴板窗口"
       }
     },
     "settings": {
       "about": {
-        "checkUpdates": {
-          "controlLabel": "检查更新",
-          "description": "检查 EcoPaste 是否有可用的新版本。",
-          "title": "检查更新"
-        },
         "github": {
           "controlLabel": "打开",
           "title": "GitHub"
-        },
-        "sponsor": {
-          "description": "如果 EcoPaste 帮到了你，可以给项目一点支持。",
-          "title": "赞赏支持"
         }
       },
       "actions": {
@@ -196,7 +178,7 @@
           "title": "图片最大显示高度"
         },
         "language": {
-          "description": "切换 EcoPaste 的界面语言。",
+          "description": "切换 RecoPaste 的界面语言。",
           "options": {
             "en-US": "English",
             "zh-CN": "简体中文"
@@ -224,12 +206,12 @@
       "backup": {
         "exportHistory": {
           "controlLabel": "导出",
-          "description": "导出 .ecopastebak 备份包，默认使用密码加密。",
+          "description": "导出 .recopastebak 备份包，默认使用密码加密。",
           "title": "导出备份"
         },
         "importHistory": {
           "controlLabel": "导入",
-          "description": "导入 .ecopastebak 备份包，支持合并或覆盖恢复。",
+          "description": "可合并或覆盖恢复 .recopastebak 和 .ecopastebak 备份。导入 EcoPaste 时保留本机启动选项和快捷键。",
           "title": "导入备份"
         }
       },
@@ -270,26 +252,26 @@
       },
       "control": {
         "autoStart": {
-          "description": "登录系统后自动启动 EcoPaste。",
+          "description": "登录系统后自动启动 RecoPaste。",
           "macos": {
-            "description": "登录后自动启动 EcoPaste。",
+            "description": "登录后自动启动 RecoPaste。",
             "title": "登录时启动"
           },
           "title": "开机启动",
           "windows": {
-            "description": "登录后自动启动 EcoPaste。",
+            "description": "登录后自动启动 RecoPaste。",
             "title": "开机启动"
           }
         },
         "dockIcon": {
-          "description": "在系统桌面栏显示 EcoPaste 图标。",
+          "description": "在系统桌面栏显示 RecoPaste 图标。",
           "macos": {
-            "description": "在程序坞显示 EcoPaste 图标。",
+            "description": "在程序坞显示 RecoPaste 图标。",
             "title": "程序坞图标"
           },
           "title": "桌面栏图标",
           "windows": {
-            "description": "在任务栏显示 EcoPaste 图标。",
+            "description": "在任务栏显示 RecoPaste 图标。",
             "title": "任务栏图标"
           }
         },
@@ -299,14 +281,14 @@
           "title": "重新打开引导"
         },
         "trayIcon": {
-          "description": "在系统状态栏显示 EcoPaste 图标。",
+          "description": "在系统状态栏显示 RecoPaste 图标。",
           "macos": {
-            "description": "在菜单栏显示 EcoPaste 图标。",
+            "description": "在菜单栏显示 RecoPaste 图标。",
             "title": "菜单栏图标"
           },
           "title": "状态栏图标",
           "windows": {
-            "description": "在系统托盘显示 EcoPaste 图标。",
+            "description": "在系统托盘显示 RecoPaste 图标。",
             "title": "系统托盘图标"
           }
         }
@@ -378,8 +360,7 @@
             "contextSubmenu": "右键子菜单窗口",
             "onboarding": "引导窗口",
             "preference": "偏好设置窗口",
-            "preview": "剪贴板预览窗口",
-            "update": "软件更新窗口"
+            "preview": "剪贴板预览窗口"
           }
         }
       },
@@ -465,7 +446,7 @@
           "title": "辅助功能访问权限"
         },
         "adminRestartConfirm": {
-          "content": "EcoPaste 需要以管理员权限重启后，此设置才会生效。Windows 可能会弹出用户账户控制确认窗口。",
+          "content": "RecoPaste 需要以管理员权限重启后，此设置才会生效。Windows 可能会弹出用户账户控制确认窗口。",
           "ok": "重启",
           "title": "需要重启"
         },
@@ -474,7 +455,7 @@
           "title": "完全磁盘访问权限"
         },
         "runAsAdministrator": {
-          "description": "用于以管理员权限重启 EcoPaste，并在需要时让后续启动保持提权运行。",
+          "description": "用于以管理员权限重启 RecoPaste，并在需要时让后续启动保持提权运行。",
           "title": "管理员权限启动"
         }
       },
@@ -529,16 +510,16 @@
       "shortcuts": {
         "openClipboard": {
           "description": "打开或隐藏剪贴板窗口。",
-          "placeholder": "Alt+C",
+          "placeholder": "Alt+Shift+C",
           "title": "打开剪贴板窗口"
         },
         "openPreference": {
           "description": "打开或隐藏偏好设置窗口。",
-          "placeholder": "Alt+X",
+          "placeholder": "Alt+Shift+X",
           "title": "打开偏好设置窗口"
         },
         "winV": {
-          "description": "按 Win+V 唤起 EcoPaste，替代 Windows 系统剪贴板历史面板。",
+          "description": "按 Win+V 唤起 RecoPaste，替代 Windows 系统剪贴板历史面板。",
           "title": "接管 Win+V"
         }
       },
@@ -556,29 +537,6 @@
         "excludedApps": {
           "description": "从这些应用复制的内容不会进入历史。",
           "title": "忽略应用"
-        }
-      },
-      "updates": {
-        "autoCheck": {
-          "description": "定期检查 EcoPaste 是否有可用的新版本。",
-          "title": "自动检查更新"
-        },
-        "beta": {
-          "description": "检查更新时同时接收测试版。",
-          "title": "接收测试版更新"
-        },
-        "frequency": {
-          "description": "设置自动检查更新的时间间隔。",
-          "options": {
-            "daily": "每天",
-            "monthly": "每月",
-            "weekly": "每周"
-          },
-          "title": "自动检查频率"
-        },
-        "nightly": {
-          "description": "检查更新时同时接收每日构建版本。",
-          "title": "接收每日构建更新"
         }
       },
       "window": {

@@ -63,10 +63,6 @@ export type WindowOpenGroupSelection = "preserve" | "all" | `group:${string}`;
 
 export type PreviewHoverDelayMs = "ms300" | "ms500" | "ms1000";
 
-export type UpdateFrequency = "daily" | "weekly" | "monthly";
-
-export type OnboardingLegacyImportType = "normal" | "favorite";
-
 export interface General {
   autoStart: boolean;
   runAsAdmin: boolean;
@@ -168,17 +164,9 @@ export interface Filters {
   excludedAppIds: string[];
 }
 
-export interface OnboardingLegacyImport {
-  checked: boolean;
-  imported: boolean;
-  importTypes: OnboardingLegacyImportType[];
-  importedAt: string | null;
-}
-
 export interface Onboarding {
   completed: boolean;
   lastStep: number;
-  legacyImport: OnboardingLegacyImport;
 }
 
 export interface Clipboard {
@@ -194,22 +182,12 @@ export interface Clipboard {
   filters: Filters;
 }
 
-export interface Update {
-  autoCheck: boolean;
-  frequency: UpdateFrequency;
-  includeBeta: boolean;
-  includeNightly: boolean;
-  lastCheckedAt: string | null;
-  skippedVersion: string | null;
-}
-
 export interface Settings {
   general: General;
   appearance: Appearance;
   shortcuts: Shortcuts;
   clipboard: Clipboard;
   onboarding: Onboarding;
-  update: Update;
 }
 
 /**

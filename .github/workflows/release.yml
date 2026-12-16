@@ -36,7 +36,7 @@ jobs:
         id: release
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           INPUT_TAG_NAME: ${{ inputs.tag_name }}
         run: |
           set -euo pipefail
@@ -154,13 +154,13 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
           - label: macOS Intel
-            os: macos-latest
+            os: macos-15-intel
             target: x86_64-apple-darwin
           - label: Windows x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
           - label: Windows ARM64
-            os: windows-latest
+            os: windows-11-arm
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
@@ -180,7 +180,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
 
       - name: Install dependencies
@@ -260,10 +260,8 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           CI: false
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           PLATFORM: ${{ matrix.os }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           args: --target ${{ matrix.target }}
           prerelease: ${{ needs.release-metadata.outputs.prerelease }}
@@ -271,3 +269,61 @@ jobs:
           releaseId: ${{ needs.release-metadata.outputs.release_id }}
           retryAttempts: 3
           tagName: ${{ needs.release-metadata.outputs.tag_name }}
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+
+      - name: Prepare release evidence directory
+        run: |
+          node -e "require('node:fs').mkdirSync('release-evidence', { recursive: true })"
+
+      - name: Generate target-specific source SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          artifact-name: recopaste-${{ matrix.target }}-sbom.spdx.json
+          output-file: release-evidence/RecoPaste-${{ matrix.target }}-sbom.spdx.json
+          upload-artifact: true
+          upload-release-assets: false
+
+      - name: Generate target-specific SHA256 manifest
+        run: >-
+          node scripts/release-hashes.mjs
+          --target "${{ matrix.target }}"
+          --bundle-dir "src-tauri/target/${{ matrix.target }}/release/bundle"
+          --output "release-evidence/SHA256SUMS-${{ matrix.target }}.txt"
+
+      - name: Install and launch smoke test
+        id: smoke
+        run: >-
+          node scripts/release-smoke.mjs
+          --target "${{ matrix.target }}"
+          --bundle-dir "src-tauri/target/${{ matrix.target }}/release/bundle"
+          --report "release-evidence/install-smoke-${{ matrix.target }}.md"
+
+      - name: Upload target verification workflow artifact
+        if: always() && steps.smoke.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verification-${{ matrix.target }}
+          path: |
+            release-evidence/SHA256SUMS-${{ matrix.target }}.txt
+            release-evidence/RecoPaste-${{ matrix.target }}-sbom.spdx.json
+            release-evidence/install-smoke-${{ matrix.target }}.md
+          if-no-files-found: error
+
+      - name: Upload release verification evidence
+        if: steps.smoke.outputs.status == 'passed'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release-metadata.outputs.tag_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+
+          gh release upload "${RELEASE_TAG}" \
+            "release-evidence/SHA256SUMS-${TARGET}.txt" \
+            "release-evidence/RecoPaste-${TARGET}-sbom.spdx.json" \
+            "release-evidence/install-smoke-${TARGET}.md" \
+            --clobber

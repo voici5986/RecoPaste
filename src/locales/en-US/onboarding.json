@@ -23,42 +23,17 @@
       }
     },
     "description": "The key setup is ready. You can start recording, searching, and reusing copied content.",
-    "logoAlt": "EcoPaste icon",
-    "title": "Start Using EcoPaste"
+    "logoAlt": "RecoPaste icon",
+    "title": "Start Using RecoPaste"
   },
   "ignoreApps": {
     "description": "Choose source apps that should not be recorded. Password managers, key tools, or temporary windows are good candidates; apps on the right will not be written to clipboard history.",
     "title": "Set Ignored Apps"
   },
-  "legacyImport": {
-    "cardDescription": "EcoPaste scans the old default data directory in read-only mode and follows custom storage directories recorded by the old settings. It will not modify or import anything here.",
-    "cardTitle": "Legacy Data Detection",
-    "description": "Keep only the minimum information needed for the import decision, then choose normal items, favorite items, or both.",
-    "detecting": "Detecting legacy data...",
-    "emptyDescription": "No legacy data found",
-    "importAction": "Import",
-    "importSectionTitle": "Choose what to import",
-    "importSummary": "Imported {{imported}}, skipped {{skipped}}; normal {{normal}}, favorite {{favorite}}.",
-    "noImportableNote": "A legacy directory was found, but no importable history database or history records were found. The detailed scan has been written to the logs for custom storage or database access troubleshooting.",
-    "refresh": "Detect again",
-    "safeNote": "Import only reads the legacy item types you checked. Unchecked types stay out of the current database.",
-    "summary": {
-      "compactItems": "{{count}} importable",
-      "detected": "Detection result",
-      "detectedValue": "Legacy data found",
-      "importable": "Importable items",
-      "itemUnit": "records"
-    },
-    "title": "Legacy Data",
-    "types": {
-      "favorite": "Favorite items",
-      "normal": "Normal items"
-    }
-  },
   "permissions": {
     "description": {
-      "macos": "On macOS, EcoPaste needs Accessibility and Full Disk Access for the core workflow.",
-      "windows": "On Windows, EcoPaste needs administrator launch for some system-level workflows."
+      "macos": "On macOS, RecoPaste needs Accessibility and Full Disk Access for the core workflow.",
+      "windows": "On Windows, RecoPaste needs administrator launch for some system-level workflows."
     },
     "title": "Enable Permissions"
   },
@@ -69,7 +44,6 @@
   "steps": {
     "done": "Done",
     "ignoreApps": "Ignored Apps",
-    "legacyImport": "Legacy Data",
     "permissions": "Permissions",
     "shortcuts": "Shortcuts",
     "welcome": "Welcome"
@@ -90,7 +64,7 @@
         "title": "Instant Search"
       }
     },
-    "logoAlt": "EcoPaste icon",
-    "title": "Welcome to EcoPaste"
+    "logoAlt": "RecoPaste icon",
+    "title": "Welcome to RecoPaste"
   }
 }

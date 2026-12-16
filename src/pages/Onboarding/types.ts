@@ -1,12 +1,7 @@
 import type { FC } from "react";
 
 export type OnboardingStepId =
-  | "welcome"
-  | "permissions"
-  | "shortcuts"
-  | "ignoreApps"
-  | "legacyImport"
-  | "done";
+  "welcome" | "permissions" | "shortcuts" | "ignoreApps" | "done";
 
 export interface OnboardingStepProps {
   onActionLoadingChange?: (loading: boolean) => void;

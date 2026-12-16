@@ -11,7 +11,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { TAURI_COMMAND } from "@/constants/commands";
 import i18n from "@/i18n";
-import { settingsState } from "@/stores/settings";
 import type {
   ClipboardAction,
   ClipboardApp,
@@ -23,10 +22,19 @@ import type {
   ClipboardSubKind,
   UpdateNoteResult,
 } from "@/types/clipboard";
+import type {
+  BackupReceivedPayload,
+  WindowLifecyclePhase,
+} from "@/types/events";
 import type { Settings, SettingsPatch } from "@/types/settings";
 import { getMessageApi, getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
 import { confirmClearClipboardItems } from "./confirmClearClipboardItems";
+
+export type {
+  BackupReceivedPayload,
+  WindowLifecyclePhase,
+} from "@/types/events";
 
 /**
  * Rust 端 `AppError` 序列化后的形状：`kind` 用于按变体分流，`message` 给用户看。
@@ -211,22 +219,6 @@ export interface ImportHistoryBackupResult {
   requiresRestart: boolean;
 }
 
-export interface BackupReceivedPayload {
-  path: string;
-  source: BackupReceiveSource;
-  mode: BackupContainerMode;
-}
-
-export type WindowLifecyclePhase =
-  | "notCreated"
-  | "created"
-  | "ready"
-  | "visible"
-  | "hiddenWarm"
-  | "dormant"
-  | "destroyPending"
-  | "destroyed";
-
 export interface WindowLifecycleSnapshot {
   label: string;
   phase: WindowLifecyclePhase;
@@ -239,54 +231,10 @@ export interface WindowLifecycleSnapshot {
   lastActiveAgoMs: number;
 }
 
-export interface UpdateMetadata {
-  currentVersion: string;
-  version: string;
-  date: string | null;
-  body: string | null;
-  target: string;
-  downloadUrl: string;
-  downloaded: boolean;
-}
-
-export interface AppUpdateStatus {
-  currentVersion: string;
-  update: UpdateMetadata | null;
-}
-
 export interface AdminLaunchStatus {
   configured: boolean;
   runningAsAdmin: boolean;
   taskReady: boolean;
-}
-
-export interface UpdateDownloadProgress {
-  downloaded: number;
-  total: number | null;
-  progress: number | null;
-}
-
-export interface OnboardingLegacyDataDetection {
-  found: boolean;
-  favoriteItemCount: number;
-  importableDatabase: string | null;
-  importableItemCount: number;
-  normalItemCount: number;
-  databaseFiles: string[];
-  checkedAt: string;
-  path: string | null;
-  scanMessages: string[];
-}
-
-export type LegacyImportSelection = "normal" | "favorite";
-
-export interface OnboardingLegacyImportResult {
-  importedAt: string;
-  importedFavorite: number;
-  importedNormal: number;
-  imported: number;
-  selectedTypes: LegacyImportSelection[];
-  skipped: number;
 }
 
 /**
@@ -404,36 +352,6 @@ export const finishOnboarding = () => {
 };
 
 /**
- * 只读检测旧版 EcoPaste 数据目录，不执行导入。
- */
-export const detectLegacyData = () => {
-  return call<OnboardingLegacyDataDetection>(
-    TAURI_COMMAND.DETECT_LEGACY_DATA,
-    "commands:labels.detectLegacyData",
-  );
-};
-
-/**
- * 按用户选择导入旧版普通条目和/或收藏条目。
- */
-export const importLegacyData = async (types: LegacyImportSelection[]) => {
-  const result = await call<OnboardingLegacyImportResult>(
-    TAURI_COMMAND.IMPORT_LEGACY_DATA,
-    "commands:labels.importLegacyData",
-    { types },
-  );
-
-  getMessageApi().success(
-    i18n.t("commands:messages.legacyDataImported", {
-      imported: result.imported,
-      skipped: result.skipped,
-    }),
-  );
-
-  return result;
-};
-
-/**
  * 暂停全局快捷键注册；录入快捷键期间避免旧绑定被直接触发。
  */
 export const suspendGlobalShortcuts = () => {
@@ -476,69 +394,6 @@ export const resetSettings = async () => {
   getMessageApi().success(i18n.t("commands:messages.settingsReset"));
 
   return settings;
-};
-
-/**
- * 打开独立软件更新窗口。
- */
-export const openUpdateWindow = () => {
-  return call<void>(
-    TAURI_COMMAND.OPEN_UPDATE_WINDOW,
-    "commands:labels.openUpdateWindow",
-  );
-};
-
-/**
- * 读取当前更新状态；不触发网络请求。
- */
-export const getUpdateStatus = () => {
-  return call<AppUpdateStatus>(
-    TAURI_COMMAND.GET_UPDATE_STATUS,
-    "commands:labels.loadUpdateStatus",
-  );
-};
-
-/**
- * 手动检查更新。
- */
-export const checkForUpdates = () => {
-  return call<AppUpdateStatus>(
-    TAURI_COMMAND.CHECK_FOR_UPDATES,
-    "commands:labels.checkForUpdates",
-  );
-};
-
-/**
- * 下载并校验当前更新包，进度通过 `update://progress` 推送。
- */
-export const downloadUpdate = (version: string) => {
-  return call<UpdateMetadata>(
-    TAURI_COMMAND.DOWNLOAD_UPDATE,
-    "commands:labels.downloadUpdate",
-    { version },
-  );
-};
-
-/**
- * 安装已下载更新。Tauri updater 会按平台重启/退出当前应用。
- */
-export const installUpdate = (version: string) => {
-  return call<void>(
-    TAURI_COMMAND.INSTALL_UPDATE,
-    "commands:labels.installUpdate",
-    { version },
-  );
-};
-
-/**
- * 跳过当前发现的版本。
- */
-export const skipUpdateVersion = (version: string) => {
-  return call<AppUpdateStatus>(
-    TAURI_COMMAND.SKIP_UPDATE_VERSION,
-    "commands:labels.skipUpdateVersion",
-    { version },
-  );
 };
 
 /**
@@ -628,7 +483,7 @@ export const openPreferenceDirectory = (target: PreferenceDirectoryTarget) => {
 };
 
 /**
- * 导出历史数据库、资源和设置为 `.ecopastebak` 备份包。
+ * 导出历史数据库、资源和设置为 `.recopastebak` 备份包。
  */
 export const exportHistoryBackup = async (
   targetPath: string,
@@ -654,7 +509,7 @@ export const exportHistoryBackup = async (
 };
 
 /**
- * 识别 `.ecopastebak` 文件并广播给偏好页导入接收壳。
+ * 识别 `.recopastebak` 文件并广播给偏好页导入接收壳。
  */
 export const inspectHistoryBackup = (input: InspectHistoryBackupInput) => {
   return call<BackupContainerMode>(
@@ -710,7 +565,7 @@ export const takePendingPreferenceHighlight = async () => {
 };
 
 /**
- * 从 `.ecopastebak` 备份包导入历史和/或设置。
+ * 从 `.recopastebak` 备份包导入历史和/或设置。
  */
 export const importHistoryBackup = async (
   input: ImportHistoryBackupInput,
@@ -725,17 +580,23 @@ export const importHistoryBackup = async (
     },
   );
 
-  getMessageApi().success(
-    i18n.t(
-      result.strategy === "overwrite"
-        ? "commands:messages.backupOverwriteImported"
-        : "commands:messages.backupImported",
-      {
-        imported: result.importedItems,
-        skipped: result.skippedItems,
-      },
-    ),
+  const summary = i18n.t(
+    result.strategy === "overwrite"
+      ? "commands:messages.backupOverwriteImported"
+      : "commands:messages.backupImported",
+    {
+      imported: result.importedItems,
+      skipped: result.skippedItems,
+    },
   );
+  if (result.requiresRestart) {
+    getModalApi().info({
+      content: i18n.t("commands:messages.backupRestartRequired"),
+      title: summary,
+    });
+  } else {
+    getMessageApi().success(summary);
+  }
 
   return result;
 };
@@ -1071,31 +932,15 @@ export const toggleClipboardItemPinned = async (
 };
 
 /**
- * 删除条目；命令**不**广播 `clipboard://updated`，调用方需根据返回值本地移除该项。
- * 普通条目、收藏条目与置顶条目分别读取对应保护 / 确认开关。
+ * 删除条目；是否需要确认由调用方根据当前设置策略决定。
+ * 命令**不**广播 `clipboard://updated`，调用方需根据返回值本地移除该项。
  * 成功后统一 toast「已删除」。
  */
 export const deleteClipboardItem = async (
   id: string,
-  isFavorite: boolean,
-  isPinned: boolean,
+  requiresConfirmation: boolean,
 ): Promise<boolean> => {
-  const contentSettings = settingsState.clipboard?.content;
-
-  if (isFavorite && !(contentSettings?.deleteFavoriteItems ?? false)) {
-    return false;
-  }
-
-  if (isPinned && !(contentSettings?.deletePinnedItems ?? false)) {
-    return false;
-  }
-
-  const needConfirm =
-    (isFavorite && (contentSettings?.deleteFavoriteConfirm ?? true)) ||
-    (isPinned && (contentSettings?.deletePinnedConfirm ?? true)) ||
-    (!isFavorite && !isPinned && (contentSettings?.deleteConfirm ?? true));
-
-  if (needConfirm) {
+  if (requiresConfirmation) {
     const ok = await new Promise<boolean>((resolve) => {
       getModalApi().confirm({
         cancelText: i18n.t("common:actions.cancel"),
@@ -1295,6 +1140,16 @@ export const setClipboardWindowPinned = (pinned: boolean) => {
     {
       pinned,
     },
+  );
+};
+
+/**
+ * 读取 Rust 侧剪贴板窗口固定态，供 WebView 重建后恢复 Pin 镜像。
+ */
+export const getClipboardWindowPinned = () => {
+  return call<boolean>(
+    TAURI_COMMAND.GET_CLIPBOARD_WINDOW_PINNED,
+    "commands:labels.getClipboardWindowPinned",
   );
 };
 

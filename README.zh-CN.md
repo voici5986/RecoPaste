@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="./public/logo.png" alt="EcoPaste" width="96" height="96" />
+  <img src="./public/logo.png" alt="RecoPaste" width="96" height="96" />
 
-# EcoPaste
+# RecoPaste
 
 **适用于 macOS 与 Windows 的本地优先剪贴板管理器。**
 
@@ -18,9 +18,9 @@
 
 ## 关于
 
-EcoPaste 是一个开源桌面剪贴板管理器，采用 Rust-First 的 Tauri 架构：持久化和系统侧能力优先由 Rust 承担，React 前端专注于界面展示与交互。
+RecoPaste 是一个开源桌面剪贴板管理器，采用 Rust-First 的 Tauri 架构：持久化和系统侧能力优先由 Rust 承担，React 前端专注于界面展示与交互。
 
-EcoPaste 的目标是更快、更轻、更易维护，并提供本地存储、SQLite 搜索、原生快捷键、托盘、备份，以及聚焦 macOS 与 Windows 的跨平台体验。
+RecoPaste 的目标是更快、更轻、更易维护，并提供本地存储、SQLite 搜索、原生快捷键、托盘、备份，以及聚焦 macOS 与 Windows 的跨平台体验。
 
 ## 功能
 
@@ -32,8 +32,18 @@ EcoPaste 的目标是更快、更轻、更易维护，并提供本地存储、SQ
 - 支持粘贴、复制、复制为纯文本、定位文件、打开链接、添加备注、置顶、收藏、删除，以及将记录拖出到其它应用。
 - 通过收藏、置顶、备注、自定义分组和可配置快捷动作组织历史记录。
 - 可调整采集顺序、大小限制、保留策略、展示密度、列表排序和窗口行为。
-- 支持导出和导入 `.ecopastebak` 备份，包括加密备份包。
+- 支持导出和导入 `.recopastebak` 备份，包括加密备份包。
 - 剪贴板数据、资源缓存和设置均保存在本机。
+
+## 从 EcoPaste 迁移
+
+RecoPaste 基于 ayangweb 和贡献者开发的 [EcoPaste](https://github.com/ayangweb/EcoPaste) 独立维护，保留原版权声明和 Apache 2.0 许可证。从 0.1.0 开始独立版本管理，不连接 EcoPaste 更新服务。
+
+1. 在 EcoPaste 中导出备份，保留原文件和密码。
+2. 按 `Alt+Shift+X` 打开 RecoPaste 偏好设置，选择“导入备份”，手动选取 `.ecopastebak` 文件。合并会保留当前历史，覆盖会替换当前历史。
+3. 按 `Alt+Shift+C` 打开剪贴板。导入时保留 RecoPaste 本机的自启动、管理员权限、快捷键和引导进度。新备份使用 `.recopastebak`。
+
+默认数据目录按 `com.voici5986.recopaste` 隔离，自定义存储使用独立的 `RecoPasteData` 子目录。应用不会主动扫描 EcoPaste 数据库。两款应用同时运行时，都可能采集同一份系统剪贴板内容。
 
 ## 参与贡献
 
@@ -41,4 +51,4 @@ EcoPaste 的目标是更快、更轻、更易维护，并提供本地存储、SQ
 
 ## 开源协议
 
-EcoPaste 基于 [Apache License 2.0](./LICENSE) 开源。
+RecoPaste 基于 [Apache License 2.0](./LICENSE) 开源。

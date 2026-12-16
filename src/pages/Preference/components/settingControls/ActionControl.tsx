@@ -19,7 +19,6 @@ import {
   openExternalUrl,
   openOnboarding,
   openPreferenceDirectory,
-  openUpdateWindow,
   releaseWindowKeepalive,
   resetStorageLocation,
   type StorageLocation,
@@ -27,6 +26,7 @@ import {
   type WindowLifecycleSnapshot,
 } from "@/commands";
 import CustomIconButton from "@/components/CustomIconButton";
+import { IMPORT_BACKUP_EXTENSIONS } from "@/constants/backup";
 import { GITHUB_URL } from "@/constants/urls";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { resetSettings } from "@/stores/settings";
@@ -39,8 +39,6 @@ import BackupExportModal from "../BackupExportModal";
 import ClipboardGroupManagerModal from "../ClipboardGroupManagerModal";
 import ControlFrame from "./ControlFrame";
 
-const BACKUP_EXTENSION = "ecopastebak";
-const ABOUT_CHECK_UPDATES_SETTING_ID = "about.checkUpdates";
 const ABOUT_GITHUB_SETTING_ID = "about.github";
 const CLEAN_CACHE_SETTING_ID = "localData.cleanCache";
 const CUSTOM_GROUPS_SETTING_ID = "organizing.customGroups";
@@ -78,7 +76,6 @@ const WINDOW_LIFECYCLE_WINDOW_LABEL_KEYS: Record<string, string> = {
   [WINDOW_LABEL.ONBOARDING]: `${WINDOW_LIFECYCLE_I18N_PREFIX}.windows.onboarding`,
   [WINDOW_LABEL.PREFERENCE]: `${WINDOW_LIFECYCLE_I18N_PREFIX}.windows.preference`,
   [WINDOW_LABEL.PREVIEW]: `${WINDOW_LIFECYCLE_I18N_PREFIX}.windows.preview`,
-  [WINDOW_LABEL.UPDATE]: `${WINDOW_LIFECYCLE_I18N_PREFIX}.windows.update`,
 };
 
 interface ActionControlProps {
@@ -265,7 +262,7 @@ const ActionControl: FC<ActionControlProps> = (props) => {
   };
 
   /**
-   * 选择 `.ecopastebak` 文件并交给 Rust 识别，识别事件会打开统一导入弹窗。
+   * 选择 `.recopastebak` 文件并交给 Rust 识别，识别事件会打开统一导入弹窗。
    */
   const pickImportBackup = async () => {
     setLoading(true);
@@ -275,7 +272,7 @@ const ActionControl: FC<ActionControlProps> = (props) => {
           directory: false,
           filters: [
             {
-              extensions: [BACKUP_EXTENSION],
+              extensions: IMPORT_BACKUP_EXTENSIONS,
               name: t("preferences:backup.fileFilter"),
             },
           ],
@@ -321,12 +318,6 @@ const ActionControl: FC<ActionControlProps> = (props) => {
   };
 
   const handleClick = async () => {
-    if (setting.id === ABOUT_CHECK_UPDATES_SETTING_ID) {
-      await runWithKeepalive("open-update-window", openUpdateWindow);
-      markActionComplete();
-      return;
-    }
-
     if (setting.id === ABOUT_GITHUB_SETTING_ID) {
       await runWithKeepalive("open-github", () => {
         return openExternalUrl(GITHUB_URL);

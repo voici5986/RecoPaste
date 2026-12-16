@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="./public/logo.png" alt="EcoPaste" width="96" height="96" />
+  <img src="./public/logo.png" alt="RecoPaste" width="96" height="96" />
 
-# EcoPaste
+# RecoPaste
 
 **A local-first clipboard manager for macOS and Windows.**
 
@@ -18,7 +18,7 @@ English | [简体中文](./README.zh-CN.md)
 
 ## About
 
-EcoPaste is an open-source desktop clipboard manager built with a Rust-first Tauri architecture: durable behavior lives in Rust, while the React frontend focuses on rendering and interaction.
+RecoPaste is an open-source desktop clipboard manager built with a Rust-first Tauri architecture: durable behavior lives in Rust, while the React frontend focuses on rendering and interaction.
 
 The app is designed to be fast, lightweight, and maintainable, with local storage, SQLite search, native shortcuts, tray integration, backup support, and a focused cross-platform surface for macOS and Windows.
 
@@ -32,8 +32,18 @@ The app is designed to be fast, lightweight, and maintainable, with local storag
 - Paste, copy, copy as plain text, reveal files, open links, add notes, pin, favorite, delete, and drag items out to other apps.
 - Organize history with favorites, pinned items, notes, custom groups, and configurable item actions.
 - Tune capture order, size limits, retention, display density, list sorting, and window behavior.
-- Export and import `.ecopastebak` backups, including encrypted backup containers.
+- Export and import `.recopastebak` backups, including encrypted backup containers.
 - Keep clipboard data, resources, and settings local to your machine.
+
+## Moving from EcoPaste
+
+RecoPaste is an independently maintained fork of [EcoPaste](https://github.com/ayangweb/EcoPaste) by ayangweb and contributors. The original copyright and Apache 2.0 license are preserved. RecoPaste starts at 0.1.0 and does not contact the EcoPaste update service.
+
+1. Export a backup from EcoPaste. Keep the original file and its password.
+2. Open RecoPaste preferences with `Alt+Shift+X` and choose **Import Backup**. Select the `.ecopastebak` file. Merge to keep existing history, or overwrite to replace it.
+3. Use `Alt+Shift+C` to open the clipboard. Import keeps RecoPaste’s startup, administrator, shortcut and onboarding settings. New exports use `.recopastebak`.
+
+RecoPaste uses its own default directory under `com.voici5986.recopaste` and a separate `RecoPasteData` folder for custom storage. It does not scan EcoPaste databases. Both apps can capture the same system clipboard when running together.
 
 ## Contributing
 
@@ -42,4 +52,4 @@ expectations live in the [contribution guide](./CONTRIBUTING.md).
 
 ## License
 
-EcoPaste is licensed under the [Apache License 2.0](./LICENSE).
+RecoPaste is licensed under the [Apache License 2.0](./LICENSE).

@@ -1,5 +1,7 @@
 # 更新日志
 
+> RecoPaste 从 0.1.0 开始独立维护。以下记录属于分叉前的上游项目 EcoPaste。
+
 ## [1.1.0](https://github.com/EcoPasteHub/EcoPaste/compare/v1.0.0...v1.1.0) (2026-07-22)
 
 ### ✨ 新功能

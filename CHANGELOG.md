@@ -1,5 +1,7 @@
 # Changelog
 
+> RecoPaste starts at 0.1.0. The entries below document the upstream EcoPaste project before the fork.
+
 ## [1.1.0](https://github.com/EcoPasteHub/EcoPaste/compare/v1.0.0...v1.1.0) (2026-07-22)
 
 ### ✨ Features

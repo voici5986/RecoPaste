@@ -1,31 +1,37 @@
 {
-  "name": "eco-paste",
+  "name": "reco-paste",
   "private": true,
-  "version": "1.1.0",
+  "version": "0.1.0",
   "description": "A local-first clipboard manager for macOS and Windows.",
-  "author": "ayangweb",
+  "author": "voici5986",
+  "contributors": [
+    "ayangweb"
+  ],
   "license": "Apache-2.0",
-  "homepage": "https://github.com/EcoPasteHub/EcoPaste#readme",
+  "homepage": "https://github.com/voici5986/RecoPaste#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/EcoPasteHub/EcoPaste.git"
+    "url": "git+https://github.com/voici5986/RecoPaste.git"
   },
   "bugs": {
-    "url": "https://github.com/EcoPasteHub/EcoPaste/issues"
+    "url": "https://github.com/voici5986/RecoPaste/issues"
   },
   "type": "module",
-  "packageManager": "pnpm@10.33.1",
+  "packageManager": "pnpm@12.29.0",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26",
-    "pnpm": ">=10"
+    "pnpm": ">=12"
   },
   "scripts": {
     "dev": "run-s build:icon dev:vite",
     "build": "run-s tsc build:*",
+    "test": "vitest run --environment jsdom",
     "tsc": "tsc --noEmit",
     "dev:vite": "vite",
     "build:icon": "tsx scripts/buildIcon.ts",
     "build:vite": "vite build",
+    "check:contracts": "node scripts/checkContracts.mjs",
+    "check:pr-paths": "node scripts/checkPrPaths.mjs --self-test",
     "preview": "vite preview",
     "tauri": "tauri",
     "release": "release-it --verbose",
@@ -46,7 +52,7 @@
     "clsx": "^2.1.1",
     "dompurify": "^3.5.1",
     "i18next": "^27.2.13",
-    "motion": "^15.0.2",
+    "motion": "^15.0.3",
     "overlayscrollbars": "^2.17.1",
     "overlayscrollbars-react": "^0.5.8",
     "react": "^19.3.1",
@@ -72,6 +78,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.3.0",
     "lint-staged": "^17.7.0",
     "npm-run-all": "^4.1.5",
     "release-it": "^21.2.0",
@@ -80,6 +87,7 @@
     "tsx": "^4.23.16",
     "typescript": "~7.0.2",
     "unocss": "^66.14.0",
-    "vite": "^8.4.3"
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   }
 }

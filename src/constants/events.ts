@@ -1,5 +1,5 @@
 /**
- * 与 Rust `app.emit` 事件名一一对应的常量表。
+ * 与 Rust `core/events.rs` 事件名一一对应的常量表。
  * 命名采用 `domain://action` 形式（见 AGENTS.md）。
  */
 export const TAURI_EVENT = {
@@ -13,7 +13,7 @@ export const TAURI_EVENT = {
   PREFERENCE_HIGHLIGHT_SETTING: "preference://highlight-setting",
   PREVIEW_UPDATED: "preview://updated",
   SETTINGS_UPDATED: "settings://updated",
-  UPDATE_PROGRESS: "update://progress",
+  SHORTCUT_CONFLICT: "shortcut://conflict",
   WINDOW_BEFORE_DESTROY: "window://before-destroy",
   WINDOW_LIFECYCLE: "window://lifecycle",
   WINDOW_VISIBILITY: "window://visibility",

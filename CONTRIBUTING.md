@@ -1,20 +1,20 @@
-# Contributing to EcoPaste
+# Contributing to RecoPaste
 
 English | [简体中文](./CONTRIBUTING.zh-CN.md)
 
-Thank you for helping improve EcoPaste. This guide covers the project scope,
+Thank you for helping improve RecoPaste. This guide covers the project scope,
 development setup, architecture boundaries, quality checks, and contribution
 expectations for code and documentation changes.
 
 ## Project Status
 
-EcoPaste has entered its stable release line. Future changes should evolve the
+RecoPaste starts its independent release line at 0.1.0. Future changes should evolve the
 current app directly and include migrations or upgrade handling for released
 user data when storage, settings, or database contracts change.
 
 ## Platform Scope
 
-EcoPaste supports macOS and Windows only.
+RecoPaste supports macOS and Windows only.
 
 Linux is not supported, and new code, dependencies, builds, and documentation
 should stay focused on macOS and Windows.
@@ -32,7 +32,7 @@ Use single-line Conventional Commits for commit messages, such as `feat:`,
 
 ## Architecture
 
-EcoPaste uses a Rust-first Tauri architecture:
+RecoPaste uses a Rust-first Tauri architecture:
 
 - `src-tauri/src/clipboard/` owns clipboard capture, content detection,
   writeback, source apps, resource storage, and loop suppression.
@@ -64,7 +64,7 @@ and `window://visibility`.
 
 - macOS or Windows.
 - Node.js 22.22.2+ (22.x), 24.15+ (24.x), or 26+.
-- pnpm 10 or newer.
+- pnpm 12 or newer.
 - Rust toolchain from `rust-toolchain.toml` (`1.96.0`, with `rustfmt` and
   `clippy`).
 - Native dependencies required by Tauri v2. See the
