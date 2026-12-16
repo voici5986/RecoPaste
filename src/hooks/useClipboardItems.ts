@@ -24,11 +24,21 @@ interface FetchRangeOptions {
 /**
  * 剪贴板列表 range cache：Rust 仍是查询、排序、搜索和 payload 裁剪的唯一真相；
  * 前端只按 Virtuoso 的可视范围缓存少量已加载行，避免无限滚动后持有完整列表。
+ * paused 保留缓存并暂停查询；恢复时合并隐藏期变化，仅补拉最新查询或当前范围。
  */
-export const useClipboardItems = (query: ClipboardItemQuery) => {
+export const useClipboardItems = (
+  query: ClipboardItemQuery,
+  paused = false,
+) => {
   const queryRef = useRef(query);
+  const pausedRef = useRef(paused);
+  const pendingResetRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  pausedRef.current = paused;
 
   const requestTokenRef = useRef(0);
+  const requestSequenceRef = useRef(0);
+  const committedSequenceRef = useRef(0);
   const itemsRef = useRef(new Map<number, ClipboardItem>());
   const totalRef = useRef(0);
   const loadingRangesRef = useRef<ClipboardItemsRange[]>([]);
@@ -71,17 +81,19 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
 
   const removeLoadingRange = useCallback((range: ClipboardItemsRange) => {
     loadingRangesRef.current = loadingRangesRef.current.filter((current) => {
-      return current.start !== range.start || current.end !== range.end;
+      return current !== range;
     });
     setLoadingRangeCount(loadingRangesRef.current.length);
   }, []);
 
   const fetchRange = useCallback(
-    async (
+    async function requestRange(
       rawStartIndex: number,
       rawEndIndex: number,
       options: FetchRangeOptions,
-    ) => {
+    ): Promise<void> {
+      if (pausedRef.current) return;
+
       const range = normalizeFetchRange(
         rawStartIndex,
         rawEndIndex,
@@ -95,25 +107,96 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
         if (hasCoveringLoadingRange(loadingRangesRef.current, range)) return;
       }
 
+      const sequence = ++requestSequenceRef.current;
       addLoadingRange(range);
 
       try {
+        const query = queryRef.current;
+        const isStale = () => {
+          return options.token !== requestTokenRef.current || pausedRef.current;
+        };
         const page = await listClipboardItems({
-          ...queryRef.current,
+          ...query,
           limit: range.end - range.start + 1,
           offset: range.start,
         });
+        if (isStale()) return;
 
-        if (options.token !== requestTokenRef.current) return;
+        // 深页刷新还需恢复置顶区。导入导致旧页越界时直接使用新首页。
+        const outOfBounds = range.start >= page.total;
+        let head = range.start === 0 ? page : null;
+        if (
+          range.start > 0 &&
+          page.total > 0 &&
+          (options.replace || outOfBounds)
+        ) {
+          head = await listClipboardItems({
+            ...query,
+            limit: PAGE_SIZE,
+            offset: 0,
+          });
+          if (isStale()) return;
+        }
 
-        const nextTotal = Math.max(0, page.total);
-        const nextItems = options.replace
-          ? new Map<number, ClipboardItem>()
-          : new Map(itemsRef.current);
+        // 置顶项可能跨页。只在整页均为置顶时继续读取。
+        const leading = head ? [...head.list] : [];
+        while (
+          head?.hasMore &&
+          leading.length < head.total &&
+          head.list.length > 0 &&
+          head.list.every((item) => {
+            return item.isPinned;
+          })
+        ) {
+          head = await listClipboardItems({
+            ...query,
+            limit: PAGE_SIZE,
+            offset: leading.length,
+          });
+          if (isStale()) return;
+          leading.push(...head.list);
+        }
 
-        page.list.forEach((item, offset) => {
-          const index = range.start + offset;
-          if (index < nextTotal) nextItems.set(index, item);
+        const nextTotal = Math.max(0, head?.total ?? page.total);
+        // 同一轮并发分页允许旧响应补齐缺口，但不能覆盖较新行或回退总数。
+        const fillOnly = sequence < committedSequenceRef.current;
+        if (fillOnly && nextTotal !== totalRef.current) {
+          const view = viewRangeRef.current;
+          const visible = {
+            end: Math.min(view.end, totalRef.current - 1),
+            start: view.start,
+          };
+          if (
+            visible.start <= range.end &&
+            visible.end >= range.start &&
+            visible.start <= visible.end &&
+            !isRangeLoaded(itemsRef.current, visible)
+          ) {
+            await requestRange(visible.start, visible.end, {
+              force: true,
+              token: options.token,
+            });
+          }
+          return;
+        }
+        if (!fillOnly) committedSequenceRef.current = sequence;
+        const nextItems =
+          !fillOnly && (options.replace || outOfBounds)
+            ? new Map<number, ClipboardItem>()
+            : new Map(itemsRef.current);
+
+        if (!fillOnly && range.start >= nextTotal) {
+          viewRangeRef.current = { end: PAGE_SIZE - 1, start: 0 };
+        }
+        if (range.start > 0)
+          page.list.forEach((item, offset) => {
+            const index = range.start + offset;
+            if (index < nextTotal && (!fillOnly || !nextItems.has(index)))
+              nextItems.set(index, item);
+          });
+        leading.forEach((item, index) => {
+          if (index < nextTotal && (!fillOnly || !nextItems.has(index)))
+            nextItems.set(index, item);
         });
 
         trimCache(nextItems, viewRangeRef.current, nextTotal);
@@ -147,6 +230,11 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
   );
 
   const reload = useCallback(() => {
+    if (pausedRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+
     const token = requestTokenRef.current + 1;
     requestTokenRef.current = token;
     resetLoadingRanges();
@@ -175,6 +263,13 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
   ]);
 
   const resetAndReload = useCallback(() => {
+    if (pausedRef.current) {
+      pendingResetRef.current = true;
+      return;
+    }
+
+    pendingResetRef.current = false;
+    pendingRefreshRef.current = false;
     const token = requestTokenRef.current + 1;
     requestTokenRef.current = token;
     resetLoadingRanges();
@@ -201,6 +296,11 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
   ]);
 
   const reloadCurrentRange = useCallback(() => {
+    if (pausedRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+
     const token = requestTokenRef.current + 1;
     requestTokenRef.current = token;
     resetLoadingRanges();
@@ -246,21 +346,24 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     [items],
   );
 
-  const getItemIndexById = useCallback(
-    (id: string) => {
-      for (const [index, item] of items) {
-        if (item.id === id) return index;
-      }
+  const getItemIndexById = useCallback((id: string) => {
+    for (const [index, item] of itemsRef.current) {
+      if (item.id === id) return index;
+    }
 
-      return null;
-    },
-    [items],
-  );
+    return null;
+  }, []);
 
   const removeItemById = useCallback(
     (id: string) => {
       const removeIndex = getItemIndexById(id);
-      if (removeIndex === null) return;
+      if (removeIndex === null) {
+        reloadCurrentRange();
+        return;
+      }
+
+      requestTokenRef.current += 1;
+      resetLoadingRanges();
 
       const nextItems = new Map<number, ClipboardItem>();
       for (const [index, item] of itemsRef.current) {
@@ -282,7 +385,14 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
         },
       );
     },
-    [commitItems, commitTotal, fetchRange, getItemIndexById],
+    [
+      commitItems,
+      commitTotal,
+      fetchRange,
+      getItemIndexById,
+      reloadCurrentRange,
+      resetLoadingRanges,
+    ],
   );
 
   const patchItemById = useCallback(
@@ -321,6 +431,26 @@ export const useClipboardItems = (query: ClipboardItemQuery) => {
     query.pinned,
     query.sort,
   ]);
+
+  // 隐藏时保留缓存并丢弃进行中查询的结果；恢复时只消费最新查询或当前可视范围。
+  useEffect(() => {
+    if (paused) {
+      requestTokenRef.current += 1;
+      resetLoadingRanges();
+      pendingRefreshRef.current = true;
+      return;
+    }
+
+    if (pendingResetRef.current) {
+      resetAndReload();
+      return;
+    }
+
+    if (!pendingRefreshRef.current) return;
+
+    pendingRefreshRef.current = false;
+    reloadCurrentRange();
+  }, [paused, reloadCurrentRange, resetAndReload, resetLoadingRanges]);
 
   return {
     findItemById,
@@ -385,6 +515,9 @@ function trimCache(
   viewRange: ClipboardItemsRange,
   total: number,
 ) {
+  for (const index of items.keys()) {
+    if (index >= total) items.delete(index);
+  }
   if (items.size <= CACHE_MAX_ROWS) return;
 
   const center = Math.floor((viewRange.start + viewRange.end) / 2);

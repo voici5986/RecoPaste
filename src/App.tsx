@@ -14,7 +14,7 @@ import { WINDOW_LABEL } from "@/constants/windows";
 import { useAppTheme } from "@/hooks/useAppTheme";
 import { router } from "./router";
 import { settingsReady, settingsState } from "./stores/settings";
-import "./stores/windowLifecycle";
+import { windowLifecycleReady } from "./stores/windowLifecycle";
 import type { Language } from "./types/settings";
 import { setMessageApi, setModalApi } from "./utils/feedback";
 import { log } from "./utils/log";
@@ -70,8 +70,9 @@ const App: FC = () => {
   }, [i18n, language]);
 
   // settingsReady 已由 use() gate，挂载即视为前端基础初始化完成；回报 Rust 推进窗口到 ready 阶段。
-  // notifyWindowReady 内部已吞掉并记录失败，这里无需再 try/catch。
+  // 先完成生命周期订阅与初态同步，避免 Preference / Onboarding 重建后漏掉 ready 事件。
   useMount(async () => {
+    await windowLifecycleReady;
     await notifyWindowReady(getCurrentWebviewWindow().label);
   });
 

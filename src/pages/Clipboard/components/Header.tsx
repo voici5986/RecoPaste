@@ -1,11 +1,12 @@
-import { useDebounceFn } from "ahooks";
+import { useDebounceFn, useMount } from "ahooks";
 import type { MenuProps } from "antd";
 import type { ChangeEvent, FC } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 import {
   clearClipboardItems,
+  getClipboardWindowPinned,
   setClipboardWindowPinned,
   showWindow,
 } from "@/commands";
@@ -16,18 +17,13 @@ import Dropdown, {
 } from "@/components/Dropdown";
 import KeyHint from "@/components/KeyHint";
 import Tooltip from "@/components/Tooltip";
-import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
-import { useTauriListen } from "@/hooks/useTauriListen";
+import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { clipboardViewState } from "@/stores/clipboardView";
+import { clipboardWindowState } from "@/stores/clipboardWindow";
 import { settingsState } from "@/stores/settings";
 import { formatShortcutDisplay } from "@/utils/shortcut";
 import SearchInput from "./SearchInput";
-
-interface WindowVisibilityPayload {
-  label: string;
-  visible: boolean;
-}
 
 type HeaderMoreMenuKey = "clear" | "preference";
 
@@ -39,11 +35,13 @@ const PREFERENCE_SHORTCUT = formatShortcutDisplay("CmdOrCtrl+,", " ");
  */
 const Header: FC = () => {
   const { t } = useTranslation("clipboard");
+  const lifecycle = useWindowLifecycle();
+  const clipboardWindow = useSnapshot(clipboardWindowState);
   const settings = useSnapshot(settingsState);
-  const [pinned, setPinned] = useState(false);
   const [searchBlurToken, setSearchBlurToken] = useState(0);
   const [searchClearToken, setSearchClearToken] = useState(0);
   const [searchFocusToken, setSearchFocusToken] = useState(0);
+  const previousWindowVisibleRef = useRef(false);
 
   /**
    * 统一处理偏好设置入口（按钮点击/快捷键）。
@@ -75,14 +73,22 @@ const Header: FC = () => {
   };
 
   /**
-   * 切换剪贴板窗口固定态：Rust 侧立即生效（resign_key / 外部点击钩子读取），本地态仅用于按钮渲染。
+   * Rust 更新成功后同步共享 Pin 镜像，组件重新挂载时继续复用当前窗口状态。
    */
   const handleTogglePinned = async () => {
-    const next = !pinned;
+    const next = !clipboardWindow.pinned;
 
     await setClipboardWindowPinned(next);
-    setPinned(next);
+    clipboardWindowState.pinned = next;
   };
+
+  useMount(async () => {
+    try {
+      clipboardWindowState.pinned = await getClipboardWindowPinned();
+    } catch {
+      // 命令包装层已统一记录读取失败；保留当前镜像，后续点击仍以该值切换。
+    }
+  });
 
   /**
    * 防抖写入共享 store：连续打字时仅保留最后一次值，下游 List 直接消费 store 触发查询。
@@ -129,12 +135,7 @@ const Header: FC = () => {
   /**
    * 剪贴板窗口显隐变化时执行搜索框偏好：下次显示时清空关键词，显示后按设置自动聚焦。
    */
-  const handleWindowVisibility = (event: {
-    payload: WindowVisibilityPayload;
-  }) => {
-    const { label, visible } = event.payload;
-    if (label !== WINDOW_LABEL.CLIPBOARD) return;
-
+  const handleWindowVisibility = (visible: boolean) => {
     if (!visible) {
       blurSearch();
 
@@ -158,10 +159,13 @@ const Header: FC = () => {
     focusSearch();
   };
 
-  useTauriListen<WindowVisibilityPayload>(
-    TAURI_EVENT.WINDOW_VISIBILITY,
-    handleWindowVisibility,
-  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅在生命周期可见性变化时执行搜索框打开/隐藏偏好
+  useEffect(() => {
+    if (previousWindowVisibleRef.current === lifecycle.visible) return;
+
+    previousWindowVisibleRef.current = lifecycle.visible;
+    handleWindowVisibility(lifecycle.visible);
+  }, [lifecycle.visible]);
 
   const moreMenuItems: DropdownMenuItems = [
     {
@@ -197,7 +201,9 @@ const Header: FC = () => {
           size="small"
         />
 
-        <Tooltip title={t(pinned ? "header.unpin" : "header.pin")}>
+        <Tooltip
+          title={t(clipboardWindow.pinned ? "header.unpin" : "header.pin")}
+        >
           <CustomIconButton
             icon={
               <KeyHint
@@ -208,7 +214,7 @@ const Header: FC = () => {
             }
             onClick={handleTogglePinned}
             size="small"
-            type={pinned ? "primary" : "text"}
+            type={clipboardWindow.pinned ? "primary" : "text"}
           />
         </Tooltip>
 

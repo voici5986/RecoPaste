@@ -3,11 +3,10 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useSnapshot } from "valtio";
 import { showClipboardPreview } from "@/commands";
-import { TAURI_EVENT } from "@/constants/events";
-import { WINDOW_LABEL } from "@/constants/windows";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
-import { useTauriListen } from "@/hooks/useTauriListen";
+import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { settingsState } from "@/stores/settings";
+import { windowLifecycleState } from "@/stores/windowLifecycle";
 import type { ClipboardItem } from "@/types/clipboard";
 import { log } from "@/utils/log";
 import {
@@ -19,7 +18,6 @@ import {
   type PreviewSession,
   type PreviewTrigger,
   type UseClipboardPreviewControllerOptions,
-  type WindowVisibilityPayload,
 } from "./previewController";
 
 const KEYBOARD_PREVIEW_MAX_FRAMES = 36;
@@ -47,12 +45,13 @@ export function useClipboardPreviewController(
   options: UseClipboardPreviewControllerOptions,
 ) {
   const { getActiveItem, itemElementMapRef, onHoverSelect } = options;
+  const lifecycle = useWindowLifecycle();
+  const previousWindowVisibleRef = useRef(lifecycle.visible);
   const [previewSession, setPreviewSession] = useState<PreviewSession | null>(
     null,
   );
   const hoverTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
-  const clipboardWindowVisibleRef = useRef(true);
   const previewSessionRef = useRef<PreviewSession | null>(null);
   const previewOpenRequestIdRef = useRef(0);
   const previewMoveFrameRef = useRef<number | null>(null);
@@ -113,18 +112,17 @@ export function useClipboardPreviewController(
     };
   }, []);
 
-  const handleWindowVisibility = (event: {
-    payload: WindowVisibilityPayload;
-  }) => {
-    if (event.payload.label !== WINDOW_LABEL.CLIPBOARD) return;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 生命周期隐藏/休眠时取消预览定时器、动画帧和进行中的打开请求
+  useEffect(() => {
+    const wasVisible = previousWindowVisibleRef.current;
+    previousWindowVisibleRef.current = lifecycle.visible;
 
-    clipboardWindowVisibleRef.current = event.payload.visible;
-    if (event.payload.visible) return;
+    if (lifecycle.visible || (!wasVisible && lifecycle.phase !== "dormant")) {
+      return;
+    }
 
-    closePreview("windowHidden");
-  };
-
-  useTauriListen(TAURI_EVENT.WINDOW_VISIBILITY, handleWindowVisibility);
+    closePreview(lifecycle.phase);
+  }, [lifecycle.phase, lifecycle.visible]);
 
   const handleWindowBlur = () => {
     if (!previewSessionRef.current) return;
@@ -160,11 +158,12 @@ export function useClipboardPreviewController(
     item: ClipboardItem,
     event: ReactPointerEvent<HTMLDivElement>,
   ) => {
+    if (!windowLifecycleState.visible) return;
+
     const pointerY = event.clientY;
 
     onHoverSelect(item.id);
 
-    if (!clipboardWindowVisibleRef.current) return;
     if (previewSessionRef.current?.trigger === "keyboard") {
       cancelHoverPreview();
       cancelHoverHide();
@@ -193,7 +192,7 @@ export function useClipboardPreviewController(
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = null;
 
-      if (!clipboardWindowVisibleRef.current) return;
+      if (!windowLifecycleState.visible) return;
       if (!settingsState.clipboard.preview.hoverEnabled) return;
 
       const target = pendingHoverTargetRef.current;
@@ -211,6 +210,8 @@ export function useClipboardPreviewController(
     item: ClipboardItem,
     event: ReactPointerEvent<HTMLDivElement>,
   ) => {
+    if (!windowLifecycleState.visible) return;
+
     const pointerY = event.clientY;
 
     if (hoverTimerRef.current !== null) {
@@ -283,6 +284,8 @@ export function useClipboardPreviewController(
    * Space 按下打开当前 active item；忽略重复 keydown，避免重复 IPC。
    */
   const handlePreviewSpaceDown = (event: KeyboardEvent) => {
+    if (!windowLifecycleState.visible) return;
+
     event.preventDefault();
 
     if (!previewSettings.spaceEnabled) return;
@@ -317,6 +320,8 @@ export function useClipboardPreviewController(
    * 方向键移动到新 active item 时同步 keyboard preview。
    */
   const handleKeyboardPreviewMove = (item: ClipboardItem) => {
+    if (!windowLifecycleState.visible) return;
+
     if (previewSessionRef.current?.trigger !== "keyboard") return;
 
     scheduleKeyboardPreviewMove(item);
@@ -350,7 +355,7 @@ export function useClipboardPreviewController(
     trigger: PreviewTrigger,
     pointerY?: number,
   ) => {
-    if (!clipboardWindowVisibleRef.current) return;
+    if (!windowLifecycleState.visible) return;
 
     const element = itemElementMapRef.current.get(item.id);
     const rect = element?.getBoundingClientRect();
@@ -362,7 +367,7 @@ export function useClipboardPreviewController(
     commitPreviewSession({ itemId: item.id, trigger });
 
     try {
-      if (!clipboardWindowVisibleRef.current) return;
+      if (!windowLifecycleState.visible) return;
 
       const state = await showClipboardPreview(item.id, {
         height: rect.height,
@@ -373,7 +378,7 @@ export function useClipboardPreviewController(
       });
 
       if (requestId !== previewOpenRequestIdRef.current) return;
-      if (!state || !clipboardWindowVisibleRef.current) {
+      if (!state || !windowLifecycleState.visible) {
         closePreview("previewShowSuppressed");
       }
     } catch (error) {

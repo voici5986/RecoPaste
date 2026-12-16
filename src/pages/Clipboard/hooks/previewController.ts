@@ -4,6 +4,8 @@ import type { ClipboardItem } from "@/types/clipboard";
 import type { PreviewHoverDelayMs } from "@/types/settings";
 import { log } from "@/utils/log";
 
+export type { WindowVisibilityPayload } from "@/types/events";
+
 export const HOVER_DELAY_MS: Record<PreviewHoverDelayMs, number> = {
   ms300: 300,
   ms500: 500,
@@ -16,11 +18,6 @@ export type PreviewTrigger = "keyboard" | "hover";
 export interface PreviewSession {
   itemId: string;
   trigger: PreviewTrigger;
-}
-
-export interface WindowVisibilityPayload {
-  label: string;
-  visible: boolean;
 }
 
 export interface UseClipboardPreviewControllerOptions {

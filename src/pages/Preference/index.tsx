@@ -1,26 +1,11 @@
 import { getName, getVersion } from "@tauri-apps/api/app";
 import { useMount } from "ahooks";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import type { ChangeEvent, FC } from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import type { FC } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
-import {
-  type BackupReceivedPayload,
-  type ChangeStorageLocationResult,
-  type CleanCacheResult,
-  type ExportHistoryBackupResult,
-  getStorageLocation,
-  getStorageUsage,
-  type ImportHistoryBackupResult,
-  type StorageLocation,
-  type StorageUsage,
-  takePendingBackup,
-  takePendingPreferenceHighlight,
-} from "@/commands";
 import ScrollArea from "@/components/ScrollArea";
-import { TAURI_EVENT } from "@/constants/events";
-import { useTauriListen } from "@/hooks/useTauriListen";
 import { settingsState } from "@/stores/settings";
 import { preloadSourceApps, reloadSourceApps } from "@/stores/sourceApps";
 import type { Settings } from "@/types/settings";
@@ -30,34 +15,14 @@ import BackupImportModal from "./components/BackupImportModal";
 import PreferenceHeader from "./components/PreferenceHeader";
 import PreferenceSection from "./components/PreferenceSection";
 import PreferenceSidebar from "./components/PreferenceSidebar";
-import { preferenceTabs } from "./config/preferenceSchema";
+import { usePreferenceEvents } from "./hooks/usePreferenceEvents";
+import { usePreferenceNavigation } from "./hooks/usePreferenceNavigation";
+import { usePreferenceStorage } from "./hooks/usePreferenceStorage";
 import {
   commitSettingChange,
   settingValuesEqual,
 } from "./services/preferenceSettings";
-import type {
-  PreferenceSetting,
-  PreferenceStorageState,
-  PreferenceTabId,
-  SettingValue,
-} from "./types/preferences";
-import {
-  resetContentScroll,
-  scrollHighlightedSetting,
-} from "./utils/preferenceScroll";
-import {
-  type PreferenceSearchResult,
-  searchPreferenceSettings,
-} from "./utils/preferenceSearch";
-
-type PreferenceHighlightTarget = {
-  settingId: string;
-  token: number;
-};
-
-interface PreferenceHighlightSettingPayload {
-  settingId: string;
-}
+import type { PreferenceSetting, SettingValue } from "./types/preferences";
 
 interface AppMetadata {
   name: string;
@@ -65,92 +30,48 @@ interface AppMetadata {
 }
 
 /**
- * EcoPaste 偏好设置：以用户心智组织设置，而非代码模块。
+ * RecoPaste 偏好设置：以用户心智组织设置，而非代码模块。
  */
 const Preference: FC = () => {
   const { t } = useTranslation("preferences");
   const settings = useSnapshot(settingsState) as Settings;
   const shouldReduceMotion = useReducedMotion();
   const reduceMotion = shouldReduceMotion === true;
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const [activeTabId, setActiveTabId] = useState<PreferenceTabId>("record");
-  const [activeSectionId, setActiveSectionId] = useState("capture");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [highlightTarget, setHighlightTarget] =
-    useState<PreferenceHighlightTarget | null>(null);
+  const {
+    activeSection,
+    activeSectionId,
+    activeTab,
+    activeTabId,
+    contentRef,
+    handlePickSearchResult,
+    handleSearchChange,
+    handleSectionSelect,
+    handleTabSelect,
+    highlightBackupImport,
+    highlightSetting,
+    highlightTarget,
+    isSourceSection,
+    searchQuery,
+    searchResults,
+    totalSettings,
+  } = usePreferenceNavigation(t, reduceMotion);
   const [appMetadata, setAppMetadata] = useState<AppMetadata>({
     name: "",
     version: "",
   });
-  const [storageState, setStorageState] =
-    useState<PreferenceStorageState>("loading");
-  const [storageUsage, setStorageUsage] = useState<StorageUsage | null>(null);
-  const [storageLocation, setStorageLocation] =
-    useState<StorageLocation | null>(null);
-  const [backupImportTarget, setBackupImportTarget] =
-    useState<BackupReceivedPayload | null>(null);
-
-  const activeTab =
-    preferenceTabs.find((tab) => {
-      return tab.id === activeTabId;
-    }) ?? preferenceTabs[0];
-  const searchResults = useMemo(() => {
-    return searchPreferenceSettings(searchQuery, t);
-  }, [searchQuery, t]);
-  const totalSettings = activeTab.sections.reduce((total, section) => {
-    return total + section.settings.length;
-  }, 0);
-  const activeSection =
-    activeTab.sections.find((section) => {
-      return section.id === activeSectionId;
-    }) ?? activeTab.sections[0];
-  const isSourceSection = activeSection?.id === "source";
-
-  const handleSearchChange = (event: ChangeEvent<HTMLInputElement>) => {
-    setSearchQuery(event.target.value);
-  };
-
-  const handleTabSelect = (nextTabId: PreferenceTabId) => {
-    const nextTab =
-      preferenceTabs.find((tab) => {
-        return tab.id === nextTabId;
-      }) ?? preferenceTabs[0];
-    const nextSectionId = nextTab.sections[0]?.id ?? "";
-
-    setActiveTabId(nextTabId);
-    setActiveSectionId(nextSectionId);
-    resetContentScroll(contentRef.current);
-  };
-
-  const handleSectionSelect = (sectionId: string) => {
-    setActiveSectionId(sectionId);
-    resetContentScroll(contentRef.current);
-  };
-
-  const handlePickSearchResult = (result: PreferenceSearchResult) => {
-    setActiveTabId(result.tab.id);
-    setActiveSectionId(result.section.id);
-    setSearchQuery("");
-    highlightSetting(result.setting.id);
-  };
-
-  /**
-   * 切换到指定设置项所属分类，并触发滚动高亮。
-   */
-  const highlightSetting = (settingId: string) => {
-    const target = findPreferenceSetting(settingId);
-    if (!target) return;
-
-    setActiveTabId(target.tab.id);
-    setActiveSectionId(target.section.id);
-    setSearchQuery("");
-    setHighlightTarget((currentTarget) => {
-      return {
-        settingId,
-        token: (currentTarget?.token ?? 0) + 1,
-      };
-    });
-  };
+  const {
+    handleActionComplete,
+    refreshStorage,
+    storageLocation,
+    storageState,
+    storageUsage,
+  } = usePreferenceStorage();
+  const { backupImportTarget, closeBackupImportModal, handleBackupImported } =
+    usePreferenceEvents(
+      highlightBackupImport,
+      highlightSetting,
+      refreshStorage,
+    );
 
   const handleSettingChange = async (
     setting: PreferenceSetting,
@@ -169,86 +90,6 @@ const Preference: FC = () => {
     }
   };
 
-  const highlightBackupImport = () => {
-    setActiveTabId("data");
-    setActiveSectionId("backup");
-    setHighlightTarget((currentTarget) => {
-      return {
-        settingId: "backup.importHistory",
-        token: (currentTarget?.token ?? 0) + 1,
-      };
-    });
-  };
-
-  const handleBackupReceived = (payload: BackupReceivedPayload) => {
-    highlightBackupImport();
-    setBackupImportTarget(payload);
-  };
-
-  /**
-   * 关闭备份导入弹窗并丢弃当前接收的文件路径。
-   */
-  const closeBackupImportModal = () => {
-    setBackupImportTarget(null);
-  };
-
-  /**
-   * 导入完成后刷新存储占用。
-   */
-  const handleBackupImported = (_result: ImportHistoryBackupResult) => {
-    closeBackupImportModal();
-    void initializeStorageUsage();
-  };
-
-  const handleActionComplete = (
-    setting: PreferenceSetting,
-    result?:
-      | ChangeStorageLocationResult
-      | CleanCacheResult
-      | ExportHistoryBackupResult,
-  ) => {
-    if (result && "location" in result) {
-      setStorageLocation(result.location);
-      setStorageUsage(result.storageUsage);
-      setStorageState("ready");
-      return;
-    }
-
-    if (result && "storageUsage" in result) {
-      setStorageUsage(result.storageUsage);
-      setStorageState("ready");
-      return;
-    }
-
-    if (
-      setting.id.startsWith("localData.") ||
-      setting.id.startsWith("backup.")
-    ) {
-      void initializeStorageUsage();
-    }
-  };
-
-  /**
-   * 加载当前环境数据目录的递归占用，用于侧栏低频状态展示。
-   */
-  const initializeStorageUsage = async () => {
-    setStorageState("loading");
-
-    try {
-      const [usage, location] = await Promise.all([
-        getStorageUsage(),
-        getStorageLocation(),
-      ]);
-
-      setStorageUsage(usage);
-      setStorageLocation(location);
-      setStorageState("ready");
-    } catch (error) {
-      log.warn("load storage usage failed", error);
-      setStorageState("error");
-    }
-  };
-
   /**
    * 从 Tauri 应用元信息读取展示名称和版本，避免前端手写包信息。
    */
@@ -262,71 +103,10 @@ const Preference: FC = () => {
     }
   };
 
-  useMount(async () => {
-    void initializeStorageUsage();
+  useMount(() => {
     void initializeAppMetadata();
     void preloadSourceApps();
-
-    // 窗口空闲销毁后重建时，备份接收 / 定位高亮事件已无法 push 给刚挂载的前端，改为主动拉取暂存值。
-    const pendingBackup = await takePendingBackup();
-
-    if (pendingBackup) {
-      handleBackupReceived(pendingBackup);
-    }
-
-    const pendingHighlight = await takePendingPreferenceHighlight();
-
-    if (pendingHighlight) {
-      highlightSetting(pendingHighlight);
-    }
   });
-
-  useTauriListen<BackupReceivedPayload>(
-    TAURI_EVENT.BACKUP_RECEIVED,
-    (event) => {
-      handleBackupReceived(event.payload);
-    },
-  );
-
-  useTauriListen<PreferenceHighlightSettingPayload>(
-    TAURI_EVENT.PREFERENCE_HIGHLIGHT_SETTING,
-    (event) => {
-      highlightSetting(event.payload.settingId);
-    },
-  );
-
-  useEffect(() => {
-    if (!highlightTarget) return;
-
-    const scrollTimer = window.setTimeout(
-      () => {
-        scrollHighlightedSetting(
-          contentRef.current,
-          highlightTarget.settingId,
-          reduceMotion,
-        );
-      },
-      reduceMotion ? 0 : 140,
-    );
-    const clearTimer = window.setTimeout(
-      () => {
-        setHighlightTarget((currentTarget) => {
-          if (!currentTarget) return currentTarget;
-          if (currentTarget.token !== highlightTarget.token) {
-            return currentTarget;
-          }
-
-          return null;
-        });
-      },
-      reduceMotion ? 1200 : 2200,
-    );
-
-    return () => {
-      window.clearTimeout(scrollTimer);
-      window.clearTimeout(clearTimer);
-    };
-  }, [highlightTarget, reduceMotion]);
 
   useEffect(() => {
     if (!isSourceSection) return;
@@ -415,23 +195,5 @@ const Preference: FC = () => {
     </div>
   );
 };
-
-/**
- * 从完整偏好设置 schema 中找到指定设置项及其所属层级。
- */
-function findPreferenceSetting(settingId: string) {
-  for (const tab of preferenceTabs) {
-    for (const section of tab.sections) {
-      const setting = section.settings.find((item) => {
-        return item.id === settingId;
-      });
-      if (!setting) continue;
-
-      return { section, setting, tab };
-    }
-  }
-
-  return null;
-}
 
 export default Preference;

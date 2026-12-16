@@ -22,15 +22,12 @@ import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import type { ClipboardAction } from "@/types/clipboard";
+import type { WindowBeforeDestroyPayload } from "@/types/events";
 import { cn } from "@/utils/cn";
 import { formatShortcutDisplay } from "@/utils/shortcut";
 
 interface MenuSurfaceProps {
   children: ReactNode;
-}
-
-interface BeforeDestroyPayload {
-  label: string;
 }
 
 /**
@@ -64,14 +61,16 @@ const ContextMenu: FC = () => {
     },
   );
 
-  const handleBeforeDestroy = (event: { payload: BeforeDestroyPayload }) => {
+  const handleBeforeDestroy = (event: {
+    payload: WindowBeforeDestroyPayload;
+  }) => {
     if (event.payload.label !== WINDOW_LABEL.CONTEXT_MENU) return;
 
     setPayload(null);
     setActiveSubmenuAction(null);
   };
 
-  useTauriListen<BeforeDestroyPayload>(
+  useTauriListen<WindowBeforeDestroyPayload>(
     TAURI_EVENT.WINDOW_BEFORE_DESTROY,
     handleBeforeDestroy,
   );
@@ -244,13 +243,15 @@ export const ContextSubmenu: FC = () => {
     },
   );
 
-  const handleBeforeDestroy = (event: { payload: BeforeDestroyPayload }) => {
+  const handleBeforeDestroy = (event: {
+    payload: WindowBeforeDestroyPayload;
+  }) => {
     if (event.payload.label !== WINDOW_LABEL.CONTEXT_SUBMENU) return;
 
     setPayload(null);
   };
 
-  useTauriListen<BeforeDestroyPayload>(
+  useTauriListen<WindowBeforeDestroyPayload>(
     TAURI_EVENT.WINDOW_BEFORE_DESTROY,
     handleBeforeDestroy,
   );

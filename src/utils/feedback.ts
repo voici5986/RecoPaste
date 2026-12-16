@@ -1,7 +1,7 @@
 import { message as staticMessage, Modal as staticModal } from "antd";
 import type { MessageInstance } from "antd/es/message/interface";
 
-type ModalConfirmApi = Pick<typeof staticModal, "confirm">;
+type ModalConfirmApi = Pick<typeof staticModal, "confirm" | "info">;
 
 let messageApi: MessageInstance = staticMessage;
 let modalApi: ModalConfirmApi = staticModal;

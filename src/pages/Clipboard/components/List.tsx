@@ -1,6 +1,4 @@
-import { useMount } from "ahooks";
 import { Empty, Spin } from "antd";
-import type { TFunction } from "i18next";
 import type {
   FC,
   MouseEvent as ReactMouseEvent,
@@ -8,11 +6,7 @@ import type {
 } from "react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  type TopItemListProps,
-  Virtuoso,
-  type VirtuosoHandle,
-} from "react-virtuoso";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useSnapshot } from "valtio";
 import {
   deleteClipboardItem,
@@ -41,25 +35,45 @@ import { WINDOW_LABEL } from "@/constants/windows";
 import { useClipboardItems } from "@/hooks/useClipboardItems";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useTauriListen } from "@/hooks/useTauriListen";
+import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { clipboardStatsState } from "@/stores/clipboardStats";
 import { clipboardViewState } from "@/stores/clipboardView";
 import { settingsState } from "@/stores/settings";
+import { windowLifecycleState } from "@/stores/windowLifecycle";
 import type {
   ClipboardAction,
   ClipboardGroupRecord,
   ClipboardItem,
   ClipboardKind,
-  ClipboardRange,
 } from "@/types/clipboard";
 import type { ItemAction } from "@/types/settings";
+import {
+  canDeleteClipboardItem,
+  requiresClipboardItemDeleteConfirmation,
+} from "@/utils/clipboardItemDeletion";
 import { cn } from "@/utils/cn";
 import { isMac } from "@/utils/is";
-import type { WindowVisibilityPayload } from "../hooks/previewController";
 import {
   isSpaceKey,
   useClipboardPreviewController,
 } from "../hooks/useClipboardPreviewController";
+import {
+  ClipboardListPlaceholder,
+  ClipboardTopItemList,
+} from "./ClipboardListPrimitives";
 import ClipboardCard from "./cards/ClipboardCard";
+import {
+  computeItemKey,
+  countLeadingPinnedItems,
+  getAllowedClipboardActions,
+  getAllowedItemActions,
+  getCurrentGroupName,
+  getEmptyDescription,
+  getNextKeyboardIndex,
+  getOpenClipboardAction,
+  getSelectedIdAfterDelete,
+  shouldRefreshCurrentGroup,
+} from "./listUtils";
 import NoteModal from "./NoteModal";
 
 /** 前 10 项的快捷键：index 0-8 对应 1-9，index 9 对应 0 */
@@ -85,6 +99,7 @@ interface ClipboardMenuActionPayload {
  */
 const List: FC = () => {
   const { t } = useTranslation("clipboard");
+  const lifecycle = useWindowLifecycle();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [firstVisibleIndex, setFirstVisibleIndex] = useState(0);
   const [isModifierPressed, setIsModifierPressed] = useState(false);
@@ -98,9 +113,7 @@ const List: FC = () => {
   const keywordRef = useRef("");
   const reloadCurrentRangeRef = useRef<() => void>(() => {});
   const deferredReloadRef = useRef(false);
-  // 剪贴板窗口启动即隐藏，初值取 false；首个 `window://visibility` show 事件会翻正。
-  // dormant（隐藏）期间到达的剪贴板更新一律延后，不 reload 隐藏窗口。
-  const clipboardWindowVisibleRef = useRef(false);
+  const pendingGroupsReloadRef = useRef(true);
 
   const snapshot = useSnapshot(clipboardViewState);
   const settings = useSnapshot(settingsState);
@@ -111,10 +124,7 @@ const List: FC = () => {
   const sort = settings.clipboard.content.sort;
   const redactSecrets = settings.clipboard.sensitive.redactSecrets;
   const quickActions = settings.clipboard.content.itemActions;
-  const deleteFavoriteItems = settings.clipboard.content.deleteFavoriteItems;
-  const deletePinnedItems = settings.clipboard.content.deletePinnedItems;
-  const deleteFavoriteItemsOnlyInFavoriteGroup =
-    settings.clipboard.content.deleteFavoriteItemsOnlyInFavoriteGroup;
+  const contentSettings = settings.clipboard.content;
   const { fileMaxCount } = display;
   const showOriginalPreview = settings.clipboard.content.showOriginalPreview;
   const quickActionLabels = buildItemActionLabels(t);
@@ -132,13 +142,16 @@ const List: FC = () => {
     reloadCurrentRange,
     removeItemById,
     total,
-  } = useClipboardItems({
-    favorite: range === "favorite" ? true : void 0,
-    groupId: groupId ?? void 0,
-    keyword,
-    kind: category ?? void 0,
-    sort,
-  });
+  } = useClipboardItems(
+    {
+      favorite: range === "favorite" ? true : void 0,
+      groupId: groupId ?? void 0,
+      keyword,
+      kind: category ?? void 0,
+      sort,
+    },
+    !lifecycle.visible,
+  );
   const topItemCount = countLeadingPinnedItems(getItem);
   const {
     closeHoverPreviewForScroll,
@@ -178,6 +191,8 @@ const List: FC = () => {
       return;
     }
 
+    if (!windowLifecycleState.visible) return;
+
     closePreviewRef.current("displaySettingChange");
     reloadCurrentRangeRef.current();
   }, [fileMaxCount, redactSecrets]);
@@ -192,16 +207,14 @@ const List: FC = () => {
   };
 
   /**
-   * 首次挂载时拉取分组名称。
-   */
-  useMount(() => {
-    void loadGroups();
-  });
-
-  /**
    * 自定义分组变化后同步刷新空状态文案可用的分组名。
    */
   const handleGroupsUpdated = () => {
+    if (!windowLifecycleState.visible) {
+      pendingGroupsReloadRef.current = true;
+      return;
+    }
+
     void loadGroups();
   };
 
@@ -213,11 +226,8 @@ const List: FC = () => {
    * 用 ref 读取最新滚动位置，规避闭包陷旧值（事件订阅只挂载一次）。
    */
   const handleClipboardUpdated = (payload: ClipboardUpdatedPayload) => {
-    // 剪贴板窗口隐藏（冻结态）期间不立即 reload：只记 pending，避免隐藏期间频繁复制触发反复 IPC + 重渲染。
-    if (!clipboardWindowVisibleRef.current) {
-      deferredReloadRef.current = true;
-      return;
-    }
+    // 隐藏期查询已暂停，恢复 visible 后由 useClipboardItems 统一补拉。
+    if (!windowLifecycleState.visible) return;
 
     if (payload.cleanup !== void 0) {
       closePreview("cleanup");
@@ -278,17 +288,14 @@ const List: FC = () => {
   );
 
   /**
-   * 剪贴板窗口显隐变化：更新可见性镜像；显示时按偏好重置分组与滚动位置。
-   * 可见性 ref 供 `handleClipboardUpdated` 判断是否处于冻结态——隐藏期间只记 pending，不立即 reload。
+   * 显示时按偏好重置分组与滚动位置，查询 hook 会统一补拉隐藏期数据。
    */
-  const handleWindowVisibility = (event: {
-    payload: WindowVisibilityPayload;
-  }) => {
-    const { label, visible } = event.payload;
-    if (label !== WINDOW_LABEL.CLIPBOARD) return;
-
-    clipboardWindowVisibleRef.current = visible;
-    if (!visible) return;
+  const handleWindowShown = () => {
+    deferredReloadRef.current = false;
+    if (pendingGroupsReloadRef.current) {
+      pendingGroupsReloadRef.current = false;
+      void loadGroups();
+    }
 
     const {
       scrollToTopOnOpen,
@@ -325,13 +332,14 @@ const List: FC = () => {
 
     setSelectedId(null);
     virtuosoRef.current?.scrollToIndex({ behavior: "auto", index: 0 });
-    consumeDeferredReloadAtTop();
   };
 
-  useTauriListen<WindowVisibilityPayload>(
-    TAURI_EVENT.WINDOW_VISIBILITY,
-    handleWindowVisibility,
-  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在窗口恢复 visible 时应用打开偏好，使用当前 render 的处理函数
+  useEffect(() => {
+    if (!lifecycle.visible) return;
+
+    handleWindowShown();
+  }, [lifecycle.visible]);
 
   /**
    * 删除 / 收藏 / 备注命令均不广播 clipboard://updated，故就地改本地镜像，
@@ -428,8 +436,7 @@ const List: FC = () => {
   };
 
   /**
-   * 快捷键触发的删除：复用 `deleteClipboardItem` 内置的二次确认弹窗，
-   * 仅当用户确认且 Rust 删除成功时才同步本地镜像。
+   * 快捷键触发的删除：由当前设置决定确认策略，仅在 Rust 删除成功后同步本地镜像。
    */
   const handleShortcutDelete = async (id: string) => {
     const target = findItemById(id);
@@ -440,8 +447,7 @@ const List: FC = () => {
 
     const deleted = await deleteClipboardItem(
       id,
-      target.isFavorite,
-      target.isPinned,
+      requiresClipboardItemDeleteConfirmation(target, contentSettings),
     );
 
     if (!deleted) return;
@@ -585,6 +591,8 @@ const List: FC = () => {
   useTauriListen(TAURI_EVENT.CLIPBOARD_MENU_ACTION, handleMenuActionEvent);
 
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (!windowLifecycleState.visible) return;
+
     const eventModifierPressed = isMac ? event.metaKey : event.ctrlKey;
 
     setIsModifierPressed(eventModifierPressed);
@@ -735,6 +743,8 @@ const List: FC = () => {
     startIndex: number;
     endIndex: number;
   }) => {
+    if (!windowLifecycleState.visible) return;
+
     setFirstVisibleIndex(startIndex);
 
     closeHoverPreviewForScroll();
@@ -753,7 +763,7 @@ const List: FC = () => {
    * 自动刷新请求只在顶部执行；离开顶部时保留 pending，等待回顶后消费。
    */
   function requestReloadAtTop() {
-    if (!isAtTopRef.current) {
+    if (!windowLifecycleState.visible || !isAtTopRef.current) {
       deferredReloadRef.current = true;
       return;
     }
@@ -821,7 +831,7 @@ const List: FC = () => {
     return (
       <Virtuoso
         atTopStateChange={handleAtTopStateChange}
-        components={{ TopItemList }}
+        components={{ TopItemList: ClipboardTopItemList }}
         computeItemKey={computeItemKey}
         itemContent={renderItemContent}
         rangeChanged={handleRangeChanged}
@@ -1037,20 +1047,7 @@ const List: FC = () => {
   }
 
   function renderPlaceholderItem(index: number) {
-    return (
-      <div aria-hidden="true" className={cn("px-3", { "pt-3": index !== 0 })}>
-        <div className="rounded-2 border-ant-border-secondary bg-ant-fill-quaternary min-h-24 border p-2">
-          <div className="text-ant-secondary flex items-center gap-1 text-xs">
-            <span className="rounded-1 bg-ant-fill-secondary size-4" />
-            <span className="rounded-1 bg-ant-fill-secondary h-3 w-16" />
-          </div>
-          <div className="mt-3 flex flex-col gap-2">
-            <span className="rounded-1 bg-ant-fill-secondary h-3 w-9/12" />
-            <span className="rounded-1 bg-ant-fill-secondary h-3 w-6/12" />
-          </div>
-        </div>
-      </div>
-    );
+    return <ClipboardListPlaceholder index={index} />;
   }
 
   /**
@@ -1077,15 +1074,7 @@ const List: FC = () => {
    * 判断当前条目是否允许删除：收藏 / 置顶条目分别受各自保护开关约束。
    */
   function canDeleteItem(item: ClipboardItem) {
-    if (item.isPinned && !deletePinnedItems) return false;
-
-    if (!item.isFavorite) return true;
-
-    if (!deleteFavoriteItems) return false;
-
-    if (!deleteFavoriteItemsOnlyInFavoriteGroup) return true;
-
-    return range === "favorite";
+    return canDeleteClipboardItem(item, contentSettings, range);
   }
 
   /**
@@ -1112,232 +1101,6 @@ const List: FC = () => {
 };
 
 /**
- * 生成空列表文案，按搜索词、范围、分类和自定义分组组合出具体提示。
- */
-function getEmptyDescription(
-  t: TFunction<"clipboard">,
-  keyword: string,
-  range: ClipboardRange,
-  category: ClipboardKind | null,
-  groupId: string | null,
-  groupName: string | null,
-) {
-  const isSearching = keyword.length > 0;
-  const isFavorite = range === "favorite";
-  const hasGroup = groupId !== null;
-  const categoryLabel = category ? t(`empty.categories.${category}`) : "";
-  const groupLabel = groupName ?? t("empty.groupFallback");
-
-  if (isSearching) {
-    return getSearchingEmptyDescription(
-      t,
-      keyword,
-      isFavorite,
-      hasGroup,
-      groupLabel,
-      categoryLabel,
-    );
-  }
-
-  if (hasGroup) {
-    if (isFavorite && category) {
-      return t("empty.groupFavoriteCategory", {
-        category: categoryLabel,
-        group: groupLabel,
-      });
-    }
-
-    if (isFavorite) {
-      return t("empty.groupFavorites", { group: groupLabel });
-    }
-
-    if (category) {
-      return t("empty.groupCategory", {
-        category: categoryLabel,
-        group: groupLabel,
-      });
-    }
-
-    return t("empty.group", { group: groupLabel });
-  }
-
-  if (isFavorite && category) {
-    return t("empty.favoriteCategory", { category: categoryLabel });
-  }
-
-  if (category) {
-    return t("empty.category", { category: categoryLabel });
-  }
-
-  return t(isFavorite ? "empty.favorites" : "empty.history");
-}
-
-/**
- * 生成搜索空状态文案，覆盖范围 / 分类 / 分组三种过滤维度。
- */
-function getSearchingEmptyDescription(
-  t: TFunction<"clipboard">,
-  keyword: string,
-  isFavorite: boolean,
-  hasGroup: boolean,
-  groupLabel: string,
-  categoryLabel: string,
-) {
-  const hasCategory = categoryLabel.length > 0;
-
-  if (hasGroup) {
-    if (isFavorite && hasCategory) {
-      return t("empty.searchGroupFavoriteCategory", {
-        category: categoryLabel,
-        group: groupLabel,
-        keyword,
-      });
-    }
-
-    if (isFavorite) {
-      return t("empty.searchGroupFavorites", {
-        group: groupLabel,
-        keyword,
-      });
-    }
-
-    if (hasCategory) {
-      return t("empty.searchGroupCategory", {
-        category: categoryLabel,
-        group: groupLabel,
-        keyword,
-      });
-    }
-
-    return t("empty.searchGroup", { group: groupLabel, keyword });
-  }
-
-  if (isFavorite && hasCategory) {
-    return t("empty.searchFavoriteCategory", {
-      category: categoryLabel,
-      keyword,
-    });
-  }
-
-  if (isFavorite) {
-    return t("empty.searchFavorites", { keyword });
-  }
-
-  if (hasCategory) {
-    return t("empty.searchCategory", { category: categoryLabel, keyword });
-  }
-
-  return t("empty.searchHistory", { keyword });
-}
-
-/**
- * 从当前已加载分组列表中取出选中分组名称；找不到时交给文案层兜底。
- */
-function getCurrentGroupName(
-  groups: ClipboardGroupRecord[],
-  groupId: string | null,
-) {
-  if (!groupId) return null;
-
-  const current = groups.find((record) => {
-    return record.id === groupId;
-  });
-
-  return current?.name ?? null;
-}
-
-/**
- * 根据方向键和当前选中 id 计算下一项索引。
- */
-function getNextKeyboardIndex(
-  getItemIndexById: (id: string) => number | null,
-  firstVisibleIndex: number,
-  selectedId: string | null,
-  total: number,
-  key: string,
-) {
-  const selectedIndex =
-    selectedId === null ? null : getItemIndexById(selectedId);
-  const currentIndex = selectedIndex ?? firstVisibleIndex;
-
-  if (key === "ArrowUp") {
-    return Math.max(0, currentIndex - 1);
-  }
-
-  return Math.min(total - 1, currentIndex + 1);
-}
-
-/**
- * 按条目保护规则过滤右键菜单动作，避免受保护项出现删除入口。
- */
-function getAllowedClipboardActions(
-  actions: ClipboardAction[] | undefined,
-  item: ClipboardItem,
-  canDeleteItem: (item: ClipboardItem) => boolean,
-) {
-  if (canDeleteItem(item)) return actions;
-
-  return actions?.filter((action) => {
-    return action !== "delete";
-  });
-}
-
-/**
- * 从后端声明的右键动作中取出可由 Cmd/Ctrl+O 触发的“打开”动作。
- */
-function getOpenClipboardAction(actions: ClipboardAction[] | undefined) {
-  const openActions: ClipboardAction[] = [
-    "openLink",
-    "sendEmail",
-    "revealInFinder",
-    "revealInExplorer",
-  ];
-
-  return actions?.find((action) => {
-    return openActions.includes(action);
-  });
-}
-
-/**
- * 按条目保护规则过滤悬停快捷动作，避免受保护项出现删除按钮。
- */
-function getAllowedItemActions(
-  actions: readonly ItemAction[],
-  item: ClipboardItem,
-  canDeleteItem: (item: ClipboardItem) => boolean,
-) {
-  if (canDeleteItem(item)) return [...actions];
-
-  return actions.filter((action) => {
-    return action !== "delete";
-  });
-}
-
-/**
- * 删除当前 active 项后优先选后一项；删除末尾时回退到前一项。
- * 右键删除非 active 项时保留当前显式选中，避免意外跳选。
- */
-function getSelectedIdAfterDelete(
-  getItem: (index: number) => ClipboardItem | null,
-  getItemIndexById: (id: string) => number | null,
-  activeFallbackIndex: number,
-  selectedId: string | null,
-  deletedId: string,
-) {
-  const deletedIndex = getItemIndexById(deletedId);
-  if (deletedIndex === null) return selectedId;
-
-  const activeId =
-    selectedId ?? getItem(activeFallbackIndex)?.id ?? getItem(0)?.id ?? null;
-
-  if (activeId !== deletedId) return selectedId;
-
-  const nextItem = getItem(deletedIndex + 1) ?? getItem(deletedIndex - 1);
-
-  return nextItem?.id ?? null;
-}
-
-/**
  * 判断 Cmd/Ctrl+C 是否应交给浏览器原生复制，避免覆盖输入框或文本选区复制。
  */
 function shouldUseNativeCopy(event: KeyboardEvent) {
@@ -1351,58 +1114,6 @@ function shouldUseNativeCopy(event: KeyboardEvent) {
   const selection = window.getSelection();
 
   return Boolean(selection && !selection.isCollapsed);
-}
-
-const computeItemKey = (index: number, item?: ClipboardItem) => {
-  return item?.id ?? `placeholder-${index}`;
-};
-
-/**
- * Virtuoso 的置顶项会 sticky 覆盖滚动内容；这里补实底色避免下方条目透出。
- */
-const TopItemList: FC<TopItemListProps> = (props) => {
-  const { children, style } = props;
-
-  return (
-    <div className="bg-ant-container relative z-10" style={style}>
-      {children}
-    </div>
-  );
-};
-
-/**
- * 统计当前已加载页开头连续置顶条目数，供 Virtuoso sticky top items 使用。
- */
-function countLeadingPinnedItems(
-  getItem: (index: number) => ClipboardItem | null,
-) {
-  let count = 0;
-
-  while (true) {
-    const item = getItem(count);
-    if (!item?.isPinned) break;
-
-    count += 1;
-  }
-
-  return count;
-}
-
-/**
- * 判断普通剪贴板更新是否会出现在当前分组列表中。
- */
-function shouldRefreshCurrentGroup(
-  range: ClipboardRange,
-  category: ClipboardKind | null,
-  groupId: string | null,
-  kind?: ClipboardKind,
-) {
-  if (groupId) return false;
-  if (range === "favorite") return false;
-  if (!category) return true;
-  if (kind === void 0) return false;
-
-  return category === kind;
 }
 
 export default List;

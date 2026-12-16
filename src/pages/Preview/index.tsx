@@ -11,6 +11,7 @@ import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { settingsState } from "@/stores/settings";
+import type { WindowBeforeDestroyPayload } from "@/types/events";
 import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
 import { cacheKey } from "./cache";
@@ -50,10 +51,6 @@ const EMPTY_CONNECTOR = {
   targetDot: EMPTY_POINT,
   targetSide: "left",
 } as const;
-
-interface BeforeDestroyPayload {
-  label: string;
-}
 
 /**
  * 系统级剪贴板预览窗口。
@@ -110,7 +107,9 @@ const Preview: FC = () => {
     },
   );
 
-  const handleBeforeDestroy = (event: { payload: BeforeDestroyPayload }) => {
+  const handleBeforeDestroy = (event: {
+    payload: WindowBeforeDestroyPayload;
+  }) => {
     if (event.payload.label !== WINDOW_LABEL.PREVIEW) return;
 
     setPreviewState(null);
@@ -119,7 +118,7 @@ const Preview: FC = () => {
     });
   };
 
-  useTauriListen<BeforeDestroyPayload>(
+  useTauriListen<WindowBeforeDestroyPayload>(
     TAURI_EVENT.WINDOW_BEFORE_DESTROY,
     handleBeforeDestroy,
   );

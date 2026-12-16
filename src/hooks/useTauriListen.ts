@@ -16,20 +16,32 @@ export const useTauriListen = <T>(
   handler: EventCallback<T>,
 ) => {
   const unlistenRef = useRef<(() => void) | undefined>(void 0);
+  const listenGenerationRef = useRef(0);
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
 
   useMount(async () => {
+    const listenGeneration = ++listenGenerationRef.current;
+
     try {
-      unlistenRef.current = await listen<T>(event, (payload) => {
+      const unlisten = await listen<T>(event, (payload) => {
         handlerRef.current(payload);
       });
+
+      if (listenGeneration !== listenGenerationRef.current) {
+        unlisten();
+        return;
+      }
+
+      unlistenRef.current = unlisten;
     } catch (error) {
       log.error(`Failed to listen tauri event: ${event}`, error);
     }
   });
 
   useUnmount(() => {
+    listenGenerationRef.current += 1;
     unlistenRef.current?.();
+    unlistenRef.current = void 0;
   });
 };

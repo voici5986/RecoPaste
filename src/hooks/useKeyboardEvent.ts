@@ -1,5 +1,6 @@
 import { useEventListener, useLatest } from "ahooks";
 import { TAURI_EVENT } from "@/constants/events";
+import type { KeyboardNavEventPayload } from "@/types/events";
 import { isWinClipboardWindow } from "@/utils/is";
 import { useTauriListen } from "./useTauriListen";
 
@@ -17,14 +18,6 @@ const EDITABLE_GLOBAL_HANDOFF_KEYS = new Set([
   "Escape",
   "Tab",
 ]);
-
-interface NavEventPayload {
-  code?: string;
-  type: KeyboardEventType;
-  key: string;
-  ctrlKey?: boolean;
-  shiftKey?: boolean;
-}
 
 /**
  * 跨平台键盘事件监听 hook。
@@ -54,7 +47,7 @@ export const useKeyboardEvent = (
 
   useEventListener(type, handleBrowserEvent);
 
-  useTauriListen<NavEventPayload>(TAURI_EVENT.KEYBOARD_NAV, (event) => {
+  useTauriListen<KeyboardNavEventPayload>(TAURI_EVENT.KEYBOARD_NAV, (event) => {
     if (!isWindowsClipboardWindow) return;
     if (shouldUseNativeEditableKeyboard(document.activeElement)) return;
 
