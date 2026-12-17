@@ -1,54 +1,61 @@
 <div align="center">
-  <img src="./public/logo.png" alt="RecoPaste" width="96" height="96" />
+  <img src="./public/logo.png" alt="RecoPaste logo" width="88" height="88" />
 
 # RecoPaste
 
-**A local-first clipboard manager for Windows.**
+**A private, local-first clipboard history manager for Windows.**
 
-English | [简体中文](./README.zh-CN.md)
+[Download](https://github.com/voici5986/RecoPaste/releases) ·
+[简体中文](./README.zh-CN.md) ·
+[Contributing](./CONTRIBUTING.md)
 
-  <br />
-
-  <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24c8db?style=flat-square" />
-  <img alt="Rust first" src="https://img.shields.io/badge/Rust-first-b7410e?style=flat-square" />
-  <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" />
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-supported-0078d4?style=flat-square&logo=windows&logoColor=white" />
+  <img alt="Windows only" src="https://img.shields.io/badge/Platform-Windows%20only-0078D4?style=flat-square&logo=windows&logoColor=white" />
+  <img alt="Rust-first" src="https://img.shields.io/badge/Rust-first-DEA584?style=flat-square&logo=rust&logoColor=white" />
+  <img alt="Tauri v2" src="https://img.shields.io/badge/desktop-Tauri%20v2-24c8db?style=flat-square" />
 </div>
 
-## About
+RecoPaste keeps the things you copy close at hand. Find text, images, files, and rich-text snippets in your history, then search, organize, preview, and paste them when you need them. Clipboard history and app settings are stored locally on your PC.
 
-RecoPaste is an open-source desktop clipboard manager built with a Rust-first Tauri architecture: durable behavior lives in Rust, while the React frontend focuses on rendering and interaction.
+> **Platform:** RecoPaste supports Windows only. macOS and Linux are not supported.
 
-The app is designed to be fast, lightweight, and maintainable, with local storage, SQLite search, native shortcuts, tray integration, backup support, and a focused Windows experience.
+## Install
 
-## Features
+1. Open the [Releases page](https://github.com/voici5986/RecoPaste/releases).
+2. Download the Windows installer matching your device architecture (`x64` or `ARM64`).
+3. Run the installer and open RecoPaste.
 
-- Capture clipboard history for plain text, HTML, RTF, images, files, and folders.
-- Search clipboard content and notes with SQLite FTS5.
-- Filter history by source application and content type.
-- Protect sensitive content by skipping high-confidence secrets such as private keys, service tokens, AWS keys, and JWTs.
-- Preview text, images, and files in a dedicated preview window.
-- Paste, copy, copy as plain text, reveal files, open links, add notes, pin, favorite, delete, and drag items out to other apps.
-- Organize history with favorites, pinned items, notes, custom groups, and configurable item actions.
-- Tune capture order, size limits, retention, display density, list sorting, and window behavior.
-- Export and import `.recopastebak` backups, including encrypted backup containers.
-- Keep clipboard data, resources, and settings local to your machine.
+The default shortcuts are `Alt+Shift+C` to open clipboard history and `Alt+Shift+X` to open preferences. You can change them in preferences. RecoPaste does not update itself in the background; download new versions from Releases.
 
-## Moving from EcoPaste
+## What you can do
 
-RecoPaste is an independently maintained fork of [EcoPaste](https://github.com/ayangweb/EcoPaste) by ayangweb and contributors. The original copyright and Apache 2.0 license are preserved. RecoPaste starts at 0.1.0 and does not contact the EcoPaste update service.
+- **Keep useful history:** capture plain text, HTML, RTF, images, files, and folders.
+- **Find items quickly:** search clipboard text and notes, or filter by content type and source app.
+- **Stay in control:** pin and favorite items, add notes, create groups, and choose how history is sorted and retained.
+- **Preview and reuse:** inspect text, images, and files; copy, paste, paste as plain text, open links, reveal files in Explorer, or drag items into other apps.
+- **Protect sensitive content:** RecoPaste skips recognized high-risk values such as private keys, service tokens, AWS credentials, and JWTs by default. This behavior can be changed in preferences.
+- **Back up your history:** export and import `.recopastebak` files, including encrypted backups.
 
-1. Export a backup from EcoPaste. Keep the original file and its password.
-2. Open RecoPaste preferences with `Alt+Shift+X` and choose **Import Backup**. Select the `.ecopastebak` file. Merge to keep existing history, or overwrite to replace it.
-3. Use `Alt+Shift+C` to open the clipboard. Import keeps RecoPaste’s startup, administrator, shortcut and onboarding settings. New exports use `.recopastebak`.
+## Move from EcoPaste
 
-RecoPaste uses its own default directory under `com.voici5986.recopaste` and a separate `RecoPasteData` folder for custom storage. It does not scan EcoPaste databases. Both apps can capture the same system clipboard when running together.
+RecoPaste is an independently maintained fork of [EcoPaste](https://github.com/ayangweb/EcoPaste). You can import an EcoPaste `.ecopastebak` backup from RecoPaste preferences. Choose **Merge** to keep existing history or **Overwrite** to replace it. Import preserves RecoPaste's local startup, administrator, shortcut, and onboarding settings.
 
-## Contributing
+RecoPaste uses its own data directory and does not scan EcoPaste databases. If both apps are running, each may capture the same clipboard activity. RecoPaste has its own release and does not use EcoPaste's update service.
 
-Development setup, architecture notes, quality checks, and contribution
-expectations live in the [contribution guide](./CONTRIBUTING.md).
+## Build from source
 
-## License
+See the [contribution guide](./CONTRIBUTING.md) for prerequisites and development details.
 
-RecoPaste is licensed under the [Apache License 2.0](./LICENSE).
+```bash
+pnpm install
+pnpm tauri dev
+```
+
+Build a Windows installer with:
+
+```bash
+pnpm tauri build
+```
+
+## Project and license
+
+RecoPaste uses a Rust-first [Tauri v2](https://tauri.app/) architecture, with React for the desktop interface. It is distributed under the [Apache License 2.0](./LICENSE).

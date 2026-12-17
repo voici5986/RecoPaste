@@ -1,53 +1,61 @@
 <div align="center">
-  <img src="./public/logo.png" alt="RecoPaste" width="96" height="96" />
+  <img src="./public/logo.png" alt="RecoPaste 图标" width="88" height="88" />
 
 # RecoPaste
 
-**适用于 Windows 的本地优先剪贴板管理器。**
+**注重隐私、数据本地保存的 Windows 剪贴板历史管理器。**
 
-[English](./README.md) | 简体中文
+[下载安装](https://github.com/voici5986/RecoPaste/releases) ·
+[English](./README.md) ·
+[参与贡献](./CONTRIBUTING.zh-CN.md)
 
-  <br />
-
-  <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24c8db?style=flat-square" />
-  <img alt="Rust first" src="https://img.shields.io/badge/Rust-first-b7410e?style=flat-square" />
-  <img alt="React 19" src="https://img.shields.io/badge/React-19-61dafb?style=flat-square" />
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-supported-0078d4?style=flat-square&logo=windows&logoColor=white" />
+  <img alt="仅支持 Windows" src="https://img.shields.io/badge/Platform-Windows%20only-0078D4?style=flat-square&logo=windows&logoColor=white" />
+  <img alt="Rust 优先" src="https://img.shields.io/badge/Rust-first-DEA584?style=flat-square&logo=rust&logoColor=white" />
+  <img alt="Tauri v2" src="https://img.shields.io/badge/desktop-Tauri%20v2-24c8db?style=flat-square" />
 </div>
 
-## 关于
+RecoPaste 帮你留住复制过的内容，方便之后查找和复用。它支持文本、图片、文件和富文本历史记录，可搜索、整理、预览并重新粘贴。剪贴板历史与应用设置保存在本机。
 
-RecoPaste 是一个开源桌面剪贴板管理器，采用 Rust-First 的 Tauri 架构：持久化和系统侧能力优先由 Rust 承担，React 前端专注于界面展示与交互。
+> **平台范围：** RecoPaste 仅支持 Windows，不支持 macOS 和 Linux。
 
-RecoPaste 的目标是更快、更轻、更易维护，并提供本地存储、SQLite 搜索、原生快捷键、托盘、备份，以及聚焦 Windows 的使用体验。
+## 安装
+
+1. 打开 [Releases 发布页](https://github.com/voici5986/RecoPaste/releases)。
+2. 下载与你的设备架构匹配的 Windows 安装包（`x64` 或 `ARM64`）。
+3. 运行安装程序并启动 RecoPaste。
+
+默认快捷键：按 `Alt+Shift+C` 打开剪贴板历史，按 `Alt+Shift+X` 打开偏好设置。快捷键可以在偏好设置中修改。RecoPaste 不会在后台自动更新；新版本请从 Releases 发布页下载。
 
 ## 功能
 
-- 采集纯文本、HTML、RTF、图片、文件和文件夹等剪贴板内容。
-- 使用 SQLite FTS5 搜索剪贴板正文与备注。
-- 按来源应用和内容类型过滤历史记录。
-- 识别并跳过高置信敏感内容，例如私钥、服务 Token、AWS Key 和 JWT。
-- 在独立预览窗口中查看文本、图片和文件记录。
-- 支持粘贴、复制、复制为纯文本、定位文件、打开链接、添加备注、置顶、收藏、删除，以及将记录拖出到其它应用。
-- 通过收藏、置顶、备注、自定义分组和可配置快捷动作组织历史记录。
-- 可调整采集顺序、大小限制、保留策略、展示密度、列表排序和窗口行为。
-- 支持导出和导入 `.recopastebak` 备份，包括加密备份包。
-- 剪贴板数据、资源缓存和设置均保存在本机。
+- **保存常用内容：** 采集纯文本、HTML、RTF、图片、文件和文件夹。
+- **快速查找：** 搜索剪贴板文本和备注，按内容类型或来源应用筛选。
+- **灵活整理：** 置顶、收藏、添加备注、创建分组，并自定义排序和历史保留策略。
+- **预览与复用：** 查看文本、图片和文件；复制、粘贴、粘贴为纯文本、打开链接、在资源管理器中定位文件，也可以拖到其它应用。
+- **保护敏感内容：** 默认跳过识别到的高风险内容，例如私钥、服务 Token、AWS 凭据和 JWT；可在偏好设置中调整。
+- **备份历史：** 导入和导出 `.recopastebak` 文件，并支持加密备份。
 
 ## 从 EcoPaste 迁移
 
-RecoPaste 基于 ayangweb 和贡献者开发的 [EcoPaste](https://github.com/ayangweb/EcoPaste) 独立维护，保留原版权声明和 Apache 2.0 许可证。从 0.1.0 开始独立版本管理，不连接 EcoPaste 更新服务。
+RecoPaste 基于 [EcoPaste](https://github.com/ayangweb/EcoPaste) 独立维护。你可以在 RecoPaste 偏好设置中导入 EcoPaste 的 `.ecopastebak` 备份：选择“合并”以保留当前历史，或选择“覆盖”以替换当前历史。导入时会保留 RecoPaste 本机的自启动、管理员权限、快捷键和引导设置。
 
-1. 在 EcoPaste 中导出备份，保留原文件和密码。
-2. 按 `Alt+Shift+X` 打开 RecoPaste 偏好设置，选择“导入备份”，手动选取 `.ecopastebak` 文件。合并会保留当前历史，覆盖会替换当前历史。
-3. 按 `Alt+Shift+C` 打开剪贴板。导入时保留 RecoPaste 本机的自启动、管理员权限、快捷键和引导进度。新备份使用 `.recopastebak`。
+RecoPaste 使用独立的数据目录，不会扫描 EcoPaste 数据库。如果两款应用同时运行，它们都可能采集同一份剪贴板内容。RecoPaste 独立发布，不使用 EcoPaste 的更新服务。
 
-默认数据目录按 `com.voici5986.recopaste` 隔离，自定义存储使用独立的 `RecoPasteData` 子目录。应用不会主动扫描 EcoPaste 数据库。两款应用同时运行时，都可能采集同一份系统剪贴板内容。
+## 从源码构建
 
-## 参与贡献
+开发环境要求和更多说明见[贡献指南](./CONTRIBUTING.zh-CN.md)。
 
-开发环境、架构说明、质量检查和贡献要求请阅读[贡献指南](./CONTRIBUTING.zh-CN.md)。
+```bash
+pnpm install
+pnpm tauri dev
+```
 
-## 开源协议
+构建 Windows 安装包：
 
-RecoPaste 基于 [Apache License 2.0](./LICENSE) 开源。
+```bash
+pnpm tauri build
+```
+
+## 项目与许可证
+
+RecoPaste 采用 Rust 优先的 [Tauri v2](https://tauri.app/) 架构，使用 React 构建桌面界面，并基于 [Apache License 2.0](./LICENSE) 开源。
