@@ -28,6 +28,7 @@
     "importBackup": "导入备份",
     "importClipboardGroupSvg": "导入 SVG 图标",
     "inspectBackup": "识别备份",
+    "isClipboardOrPreviewForeground": "检查剪贴板或预览窗口前台状态",
     "loadApps": "加载应用",
     "loadAutostart": "读取开机启动状态",
     "loadClipboardGroups": "加载分组",

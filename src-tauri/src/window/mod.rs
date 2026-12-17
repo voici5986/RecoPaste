@@ -66,6 +66,10 @@ pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Re
     windows::set_clipboard_window_editing(app_handle, editing)
 }
 
+pub fn is_clipboard_or_preview_foreground(app_handle: &AppHandle) -> bool {
+    windows::is_clipboard_or_preview_foreground(app_handle)
+}
+
 #[derive(Clone, serde::Serialize)]
 struct WindowVisibilityPayload<'a> {
     label: &'a str,

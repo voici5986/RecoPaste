@@ -1,4 +1,3 @@
-import { useMount } from "ahooks";
 import { Spin } from "antd";
 import { motion } from "motion/react";
 import { type FC, useRef, useState } from "react";
@@ -61,6 +60,9 @@ const Preview: FC = () => {
     useState<ClipboardPreviewState | null>(null);
   const [payloadResetToken, setPayloadResetToken] = useState(0);
   const panelMeasureRef = useRef<HTMLDivElement>(null);
+  const previewStateEventVersionRef = useRef(0);
+  const previewListenerEventsRef = useRef(new Set<string>());
+  const initialStateRequestStartedRef = useRef(false);
   const { clipboard } = useSnapshot(settingsState);
   const redactSecrets = clipboard.sensitive.redactSecrets;
   const renderState = usePreviewRenderState(previewState);
@@ -91,20 +93,41 @@ const Preview: FC = () => {
     connector,
   );
 
-  useMount(async () => {
+  const handlePreviewUpdated = (event: {
+    payload: ClipboardPreviewState | null;
+  }) => {
+    previewStateEventVersionRef.current += 1;
+    setPreviewState(event.payload);
+  };
+
+  const loadInitialPreviewState = async () => {
+    if (initialStateRequestStartedRef.current) return;
+
+    initialStateRequestStartedRef.current = true;
+    const requestVersion = previewStateEventVersionRef.current;
+
     try {
       const state = await getClipboardPreviewState();
+      if (previewStateEventVersionRef.current !== requestVersion) return;
+
       setPreviewState(state);
     } catch (error) {
       log.error("load preview state failed", error);
     }
-  });
+  };
+
+  const handlePreviewListenerSettled = (event: string) => {
+    previewListenerEventsRef.current.add(event);
+
+    if (previewListenerEventsRef.current.size !== 2) return;
+
+    void loadInitialPreviewState();
+  };
 
   useTauriListen<ClipboardPreviewState | null>(
     TAURI_EVENT.PREVIEW_UPDATED,
-    (event) => {
-      setPreviewState(event.payload);
-    },
+    handlePreviewUpdated,
+    handlePreviewListenerSettled,
   );
 
   const handleBeforeDestroy = (event: {
@@ -112,6 +135,7 @@ const Preview: FC = () => {
   }) => {
     if (event.payload.label !== WINDOW_LABEL.PREVIEW) return;
 
+    previewStateEventVersionRef.current += 1;
     setPreviewState(null);
     setPayloadResetToken((current) => {
       return current + 1;
@@ -121,6 +145,7 @@ const Preview: FC = () => {
   useTauriListen<WindowBeforeDestroyPayload>(
     TAURI_EVENT.WINDOW_BEFORE_DESTROY,
     handleBeforeDestroy,
+    handlePreviewListenerSettled,
   );
 
   if (!visibleState) {
@@ -170,7 +195,7 @@ const Preview: FC = () => {
 
       <div
         aria-hidden="true"
-        className="rounded-2 border-ant-border bg-ant-container/95 pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-72 flex-col overflow-visible border shadow-lg backdrop-blur"
+        className="rounded-2 border-ant-border bg-ant-container pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-72 flex-col overflow-visible border shadow-lg"
         ref={panelMeasureRef}
         style={panelMeasureStyle}
       >
@@ -185,7 +210,7 @@ const Preview: FC = () => {
 
       <motion.div
         animate={active ? "open" : "closed"}
-        className="rounded-2 border-ant-border bg-ant-container/95 absolute z-5 flex max-h-120 max-w-120 min-w-72 flex-col overflow-hidden border shadow-lg backdrop-blur"
+        className="rounded-2 border-ant-border bg-ant-container absolute z-5 flex max-h-120 max-w-120 min-w-72 flex-col overflow-hidden border shadow-lg"
         initial="closed"
         style={motionLayout.panelStyle}
         transition={PREVIEW_PANEL_TRANSITION}

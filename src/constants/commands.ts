@@ -35,6 +35,7 @@ export const TAURI_COMMAND = {
   IMPORT_CLIPBOARD_GROUP_SVG: "import_clipboard_group_svg",
   IMPORT_HISTORY_BACKUP: "import_history_backup",
   INSPECT_HISTORY_BACKUP: "inspect_history_backup",
+  IS_CLIPBOARD_OR_PREVIEW_FOREGROUND: "is_clipboard_or_preview_foreground",
   LIST_ALL_APPS: "list_all_apps",
   LIST_CLIPBOARD_GROUPS: "list_clipboard_groups",
   LIST_CLIPBOARD_ITEMS: "list_clipboard_items",

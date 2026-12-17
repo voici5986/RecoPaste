@@ -120,6 +120,11 @@ pub async fn set_clipboard_window_editing(app: AppHandle, editing: bool) -> Resu
 }
 
 #[tauri::command]
+pub async fn is_clipboard_or_preview_foreground(app: AppHandle) -> bool {
+    window::is_clipboard_or_preview_foreground(&app)
+}
+
+#[tauri::command]
 pub async fn show_clipboard_preview(
     app: AppHandle,
     item_id: String,

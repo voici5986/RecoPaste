@@ -151,6 +151,7 @@ pub fn run() {
             commands::get_clipboard_window_pinned,
             commands::set_clipboard_window_auto_hide_suspended,
             commands::set_clipboard_window_editing,
+            commands::is_clipboard_or_preview_foreground,
             commands::show_clipboard_preview,
             commands::close_clipboard_preview,
             commands::get_clipboard_preview_state,

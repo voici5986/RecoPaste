@@ -8,6 +8,7 @@ import type { ItemActionLabels } from "@/constants/itemActions";
 import type { ClipboardAction, ClipboardItem } from "@/types/clipboard";
 import type { ItemAction } from "@/types/settings";
 import { cn } from "@/utils/cn";
+import { isPointerInsideVisibleElement } from "@/utils/pointer";
 import ClipboardQuickActions from "./ClipboardQuickActions";
 import FilesCard from "./FilesCard";
 import ImageCard from "./ImageCard";
@@ -35,7 +36,7 @@ interface ClipboardCardProps {
    */
   onOpenLink?: () => void;
   onPointerEnter?: (event: PointerEvent<HTMLDivElement>) => void;
-  onPointerLeave?: () => void;
+  onPointerLeave?: (event: PointerEvent<HTMLDivElement>) => void;
   onPointerMove?: (event: PointerEvent<HTMLDivElement>) => void;
   onMouseDown?: (event: MouseEvent<HTMLDivElement>) => void;
   onAuxClick?: (event: MouseEvent<HTMLDivElement>) => void;
@@ -126,9 +127,18 @@ const ClipboardCard: FC<ClipboardCardProps> = (props) => {
     onPointerEnter?.(event);
   };
 
-  const handlePointerLeave = () => {
-    setHovered(false);
-    onPointerLeave?.();
+  const handlePointerLeave = (event: PointerEvent<HTMLDivElement>) => {
+    if (
+      !isPointerInsideVisibleElement(
+        event.currentTarget,
+        event.clientX,
+        event.clientY,
+      )
+    ) {
+      setHovered(false);
+    }
+
+    onPointerLeave?.(event);
   };
 
   return (

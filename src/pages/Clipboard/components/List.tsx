@@ -907,8 +907,8 @@ const List: FC = () => {
       handleItemPointerEnter(item, event);
     };
 
-    const handlePointerLeave = () => {
-      handleItemPointerLeave();
+    const handlePointerLeave = (event: ReactPointerEvent<HTMLDivElement>) => {
+      handleItemPointerLeave(item, event);
     };
 
     const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {

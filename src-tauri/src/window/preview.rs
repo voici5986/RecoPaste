@@ -25,7 +25,7 @@ use super::{get_window, lifecycle, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WIN
 use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 const PREVIEW_PANEL_WIDTH: f64 = 480.0;
@@ -157,7 +157,7 @@ pub fn show_clipboard_preview(
     window
         .emit(PREVIEW_UPDATED_EVENT, &state)
         .map_err(|e| anyhow::anyhow!(e))?;
-    show_preview_window(app, &window, &work_area)?;
+    show_preview_window(app, &window)?;
 
     Ok(Some(state))
 }
@@ -353,7 +353,7 @@ fn raise_preview_window(window: &WebviewWindow) -> Result<()> {
     window
         .set_always_on_top(true)
         .map_err(|e| anyhow::anyhow!(e))?;
-    raise_windows_preview_window(window, false)?;
+    raise_windows_preview_window(window)?;
 
     Ok(())
 }
@@ -370,14 +370,9 @@ fn prepare_preview_window_for_show(
 }
 
 /// 平台 show 收口点；成功后推进生命周期到 `Visible`，使未触发的空闲销毁计时器过期。
-fn show_preview_window(
-    app: &AppHandle,
-    window: &WebviewWindow,
-    work_area: &PhysicalRect<i32, u32>,
-) -> Result<()> {
-    let _ = work_area;
+fn show_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
     window.show().map_err(|e| anyhow::anyhow!(e))?;
-    raise_windows_preview_window(window, true)?;
+    queue_windows_preview_raise(window)?;
 
     lifecycle::on_shown(app, CLIPBOARD_PREVIEW_WINDOW_LABEL);
 
@@ -396,19 +391,51 @@ fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
 }
 
 /// 将预览窗口重新压到 Windows topmost 栈顶，避免被同为 always-on-top 的剪贴板窗口盖住。
-fn raise_windows_preview_window(window: &WebviewWindow, show: bool) -> Result<()> {
+fn raise_windows_preview_window(window: &WebviewWindow) -> Result<()> {
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
     let hwnd = HWND(raw_hwnd.0);
-    let mut flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-
-    if show {
-        flags |= SWP_SHOWWINDOW;
-    }
 
     unsafe {
-        SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
     }
+
+    Ok(())
+}
+
+/// 在 Tauri 已排队的 show 操作之后，再从同一主线程队列抬升预览窗口。
+fn queue_windows_preview_raise(window: &WebviewWindow) -> Result<()> {
+    let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
+    let hwnd = raw_hwnd.0 as isize;
+
+    window
+        .run_on_main_thread(move || {
+            let hwnd = HWND(hwnd as *mut _);
+            let result = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                )
+            };
+
+            if let Err(error) = result {
+                log::error!("raise preview window after show failed: {error}");
+            }
+        })
+        .map_err(|e| anyhow::anyhow!(e))?;
 
     Ok(())
 }

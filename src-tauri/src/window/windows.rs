@@ -6,11 +6,36 @@ use tauri::AppHandle;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
 
-use super::{get_window, CLIPBOARD_WINDOW_LABEL};
+use super::{get_window, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL};
 use crate::core::Result;
 use crate::{keyboard, mouse};
 
 static PRE_EDIT_FOREGROUND_HWND: Mutex<Option<isize>> = Mutex::new(None);
+
+/// 判断剪贴板窗口或其预览窗口是否为当前前台窗口。
+pub fn is_clipboard_or_preview_foreground(app_handle: &AppHandle) -> bool {
+    let foreground = unsafe { GetForegroundWindow() };
+    is_foreground_clipboard_or_preview_window(foreground, |label| {
+        let window = get_window(app_handle, label).ok()?;
+        let hwnd = window.hwnd().ok()?;
+
+        Some(HWND(hwnd.0))
+    })
+}
+
+fn is_foreground_clipboard_or_preview_window(
+    foreground: HWND,
+    resolve_window: impl FnMut(&str) -> Option<HWND>,
+) -> bool {
+    if foreground.0.is_null() {
+        return false;
+    }
+
+    [CLIPBOARD_WINDOW_LABEL, CLIPBOARD_PREVIEW_WINDOW_LABEL]
+        .into_iter()
+        .filter_map(resolve_window)
+        .any(|hwnd| foreground == hwnd)
+}
 
 pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     let window = get_window(app_handle, label)?;
@@ -131,4 +156,47 @@ pub fn show_taskbar_icon(app_handle: &AppHandle, visible: bool) -> Result<()> {
         .set_skip_taskbar(!visible)
         .map_err(|e| anyhow::anyhow!(e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hwnd(value: usize) -> HWND {
+        HWND(value as *mut std::ffi::c_void)
+    }
+
+    fn resolve_test_window(label: &str) -> Option<HWND> {
+        match label {
+            CLIPBOARD_WINDOW_LABEL => Some(hwnd(1)),
+            CLIPBOARD_PREVIEW_WINDOW_LABEL => Some(hwnd(2)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn recognizes_clipboard_and_preview_foreground_handles() {
+        let clipboard = hwnd(1);
+        let preview = hwnd(2);
+        assert!(is_foreground_clipboard_or_preview_window(
+            clipboard,
+            resolve_test_window
+        ));
+        assert!(is_foreground_clipboard_or_preview_window(
+            preview,
+            resolve_test_window
+        ));
+    }
+
+    #[test]
+    fn rejects_unrelated_and_null_foreground_handles() {
+        assert!(!is_foreground_clipboard_or_preview_window(
+            hwnd(3),
+            resolve_test_window
+        ));
+        assert!(!is_foreground_clipboard_or_preview_window(
+            HWND(std::ptr::null_mut()),
+            resolve_test_window
+        ));
+    }
 }

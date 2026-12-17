@@ -28,6 +28,7 @@
     "importBackup": "Import backup",
     "importClipboardGroupSvg": "Import SVG icon",
     "inspectBackup": "Inspect backup",
+    "isClipboardOrPreviewForeground": "Check clipboard or preview window foreground state",
     "loadApps": "Load apps",
     "loadAutostart": "Load launch-at-login state",
     "loadClipboardGroups": "Load groups",

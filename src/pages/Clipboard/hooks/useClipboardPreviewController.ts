@@ -1,14 +1,18 @@
 import { useEventListener } from "ahooks";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSnapshot } from "valtio";
-import { showClipboardPreview } from "@/commands";
+import {
+  isClipboardOrPreviewForeground,
+  showClipboardPreview,
+} from "@/commands";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { settingsState } from "@/stores/settings";
 import { windowLifecycleState } from "@/stores/windowLifecycle";
 import type { ClipboardItem } from "@/types/clipboard";
 import { log } from "@/utils/log";
+import { isPointerInsideVisibleElement } from "@/utils/pointer";
 import {
   clearHoverTimer,
   closeClipboardPreviewSilently,
@@ -53,7 +57,9 @@ export function useClipboardPreviewController(
   const hoverTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
   const previewSessionRef = useRef<PreviewSession | null>(null);
+  const previewSessionGenerationRef = useRef(0);
   const previewOpenRequestIdRef = useRef(0);
+  const blurCheckRequestIdRef = useRef(0);
   const previewMoveFrameRef = useRef<number | null>(null);
   const previewMoveTargetRef = useRef<{
     item: ClipboardItem;
@@ -68,12 +74,29 @@ export function useClipboardPreviewController(
   const settingsSnapshot = useSnapshot(settingsState);
   const previewSettings = settingsSnapshot.clipboard.preview;
 
+  /**
+   * 同步预览会话 state 与 ref，供 hover 定时器和快速切换时读取最新会话。
+   */
+  const commitPreviewSession = useCallback((session: PreviewSession | null) => {
+    const previousSession = previewSessionRef.current;
+    if (
+      (previousSession === null) !== (session === null) ||
+      (previousSession !== null &&
+        session !== null &&
+        previousSession.trigger !== session.trigger)
+    ) {
+      previewSessionGenerationRef.current += 1;
+    }
+
+    previewSessionRef.current = session;
+    setPreviewSession(session);
+  }, []);
+
   useEffect(() => {
     if (!previewSettings.hoverEnabled && previewSession?.trigger === "hover") {
       clearHoverTimer(hoverTimerRef);
       clearHoverTimer(hoverHideTimerRef);
-      previewSessionRef.current = null;
-      setPreviewSession(null);
+      commitPreviewSession(null);
       closeClipboardPreviewSilently("hoverDisabled");
       return;
     }
@@ -84,14 +107,14 @@ export function useClipboardPreviewController(
     ) {
       clearHoverTimer(hoverTimerRef);
       clearHoverTimer(hoverHideTimerRef);
-      previewSessionRef.current = null;
-      setPreviewSession(null);
+      commitPreviewSession(null);
       closeClipboardPreviewSilently("spaceDisabled");
     }
   }, [
     previewSettings.hoverEnabled,
     previewSettings.spaceEnabled,
     previewSession?.trigger,
+    commitPreviewSession,
   ]);
 
   useEffect(() => {
@@ -124,7 +147,33 @@ export function useClipboardPreviewController(
     closePreview(lifecycle.phase);
   }, [lifecycle.phase, lifecycle.visible]);
 
-  const handleWindowBlur = () => {
+  const handleWindowBlur = async () => {
+    if (!previewSessionRef.current) return;
+
+    const previewSessionGeneration = previewSessionGenerationRef.current;
+    const blurCheckRequestId = blurCheckRequestIdRef.current + 1;
+    blurCheckRequestIdRef.current = blurCheckRequestId;
+
+    try {
+      const applicationWindowIsForeground =
+        await isClipboardOrPreviewForeground();
+      if (blurCheckRequestId !== blurCheckRequestIdRef.current) return;
+      if (previewSessionGeneration !== previewSessionGenerationRef.current)
+        return;
+      if (applicationWindowIsForeground) return;
+    } catch (error) {
+      if (blurCheckRequestId !== blurCheckRequestIdRef.current) return;
+
+      log.warn(
+        "check clipboard or preview foreground after window blur failed",
+        error,
+      );
+      return;
+    }
+
+    if (blurCheckRequestId !== blurCheckRequestIdRef.current) return;
+    if (previewSessionGeneration !== previewSessionGenerationRef.current)
+      return;
     if (!previewSessionRef.current) return;
 
     closePreview("windowBlur");
@@ -245,14 +294,29 @@ export function useClipboardPreviewController(
   /**
    * Hover 离开单个卡片时进入准备隐藏状态；进入新卡片会取消隐藏。
    */
-  const handleItemPointerLeave = () => {
+  const handleItemPointerLeave = (
+    item: ClipboardItem,
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (isPointerInsideItem(item.id, event.clientX, event.clientY)) return;
+
     scheduleHoverHide("itemPointerLeave");
   };
 
   /**
    * 指针离开列表区域时结束 hover preview，卡片间移动只做 retarget。
    */
-  const handlePreviewAreaPointerLeave = () => {
+  const handlePreviewAreaPointerLeave = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const session = previewSessionRef.current;
+    if (
+      session?.trigger === "hover" &&
+      isPointerInsideItem(session.itemId, event.clientX, event.clientY)
+    ) {
+      return;
+    }
+
     scheduleHoverHide("hoverAreaLeave");
   };
 
@@ -261,6 +325,14 @@ export function useClipboardPreviewController(
    */
   const handleDocumentPointerOut = (event: PointerEvent) => {
     if (event.relatedTarget !== null) return;
+
+    const session = previewSessionRef.current;
+    if (
+      session?.trigger === "hover" &&
+      isPointerInsideItem(session.itemId, event.clientX, event.clientY)
+    ) {
+      return;
+    }
 
     scheduleHoverHide("documentPointerOut");
   };
@@ -548,11 +620,13 @@ export function useClipboardPreviewController(
   }
 
   /**
-   * 同步预览会话 state 与 ref，供 hover 定时器和快速切换时读取最新会话。
+   * 原生预览 overlay 偶尔会在指针仍位于来源卡片可见区域时触发 leave。
    */
-  function commitPreviewSession(session: PreviewSession | null) {
-    previewSessionRef.current = session;
-    setPreviewSession(session);
+  function isPointerInsideItem(id: string, x: number, y: number) {
+    const element = itemElementMapRef.current.get(id);
+    if (!element) return false;
+
+    return isPointerInsideVisibleElement(element, x, y);
   }
 
   return {

@@ -1199,6 +1199,13 @@ export const setClipboardWindowEditing = async (editing: boolean) => {
 };
 
 /**
+ * 判断剪贴板窗口或预览窗口是否为当前前台窗口；调用失败由调用方按场景处理。
+ */
+export const isClipboardOrPreviewForeground = () => {
+  return invoke<boolean>(TAURI_COMMAND.IS_CLIPBOARD_OR_PREVIEW_FOREGROUND);
+};
+
+/**
  * 打开或重定向剪贴板系统级预览 overlay。
  * `anchor` 是剪贴板窗口 webview client 坐标中的列表项矩形。
  */
