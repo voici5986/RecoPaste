@@ -20,5 +20,10 @@ pub fn label(key: Key) -> &'static str {
         }
         Key::DragTextEmpty => "Text content is empty",
         Key::ExternalUrlUnsupported => "Only links starting with http or https can be opened",
+        Key::SettingsAutostart => "launch at login",
+        Key::SettingsTaskbarIcon => "taskbar icon",
+        Key::SettingsSystemRollbackFailed => {
+            "Settings were not saved, and some system changes could not be undone. Retry or restart the app."
+        }
     }
 }

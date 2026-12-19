@@ -29,6 +29,9 @@ pub enum CommandKey {
     BackupResourcePathUnsupported,
     DragTextEmpty,
     ExternalUrlUnsupported,
+    SettingsAutostart,
+    SettingsTaskbarIcon,
+    SettingsSystemRollbackFailed,
 }
 
 #[derive(Debug, Clone, Copy)]

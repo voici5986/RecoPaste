@@ -33,14 +33,6 @@ impl PlatformAutostart {
         Ok(Self { inner })
     }
 
-    pub(super) fn is_enabled(&self) -> Result<bool> {
-        self.inner.is_enabled().map_err(|err| {
-            let err = super::app_error(err);
-            log::error!("autostart is_enabled failed: {err}");
-            err
-        })
-    }
-
     pub(super) fn set_enabled(&self, enabled: bool) -> Result<()> {
         if enabled {
             if keep_existing_system_run_entry_if_needed(self.inner.get_app_name())? {

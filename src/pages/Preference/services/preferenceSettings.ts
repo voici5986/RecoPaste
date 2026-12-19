@@ -1,4 +1,3 @@
-import { setAutostart, showTaskbarIcon } from "@/commands";
 import { updateSettings } from "@/stores/settings";
 import type { SettingsPatch } from "@/types/settings";
 import type {
@@ -8,7 +7,7 @@ import type {
 } from "../types/preferences";
 
 /**
- * 提交单个设置变更，同时处理与该设置绑定的系统副作用。
+ * 提交单个设置变更；Rust 在自启、任务栏副作用成功后持久化并广播快照。
  */
 export async function commitSettingChange(
   setting: PreferenceSetting,
@@ -16,7 +15,6 @@ export async function commitSettingChange(
 ) {
   if (!setting.path) return;
 
-  await applySideEffects(setting, value);
   await updateSettings(buildSettingPatch(setting, value));
 }
 
@@ -137,21 +135,4 @@ function buildNestedPatch(
   return {
     [head]: buildNestedPatch(rest, value),
   };
-}
-
-/**
- * 对需要立即触达系统层的设置执行配套副作用。
- */
-async function applySideEffects(
-  setting: PreferenceSetting,
-  value: SettingValue,
-) {
-  if (setting.id === "control.autoStart") {
-    await setAutostart(Boolean(value));
-    return;
-  }
-
-  if (setting.id === "control.dockIcon") {
-    await showTaskbarIcon(Boolean(value));
-  }
 }

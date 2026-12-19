@@ -70,14 +70,14 @@ impl SettingsStore {
         self.current.read().expect("settings poisoned").clone()
     }
 
-    /// 恢复默认设置并落盘，返回新的完整快照。
-    pub fn reset(&self) -> Result<Settings> {
+    /// 恢复默认设置，并同步需要立即生效的系统副作用；调用方须持有更新锁。
+    pub fn reset(
+        &self,
+        apply_side_effects: impl FnMut(&Settings) -> Result<()>,
+    ) -> Result<Settings> {
         let next = default_settings_with_system_locale();
 
-        let path = self.path();
-        write_atomic(&path, &next)?;
-        *self.current.write().expect("settings poisoned") = next.clone();
-        Ok(next)
+        self.persist_with_side_effects(next, apply_side_effects)
     }
 
     /// 用 JSON patch 深度合并到当前设置，落盘后返回新快照。
@@ -104,6 +104,48 @@ impl SettingsStore {
         write_atomic(&path, &next)?;
         *guard = next.clone();
         Ok(next)
+    }
+
+    /// 校验补丁并同步系统副作用；调用方须持有更新锁，覆盖整段提交过程。
+    pub(crate) fn update_with_side_effects(
+        &self,
+        patch: serde_json::Value,
+        apply_side_effects: impl FnMut(&Settings) -> Result<()>,
+    ) -> Result<Settings> {
+        let next = self.preview_update(patch)?;
+
+        self.persist_with_side_effects(next, apply_side_effects)
+    }
+
+    /// 系统副作用成功后才持久化；失败时恢复旧系统状态并保留旧快照。
+    fn persist_with_side_effects(
+        &self,
+        next: Settings,
+        mut apply_side_effects: impl FnMut(&Settings) -> Result<()>,
+    ) -> Result<Settings> {
+        validate_settings(&next)?;
+        let previous = self.snapshot();
+        let result = apply_side_effects(&next).and_then(|()| self.persist_and_replace(next));
+
+        let error = match result {
+            Ok(settings) => return Ok(settings),
+            Err(error) => error,
+        };
+
+        if let Err(rollback_error) = apply_side_effects(&previous) {
+            log::error!(
+                "restore settings side effects failed: {}",
+                crate::core::logging::root_cause(&rollback_error)
+            );
+            let message = crate::i18n::commands::label(
+                previous.appearance.language,
+                crate::i18n::commands::Key::SettingsSystemRollbackFailed,
+            );
+
+            return Err(anyhow::anyhow!("{message} {error}; {rollback_error}").into());
+        }
+
+        Err(error)
     }
 
     /// Builds a validated settings snapshot without writing it to disk or memory.
@@ -322,6 +364,204 @@ fn deep_merge(base: &mut serde_json::Value, patch: serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_store(directory: &Path) -> SettingsStore {
+        let path = directory.join(FILENAME);
+        let current = Settings::default();
+        write_atomic(&path, &current).unwrap();
+
+        SettingsStore {
+            path: RwLock::new(path),
+            current: RwLock::new(current),
+            updates: Arc::new(AsyncMutex::new(())),
+        }
+    }
+
+    #[test]
+    fn system_effect_failure_returns_error_without_persisting_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+        let previous = store.snapshot();
+        let original_file = fs::read(store.path()).unwrap();
+
+        let result = store.update_with_side_effects(
+            serde_json::json!({ "general": { "autoStart": true } }),
+            |settings| {
+                if settings.general.auto_start {
+                    return Err(anyhow::anyhow!("permission denied").into());
+                }
+
+                Ok(())
+            },
+        );
+
+        let error = result.expect_err("a failed Windows integration must reach the caller");
+        assert_eq!(error.to_string(), "permission denied");
+        assert_eq!(store.snapshot(), previous);
+        assert_eq!(fs::read(store.path()).unwrap(), original_file);
+    }
+
+    #[test]
+    fn successful_system_update_applies_effects_before_persisting() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+        let original_file = fs::read(store.path()).unwrap();
+        let mut applied = Vec::new();
+
+        let next = store
+            .update_with_side_effects(
+                serde_json::json!({ "general": { "autoStart": true, "dockIcon": true } }),
+                |settings| {
+                    assert_eq!(fs::read(store.path()).unwrap(), original_file);
+                    assert!(!store.snapshot().general.auto_start);
+                    applied.push((settings.general.auto_start, settings.general.dock_icon));
+
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+        assert_eq!(applied, [(true, true)]);
+        assert_eq!(store.snapshot(), next);
+        assert_eq!(
+            SettingsStore::parse_settings_file(&store.path()).unwrap(),
+            next
+        );
+    }
+
+    #[test]
+    fn persistence_failure_restores_previous_system_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+        let previous = store.snapshot();
+        let original_file = fs::read(store.path()).unwrap();
+        let mut applied = Vec::new();
+        fs::create_dir(store.path().with_extension("json.tmp")).unwrap();
+
+        let result = store.update_with_side_effects(
+            serde_json::json!({ "general": { "autoStart": true, "dockIcon": true } }),
+            |settings| {
+                applied.push((settings.general.auto_start, settings.general.dock_icon));
+
+                Ok(())
+            },
+        );
+
+        assert!(result.is_err());
+        assert_eq!(applied, [(true, true), (false, false)]);
+        assert_eq!(store.snapshot(), previous);
+        assert_eq!(fs::read(store.path()).unwrap(), original_file);
+    }
+
+    #[test]
+    fn taskbar_failure_restores_a_successful_autostart_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+        let previous = store.snapshot();
+        let original_file = fs::read(store.path()).unwrap();
+        let mut system = previous.general.clone();
+
+        let result = store.update_with_side_effects(
+            serde_json::json!({ "general": { "autoStart": true, "dockIcon": true } }),
+            |settings| {
+                system.auto_start = settings.general.auto_start;
+                if settings.general.dock_icon {
+                    return Err(anyhow::anyhow!("taskbar update rejected").into());
+                }
+                system.dock_icon = settings.general.dock_icon;
+
+                Ok(())
+            },
+        );
+
+        assert_eq!(result.unwrap_err().to_string(), "taskbar update rejected");
+        assert_eq!(system, previous.general);
+        assert_eq!(store.snapshot(), previous);
+        assert_eq!(fs::read(store.path()).unwrap(), original_file);
+    }
+
+    #[test]
+    fn invalid_settings_do_not_touch_system_integrations() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+        let previous = store.snapshot();
+        let original_file = fs::read(store.path()).unwrap();
+        let mut called = false;
+
+        let result = store.update_with_side_effects(
+            serde_json::json!({
+                "general": { "autoStart": true },
+                "shortcuts": { "openPreference": previous.shortcuts.open_clipboard },
+            }),
+            |_| {
+                called = true;
+
+                Ok(())
+            },
+        );
+
+        assert!(result.is_err());
+        assert!(!called);
+        assert_eq!(store.snapshot(), previous);
+        assert_eq!(fs::read(store.path()).unwrap(), original_file);
+    }
+
+    #[test]
+    fn reset_keeps_saved_settings_when_a_system_effect_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+        let previous = store
+            .update(serde_json::json!({ "general": { "autoStart": true, "dockIcon": true } }))
+            .unwrap();
+        let original_file = fs::read(store.path()).unwrap();
+        let mut applied = Vec::new();
+
+        let result = store.reset(|settings| {
+            applied.push((settings.general.auto_start, settings.general.dock_icon));
+            if !settings.general.auto_start {
+                return Err(anyhow::anyhow!("permission denied").into());
+            }
+
+            Ok(())
+        });
+
+        assert_eq!(result.unwrap_err().to_string(), "permission denied");
+        assert_eq!(applied, [(false, false), (true, true)]);
+        assert_eq!(store.snapshot(), previous);
+        assert_eq!(fs::read(store.path()).unwrap(), original_file);
+    }
+
+    #[test]
+    fn rollback_failure_is_reported_in_the_previous_settings_language() {
+        for (language, message) in [
+            ("zh-CN", "设置未保存，部分系统状态也未能恢复"),
+            (
+                "en-US",
+                "Settings were not saved, and some system changes could not be undone",
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = test_store(directory.path());
+            let previous = store
+                .update(serde_json::json!({ "appearance": { "language": language } }))
+                .unwrap();
+            let original_file = fs::read(store.path()).unwrap();
+
+            let result = store.update_with_side_effects(
+                serde_json::json!({ "general": { "autoStart": true } }),
+                |_| Err(anyhow::anyhow!("permission denied").into()),
+            );
+
+            let error = serde_json::to_value(result.unwrap_err()).unwrap();
+            assert!(error["message"].as_str().unwrap().contains(message));
+            assert!(error["message"]
+                .as_str()
+                .unwrap()
+                .contains("permission denied"));
+            assert_eq!(store.snapshot(), previous);
+            assert_eq!(fs::read(store.path()).unwrap(), original_file);
+        }
+    }
 
     #[test]
     fn deep_merge_overrides_leaves_and_recurses_objects() {

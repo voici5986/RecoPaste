@@ -632,29 +632,6 @@ export const openExternalUrl = (url: string) => {
 };
 
 /**
- * 查询系统自启动真实状态（auto-launch 后端）。
- */
-export const getAutostart = () => {
-  return call<boolean>(
-    TAURI_COMMAND.GET_AUTOSTART,
-    "commands:labels.loadAutostart",
-  );
-};
-
-/**
- * 设置系统自启动真实状态；偏好页需与 `general.autoStart` 一起更新。
- */
-export const setAutostart = (enabled: boolean) => {
-  return call<void>(
-    TAURI_COMMAND.SET_AUTOSTART,
-    "commands:labels.setAutostart",
-    {
-      enabled,
-    },
-  );
-};
-
-/**
  * 列出可过滤应用：DB 已知应用加上当前运行中应用。
  */
 export const listAllApps = () => {
@@ -1135,19 +1112,6 @@ export const getWindowLifecycleSnapshot = async () => {
 
     return [];
   }
-};
-
-/**
- * 显示或隐藏 Windows 任务栏图标。
- */
-export const showTaskbarIcon = (visible: boolean) => {
-  return call<void>(
-    TAURI_COMMAND.SHOW_TASKBAR_ICON,
-    "commands:labels.setTaskbarIcon",
-    {
-      visible,
-    },
-  );
 };
 
 /**

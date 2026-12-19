@@ -16,7 +16,6 @@ export const TAURI_COMMAND = {
   DELETE_UNREFERENCED_CLIPBOARD_APPS: "delete_unreferenced_clipboard_apps",
   EXPORT_HISTORY_BACKUP: "export_history_backup",
   FINISH_ONBOARDING: "finish_onboarding",
-  GET_AUTOSTART: "get_autostart",
   GET_CLIPBOARD_IMAGE_PATH: "get_clipboard_image_path",
   GET_CLIPBOARD_ITEM: "get_clipboard_item",
   GET_CLIPBOARD_PREVIEW_PAYLOAD: "get_clipboard_preview_payload",
@@ -55,7 +54,6 @@ export const TAURI_COMMAND = {
   RESUME_GLOBAL_SHORTCUTS: "resume_global_shortcuts",
   REVEAL_CLIPBOARD_ITEM: "reveal_clipboard_item",
   SAVE_CLIPBOARD_IMAGE_TO_FILE: "save_clipboard_image_to_file",
-  SET_AUTOSTART: "set_autostart",
   SET_CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED:
     "set_clipboard_window_auto_hide_suspended",
   SET_CLIPBOARD_WINDOW_EDITING: "set_clipboard_window_editing",
@@ -65,7 +63,6 @@ export const TAURI_COMMAND = {
   SET_WINDOW_DIRTY: "set_window_dirty",
   SHOW_CLIPBOARD_PREVIEW: "show_clipboard_preview",
   SHOW_CONTEXT_SUBMENU: "show_context_submenu",
-  SHOW_TASKBAR_ICON: "show_taskbar_icon",
   SHOW_WINDOW: "show_window",
   START_DRAG_CLIPBOARD_ITEM: "start_drag_clipboard_item",
   SUSPEND_GLOBAL_SHORTCUTS: "suspend_global_shortcuts",

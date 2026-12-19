@@ -145,7 +145,6 @@ pub fn run() {
             commands::open_onboarding,
             commands::set_onboarding_step,
             commands::finish_onboarding,
-            commands::show_taskbar_icon,
             commands::position_window,
             commands::set_clipboard_window_pinned,
             commands::get_clipboard_window_pinned,
@@ -171,8 +170,6 @@ pub fn run() {
             commands::reset_storage_location,
             commands::clean_resource_cache,
             commands::open_preference_directory,
-            commands::get_autostart,
-            commands::set_autostart,
             menu::clipboard_item::popup_clipboard_item_menu,
         ])
         .setup(move |app| {
@@ -231,6 +228,12 @@ pub fn run() {
             if let Err(err) = autostart::sync_enabled(&handle, settings.general.auto_start) {
                 log::warn!(
                     "autostart setting sync failed: {}",
+                    crate::core::logging::root_cause(&err)
+                );
+            }
+            if let Err(err) = window::show_taskbar_icon(&handle, settings.general.dock_icon) {
+                log::warn!(
+                    "taskbar icon setting sync failed: {}",
                     crate::core::logging::root_cause(&err)
                 );
             }

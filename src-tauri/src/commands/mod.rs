@@ -4,7 +4,6 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::OwnedMutexGuard;
 
 mod admin;
-mod autostart;
 mod backup;
 mod clipboard;
 mod context_menu;
@@ -18,7 +17,6 @@ mod window;
 // glob 再导出：`#[tauri::command]` 会在函数旁生成隐藏辅助项（`__cmd__*`），
 // `generate_handler!` 依赖它们，故用 `*` 一并带出，而非逐个具名 re-export。
 pub use admin::*;
-pub use autostart::*;
 pub use backup::*;
 pub use clipboard::*;
 pub use context_menu::*;

@@ -36,11 +36,6 @@ pub fn init(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-pub fn is_enabled(app: &AppHandle) -> Result<bool> {
-    let manager = app.state::<AutostartManager>();
-    manager.platform.is_enabled()
-}
-
 pub fn set_enabled(app: &AppHandle, enabled: bool) -> Result<()> {
     let manager = app.state::<AutostartManager>();
     manager.platform.set_enabled(enabled)
