@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const sizes = [16, 24, 32, 48, 64, 128, 256];
 const pngOptions = sizes
@@ -8,7 +8,7 @@ const pngOptions = sizes
   })
   .join(" ");
 
-execSync(`tauri icon src-tauri/assets/logo.png ${pngOptions}`, {
+execSync(`tauri icon src-tauri/assets/logo.svg ${pngOptions}`, {
   stdio: "inherit",
 });
 
@@ -36,4 +36,49 @@ for (const [index, frame] of frames.entries()) {
   imageOffset += frame.length;
 }
 
-writeFileSync("src-tauri/icons/icon.ico", Buffer.concat([header, ...frames]));
+const icon = Buffer.concat([header, ...frames]);
+writeFileSync("src-tauri/icons/icon.ico", icon);
+
+const refreshBranding = process.argv.includes("--refresh-branding");
+if (refreshBranding) {
+  const logo = readFileSync("src-tauri/icons/256x256.png");
+
+  writeIfChanged("src-tauri/assets/logo.png", logo);
+  writeIfChanged("public/logo.png", logo);
+  writeIfChanged("src-tauri/assets/tray.ico", icon);
+  writeIfChanged("public/favicon.ico", icon);
+} else {
+  assertBrandingIsInSync(readFileSync("src-tauri/icons/256x256.png"), icon);
+}
+
+/**
+ * 品牌资源仅在显式刷新且内容改变时写入，日常构建只生成忽略目录下的图标。
+ */
+function writeIfChanged(path: string, contents: Buffer) {
+  if (existsSync(path) && readFileSync(path).equals(contents)) return;
+
+  writeFileSync(path, contents);
+}
+
+/**
+ * 普通构建不覆盖已追踪品牌文件；发现 SVG 与品牌文件不同步时直接阻止构建。
+ */
+function assertBrandingIsInSync(logo: Buffer, icon: Buffer) {
+  const expected = new Map([
+    ["src-tauri/assets/logo.png", logo],
+    ["public/logo.png", logo],
+    ["src-tauri/assets/tray.ico", icon],
+    ["public/favicon.ico", icon],
+  ]);
+  const stale = [...expected.entries()]
+    .filter(([path, contents]) => {
+      return !existsSync(path) || !readFileSync(path).equals(contents);
+    })
+    .map(([path]) => path);
+
+  if (stale.length === 0) return;
+
+  throw new Error(
+    `Branding assets are out of sync with src-tauri/assets/logo.svg: ${stale.join(", ")}. Run pnpm icon:refresh and commit the updated files.`,
+  );
+}

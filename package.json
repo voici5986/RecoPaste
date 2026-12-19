@@ -30,6 +30,7 @@
     "dev:vite": "vite",
     "build:icon": "tsx scripts/buildIcon.ts",
     "build:vite": "vite build",
+    "icon:refresh": "tsx scripts/buildIcon.ts --refresh-branding",
     "check:contracts": "node scripts/checkContracts.mjs",
     "check:pr-paths": "node scripts/checkPrPaths.mjs --self-test",
     "preview": "vite preview",
