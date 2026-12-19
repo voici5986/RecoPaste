@@ -1,6 +1,8 @@
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 
 use crate::core::Result;
+use crate::db::items::find_item_updated_at_by_id;
+use crate::db::DatabaseState;
 use crate::settings::WindowPosition;
 use crate::window;
 
@@ -127,10 +129,30 @@ pub async fn is_clipboard_or_preview_foreground(app: AppHandle) -> bool {
 #[tauri::command]
 pub async fn show_clipboard_preview(
     app: AppHandle,
+    db: State<'_, DatabaseState>,
     item_id: String,
     anchor: PreviewAnchorRect,
 ) -> Result<Option<ClipboardPreviewState>> {
-    window::preview::show_clipboard_preview(&app, item_id, anchor)
+    let pool = db.pool().await;
+    let Some(item_updated_at) = find_item_updated_at_by_id(&pool, &item_id).await? else {
+        return Ok(None);
+    };
+
+    window::preview::show_clipboard_preview(&app, item_id, anchor, item_updated_at).await
+}
+
+/// 更新当前预览会话的锚点并核对屏幕几何，仅几何变化时调整窗口并置顶。
+#[tauri::command]
+pub async fn update_clipboard_preview_position(
+    app: AppHandle,
+    item_id: String,
+    request_id: u64,
+    session_id: u64,
+    anchor: PreviewAnchorRect,
+) -> Result<bool> {
+    window::preview::update_clipboard_preview_position(
+        &app, item_id, request_id, session_id, anchor,
+    )
 }
 
 #[tauri::command]

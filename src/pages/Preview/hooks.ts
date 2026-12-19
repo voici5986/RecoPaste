@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSnapshot } from "valtio";
 import {
   type ClipboardPreviewPayload,
@@ -7,7 +7,11 @@ import {
 } from "@/commands";
 import { settingsState } from "@/stores/settings";
 import { log } from "@/utils/log";
-import { readCachedPayload, writeCachedPayload } from "./cache";
+import {
+  peekCachedPayload,
+  readCachedPayload,
+  writeCachedPayload,
+} from "./cache";
 import { PREVIEW_EXIT_ANIMATION_MS } from "./constants";
 
 /**
@@ -19,33 +23,30 @@ export function usePreviewRenderState(
   const [renderState, setRenderState] = useState<ClipboardPreviewState | null>(
     null,
   );
-  const exitTimerRef = useRef<number | null>(null);
+  const lastActiveStateRef = useRef<ClipboardPreviewState | null>(null);
 
-  useEffect(() => {
-    if (exitTimerRef.current !== null) {
-      window.clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
-    }
-
+  useLayoutEffect(() => {
     if (previewState) {
-      setRenderState(previewState);
+      lastActiveStateRef.current = previewState;
       return;
     }
 
-    exitTimerRef.current = window.setTimeout(() => {
+    const lastActiveState = lastActiveStateRef.current;
+    if (!lastActiveState) return;
+
+    setRenderState(lastActiveState);
+
+    const timer = window.setTimeout(() => {
+      lastActiveStateRef.current = null;
       setRenderState(null);
-      exitTimerRef.current = null;
     }, PREVIEW_EXIT_ANIMATION_MS);
 
     return () => {
-      if (exitTimerRef.current === null) return;
-
-      window.clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
+      window.clearTimeout(timer);
     };
   }, [previewState]);
 
-  return renderState;
+  return previewState ?? lastActiveStateRef.current ?? renderState;
 }
 
 /**
@@ -55,68 +56,111 @@ export function usePreviewPayload(
   previewState: ClipboardPreviewState | null,
   resetToken = 0,
 ) {
-  const [payload, setPayload] = useState<ClipboardPreviewPayload | null>(null);
-  const [loadingItemId, setLoadingItemId] = useState<string | null>(null);
+  const [payloadResult, setPayloadResult] = useState<{
+    itemId: string;
+    itemUpdatedAt: string | null;
+    requestId: number;
+    redactSecrets: boolean;
+    payload: ClipboardPreviewPayload | null;
+  } | null>(null);
   const latestRequestIdRef = useRef(0);
   const cacheRef = useRef(new Map<string, ClipboardPreviewPayload>());
   const { clipboard } = useSnapshot(settingsState);
   const redactSecrets = clipboard.sensitive.redactSecrets;
+  const itemId = previewState?.itemId ?? null;
+  const itemUpdatedAt = previewState?.itemUpdatedAt ?? null;
+  const requestId = previewState?.requestId ?? null;
+
+  useLayoutEffect(() => {
+    latestRequestIdRef.current = requestId ?? -1;
+  }, [requestId]);
+
+  const resultMatchesRequest =
+    payloadResult?.itemId === itemId &&
+    payloadResult.itemUpdatedAt === itemUpdatedAt &&
+    payloadResult.requestId === requestId &&
+    payloadResult.redactSecrets === redactSecrets;
+  const cachedPayload = itemId
+    ? peekCachedPayload(cacheRef.current, itemId, itemUpdatedAt, redactSecrets)
+    : null;
+  const payload = resultMatchesRequest ? payloadResult.payload : cachedPayload;
+  const loadingItemId =
+    itemId !== null && payload === null && !resultMatchesRequest
+      ? itemId
+      : null;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: resetToken 是销毁前清缓存的纯触发器。
   useEffect(() => {
     cacheRef.current.clear();
     latestRequestIdRef.current += 1;
-    setLoadingItemId(null);
-    setPayload(null);
+    setPayloadResult(null);
   }, [resetToken]);
 
   useEffect(() => {
-    if (!previewState) {
-      setLoadingItemId(null);
-      return;
-    }
+    if (itemId === null || requestId === null) return;
 
-    const state = previewState;
+    const requestedItemId = itemId;
+    const requestedRequestId = requestId;
     let cancelled = false;
-    latestRequestIdRef.current = state.requestId;
+    latestRequestIdRef.current = requestedRequestId;
 
     const cached = readCachedPayload(
       cacheRef.current,
-      state.itemId,
+      requestedItemId,
+      itemUpdatedAt,
       redactSecrets,
     );
     if (cached) {
-      setPayload(cached);
-      setLoadingItemId(null);
+      setPayloadResult({
+        itemId: requestedItemId,
+        itemUpdatedAt,
+        payload: cached,
+        redactSecrets,
+        requestId: requestedRequestId,
+      });
       return;
     }
 
-    setLoadingItemId(state.itemId);
-
     async function loadPayload() {
       try {
-        const nextPayload = await getClipboardPreviewPayload(state.itemId);
+        const nextPayload = await getClipboardPreviewPayload(requestedItemId);
 
-        if (cancelled || latestRequestIdRef.current !== state.requestId) {
+        if (cancelled || latestRequestIdRef.current !== requestedRequestId) {
           return;
         }
 
         if (!nextPayload) {
-          setPayload(null);
-          setLoadingItemId(null);
+          setPayloadResult({
+            itemId: requestedItemId,
+            itemUpdatedAt,
+            payload: null,
+            redactSecrets,
+            requestId: requestedRequestId,
+          });
           return;
         }
 
         writeCachedPayload(cacheRef.current, nextPayload, redactSecrets);
-        setPayload(nextPayload);
-        setLoadingItemId(null);
+        setPayloadResult({
+          itemId: requestedItemId,
+          itemUpdatedAt,
+          payload: nextPayload,
+          redactSecrets,
+          requestId: requestedRequestId,
+        });
       } catch (error) {
-        if (cancelled || latestRequestIdRef.current !== state.requestId) {
+        if (cancelled || latestRequestIdRef.current !== requestedRequestId) {
           return;
         }
 
         log.error("load preview payload failed", error);
-        setLoadingItemId(null);
+        setPayloadResult({
+          itemId: requestedItemId,
+          itemUpdatedAt,
+          payload: null,
+          redactSecrets,
+          requestId: requestedRequestId,
+        });
       }
     }
 
@@ -125,7 +169,10 @@ export function usePreviewPayload(
     return () => {
       cancelled = true;
     };
-  }, [previewState, redactSecrets]);
+  }, [itemId, itemUpdatedAt, requestId, redactSecrets]);
 
-  return { loadingItemId, payload };
+  return {
+    loadingItemId,
+    payload: payload?.id === itemId ? payload : null,
+  };
 }

@@ -1,6 +1,6 @@
 use anyhow::Context;
 use blake3::Hasher;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::core::Result;
@@ -207,6 +207,21 @@ pub async fn find_item_by_id(pool: &SqlitePool, id: &str) -> Result<Option<Clipb
         .await
         .context("failed to find clipboard item by id")?;
     Ok(item)
+}
+
+/// 查询单条记录的版本时间戳，预览状态使用它避免依赖滞后的列表快照。
+pub async fn find_item_updated_at_by_id(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Option<DateTime<Utc>>> {
+    let updated_at: Option<DateTime<Utc>> =
+        sqlx::query_scalar("SELECT updated_at FROM clipboard_items WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .context("failed to find clipboard item version by id")?;
+
+    Ok(updated_at)
 }
 
 /// 按 `id` 查找单条记录的「列表视图」副本——与 [`fetch_items`] 走同款 [`LIST_SELECT_ITEM`] 裁剪：
@@ -667,6 +682,33 @@ mod tests {
         assert_eq!(found.use_count, 1);
 
         assert!(find_item_by_id(&pool, "missing").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn find_item_updated_at_returns_authoritative_database_version() {
+        let pool = memory_pool().await;
+        let item = sample_item("versioned");
+        let expected = item.updated_at;
+        insert_item(&pool, &item).await.unwrap();
+
+        let found = find_item_by_id(&pool, "versioned")
+            .await
+            .unwrap()
+            .expect("item should exist");
+        let version = find_item_updated_at_by_id(&pool, "versioned")
+            .await
+            .unwrap()
+            .expect("item version should exist");
+
+        assert_eq!(
+            serde_json::to_string(&version).unwrap(),
+            serde_json::to_string(&found.updated_at).unwrap()
+        );
+        assert_eq!(version, expected);
+        assert!(find_item_updated_at_by_id(&pool, "missing")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]

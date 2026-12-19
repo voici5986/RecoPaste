@@ -2,9 +2,11 @@ import { useEventListener } from "ahooks";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSnapshot } from "valtio";
+import type { PreviewAnchorRect } from "@/commands";
 import {
   isClipboardOrPreviewForeground,
   showClipboardPreview,
+  updateClipboardPreviewPosition,
 } from "@/commands";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
@@ -42,6 +44,12 @@ interface KeyboardPreviewTarget {
   stableFrames: number;
 }
 
+interface ShownPreviewIdentity {
+  itemId: string;
+  requestId: number;
+  sessionId: number;
+}
+
 /**
  * 管理剪贴板预览的 hover / keyboard 生命周期和窗口隐藏兜底。
  */
@@ -57,13 +65,15 @@ export function useClipboardPreviewController(
   const hoverTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
   const previewSessionRef = useRef<PreviewSession | null>(null);
+  const previewShownRef = useRef<ShownPreviewIdentity | null>(null);
   const previewSessionGenerationRef = useRef(0);
   const previewOpenRequestIdRef = useRef(0);
   const blurCheckRequestIdRef = useRef(0);
   const previewMoveFrameRef = useRef<number | null>(null);
+  const previewMoveInFlightRef = useRef(false);
   const previewMoveTargetRef = useRef<{
     item: ClipboardItem;
-    pointerY: number;
+    pointerY?: number;
   } | null>(null);
   const keyboardPreviewFrameRef = useRef<number | null>(null);
   const keyboardPreviewTargetRef = useRef<KeyboardPreviewTarget | null>(null);
@@ -127,6 +137,7 @@ export function useClipboardPreviewController(
         keyboardPreviewFrameRef.current = null;
       }
       keyboardPreviewTargetRef.current = null;
+      previewShownRef.current = null;
       if (previewMoveFrameRef.current !== null) {
         window.cancelAnimationFrame(previewMoveFrameRef.current);
         previewMoveFrameRef.current = null;
@@ -192,6 +203,7 @@ export function useClipboardPreviewController(
    */
   const closePreview = (reason: string) => {
     previewOpenRequestIdRef.current += 1;
+    previewShownRef.current = null;
     cancelHoverPreview();
     cancelHoverHide();
     cancelPreviewMoveFrame();
@@ -212,6 +224,10 @@ export function useClipboardPreviewController(
     const pointerY = event.clientY;
 
     onHoverSelect(item.id);
+
+    if (previewSessionRef.current?.itemId !== item.id) {
+      cancelPreviewMoveFrame();
+    }
 
     if (previewSessionRef.current?.trigger === "keyboard") {
       cancelHoverPreview();
@@ -274,21 +290,7 @@ export function useClipboardPreviewController(
       item,
       pointerY,
     };
-
-    if (previewMoveFrameRef.current !== null) return;
-
-    previewMoveFrameRef.current = window.requestAnimationFrame(() => {
-      previewMoveFrameRef.current = null;
-
-      const target = previewMoveTargetRef.current;
-      previewMoveTargetRef.current = null;
-
-      if (!target) return;
-      if (previewSessionRef.current?.trigger !== "hover") return;
-      if (previewSessionRef.current.itemId !== target.item.id) return;
-
-      void openPreviewForItem(target.item, "hover", target.pointerY);
-    });
+    requestPreviewMoveFrame();
   };
 
   /**
@@ -365,6 +367,7 @@ export function useClipboardPreviewController(
 
     cancelHoverPreview();
     cancelHoverHide();
+    cancelPreviewMoveFrame();
 
     const activeItem = getActiveItem();
 
@@ -429,34 +432,52 @@ export function useClipboardPreviewController(
   ) => {
     if (!windowLifecycleState.visible) return;
 
-    const element = itemElementMapRef.current.get(item.id);
-    const rect = element?.getBoundingClientRect();
+    const anchor = resolvePreviewAnchor(item.id, pointerY);
+    if (!anchor) return;
 
-    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const previousSession = previewSessionRef.current;
+    const sameItemSession = previousSession?.itemId === item.id;
+    let requestId = previewOpenRequestIdRef.current;
 
-    const requestId = previewOpenRequestIdRef.current + 1;
-    previewOpenRequestIdRef.current = requestId;
+    if (!sameItemSession) {
+      requestId += 1;
+      previewOpenRequestIdRef.current = requestId;
+      previewShownRef.current = null;
+      cancelPreviewMoveFrame();
+    }
+
     commitPreviewSession({ itemId: item.id, trigger });
+
+    if (sameItemSession) {
+      previewMoveTargetRef.current = { item, pointerY };
+      requestPreviewMoveFrame();
+      return;
+    }
 
     try {
       if (!windowLifecycleState.visible) return;
 
-      const state = await showClipboardPreview(item.id, {
-        height: rect.height,
-        left: rect.left,
-        pointerY,
-        top: rect.top,
-        width: rect.width,
-      });
+      const state = await showClipboardPreview(item.id, anchor);
 
       if (requestId !== previewOpenRequestIdRef.current) return;
       if (!state || !windowLifecycleState.visible) {
         closePreview("previewShowSuppressed");
+        return;
       }
+
+      previewShownRef.current = {
+        itemId: state.itemId,
+        requestId: state.requestId,
+        sessionId: state.sessionId,
+      };
+      requestPreviewMoveFrame();
     } catch (error) {
       if (requestId === previewOpenRequestIdRef.current) {
         log.error("show clipboard preview failed", { error, trigger });
+        previewShownRef.current = null;
+        cancelPreviewMoveFrame();
         commitPreviewSession(null);
+        closeClipboardPreviewSilently("previewShowFailed");
       }
       return;
     }
@@ -500,12 +521,91 @@ export function useClipboardPreviewController(
    * 取消等待中的 mousemove retarget 帧。
    */
   function cancelPreviewMoveFrame() {
-    if (previewMoveFrameRef.current === null) return;
+    if (previewMoveFrameRef.current !== null) {
+      window.cancelAnimationFrame(previewMoveFrameRef.current);
+      previewMoveFrameRef.current = null;
+    }
 
-    window.cancelAnimationFrame(previewMoveFrameRef.current);
-    previewMoveFrameRef.current = null;
     previewMoveTargetRef.current = null;
-    pendingHoverTargetRef.current = null;
+  }
+
+  /**
+   * 合并同一帧内的锚点变化，并串行发送位置命令，只保留在途期间的最新目标。
+   */
+  function requestPreviewMoveFrame() {
+    if (previewMoveFrameRef.current !== null) return;
+    if (previewMoveInFlightRef.current) return;
+
+    previewMoveFrameRef.current = window.requestAnimationFrame(() => {
+      previewMoveFrameRef.current = null;
+
+      const target = previewMoveTargetRef.current;
+      if (!target) return;
+      const shown = previewShownRef.current;
+      if (!shown || shown.itemId !== target.item.id) return;
+      if (previewSessionRef.current?.itemId !== target.item.id) {
+        previewMoveTargetRef.current = null;
+        return;
+      }
+
+      previewMoveTargetRef.current = null;
+
+      void sendPreviewPositionUpdate(target.item, shown, target.pointerY);
+    });
+  }
+
+  /**
+   * 将当前位置发送给 Rust；失败只记录日志，不影响已显示的预览。
+   */
+  async function sendPreviewPositionUpdate(
+    item: ClipboardItem,
+    shown: ShownPreviewIdentity,
+    pointerY?: number,
+  ) {
+    const session = previewSessionRef.current;
+    if (session?.itemId !== item.id) return;
+    if (previewShownRef.current !== shown) return;
+
+    const anchor = resolvePreviewAnchor(item.id, pointerY);
+    if (!anchor) return;
+
+    previewMoveInFlightRef.current = true;
+
+    try {
+      const applied = await updateClipboardPreviewPosition(
+        item.id,
+        shown.requestId,
+        shown.sessionId,
+        anchor,
+      );
+      if (!applied && previewShownRef.current === shown) {
+        closePreview("previewPositionExpired");
+      }
+    } catch (error) {
+      log.warn("update clipboard preview position failed", error);
+    } finally {
+      previewMoveInFlightRef.current = false;
+      if (previewMoveTargetRef.current) requestPreviewMoveFrame();
+    }
+  }
+
+  /**
+   * 从列表项 DOMRect 构造预览命令使用的 anchor。
+   */
+  function resolvePreviewAnchor(
+    itemId: string,
+    pointerY?: number,
+  ): PreviewAnchorRect | null {
+    const rect = itemElementMapRef.current.get(itemId)?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+
+    return {
+      height: rect.height,
+      left: rect.left,
+      pointerY,
+      top: rect.top,
+      width: rect.width,
+    };
   }
 
   /**

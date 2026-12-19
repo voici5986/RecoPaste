@@ -1,6 +1,7 @@
 import { act, createElement, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { ClipboardPreviewState } from "@/commands";
 import * as commands from "@/commands";
 import { HOVER_HIDE_BUFFER_MS } from "@/pages/Clipboard/hooks/previewController";
 import { useClipboardPreviewController } from "@/pages/Clipboard/hooks/useClipboardPreviewController";
@@ -22,6 +23,7 @@ vi.mock("@/commands", () => {
     closeClipboardPreview: vi.fn(async () => {}),
     isClipboardOrPreviewForeground: vi.fn(async () => false),
     showClipboardPreview: vi.fn(async () => ({})),
+    updateClipboardPreviewPosition: vi.fn(async () => true),
   };
 });
 
@@ -90,12 +92,16 @@ const isClipboardOrPreviewForeground = vi.mocked(
   commands.isClipboardOrPreviewForeground,
 );
 const showClipboardPreview = vi.mocked(commands.showClipboardPreview);
+const updateClipboardPreviewPosition = vi.mocked(
+  commands.updateClipboardPreviewPosition,
+);
 let controller: ReturnType<typeof useClipboardPreviewController>;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let itemElementMap: Map<string, HTMLDivElement>;
 let itemElement: HTMLDivElement;
 let itemRect: DOMRect;
+let showRequestId: number;
 
 function Probe() {
   const itemElementMapRef = useRef(itemElementMap);
@@ -106,6 +112,32 @@ function Probe() {
   });
 
   return null;
+}
+
+function previewStateFor(
+  itemId: string,
+  requestId: number,
+  sessionId: number,
+): ClipboardPreviewState {
+  const anchor = { height: 40, left: 10, top: 100, width: 300 };
+  const rect = { height: 480, left: 350, top: 100, width: 480 };
+
+  return {
+    anchor,
+    clipboardWindow: null,
+    itemId,
+    itemUpdatedAt: "2026-12-17T00:00:00Z",
+    layout: {
+      overlayRect: { height: 1080, left: 0, top: 0, width: 1920 },
+      panelRect: rect,
+      placement: "right",
+      sourceRect: anchor,
+    },
+    requestId,
+    scaleFactor: 1,
+    sessionId,
+    workArea: { height: 1080, width: 1920, x: 0, y: 0 },
+  };
 }
 
 async function openHoverPreview() {
@@ -123,6 +155,143 @@ async function openHoverPreview() {
   });
 }
 
+test("首次 show 在途时保存最新指针位置，show 成功后再更新锚点", async () => {
+  const pendingShow = deferred<ClipboardPreviewState | null>();
+  showClipboardPreview.mockReturnValueOnce(pendingShow.promise);
+
+  await act(async () => {
+    controller.handleItemPointerEnter(item, {
+      clientY: 120,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    controller.handleItemPointerMove(item, {
+      clientY: 142,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersToNextFrame();
+  });
+
+  expect(updateClipboardPreviewPosition).not.toHaveBeenCalled();
+
+  await act(async () => {
+    pendingShow.resolve(previewStateFor(item.id, 42, 9));
+    await pendingShow.promise;
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+  });
+
+  expect(controller.previewSession).toEqual({
+    itemId: item.id,
+    trigger: "hover",
+  });
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledWith(
+    item.id,
+    42,
+    9,
+    expect.objectContaining({ pointerY: 142 }),
+  );
+});
+
+test("show 在途时 Space 接管同条目会话不会使 show 结果失效", async () => {
+  const pendingShow = deferred<ClipboardPreviewState | null>();
+  showClipboardPreview.mockReturnValueOnce(pendingShow.promise);
+
+  await act(async () => {
+    controller.handleItemPointerEnter(item, {
+      clientY: 120,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+  });
+
+  expect(updateClipboardPreviewPosition).not.toHaveBeenCalled();
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pendingShow.resolve(previewStateFor(item.id, 42, 9));
+    await pendingShow.promise;
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+  });
+
+  expect(controller.previewSession).toEqual({
+    itemId: item.id,
+    trigger: "keyboard",
+  });
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledWith(
+    item.id,
+    42,
+    9,
+    expect.objectContaining({ left: 10 }),
+  );
+});
+
+test("同条目会话切换后 show 被抑制时会清理预览会话", async () => {
+  const pendingShow = deferred<ClipboardPreviewState | null>();
+  showClipboardPreview.mockReturnValueOnce(pendingShow.promise);
+
+  await act(async () => {
+    controller.handleItemPointerEnter(item, {
+      clientY: 120,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+    pendingShow.resolve(null);
+    await pendingShow.promise;
+    await Promise.resolve();
+  });
+
+  expect(controller.previewSession).toBeNull();
+  expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
+});
+
+test("show 抛错时关闭已提交的预览状态", async () => {
+  showClipboardPreview.mockRejectedValueOnce(new Error("show failed"));
+
+  await act(async () => {
+    controller.handleItemPointerEnter(item, {
+      clientY: 120,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(controller.previewSession).toBeNull();
+  expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
+});
+
 beforeEach(async () => {
   vi.useFakeTimers();
   mocks.listeners.clear();
@@ -137,7 +306,15 @@ beforeEach(async () => {
   });
   closeClipboardPreview.mockReset().mockResolvedValue();
   isClipboardOrPreviewForeground.mockReset().mockResolvedValue(false);
-  showClipboardPreview.mockReset().mockResolvedValue({} as never);
+  showRequestId = 0;
+  showClipboardPreview.mockReset().mockImplementation(async (itemId) => {
+    return {
+      itemId,
+      requestId: ++showRequestId,
+      sessionId: 1,
+    } as never;
+  });
+  updateClipboardPreviewPosition.mockReset().mockResolvedValue(true);
   itemElementMap = new Map();
   itemRect = {
     bottom: 140,
@@ -332,6 +509,91 @@ test("鼠标静止停留时不会被前端定时关闭", async () => {
   });
 });
 
+test("同一条记录内移动鼠标只更新位置，不重新执行完整 show", async () => {
+  await openHoverPreview();
+
+  await act(async () => {
+    controller.handleItemPointerMove(item, {
+      clientY: 128,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+  });
+
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledTimes(1);
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledWith(
+    item.id,
+    1,
+    1,
+    expect.objectContaining({ pointerY: 128 }),
+  );
+});
+
+test("位置更新在途时合并为最新指针坐标", async () => {
+  await openHoverPreview();
+  const firstUpdate = deferred<boolean>();
+  updateClipboardPreviewPosition
+    .mockReturnValueOnce(firstUpdate.promise)
+    .mockResolvedValue(true);
+
+  await act(async () => {
+    controller.handleItemPointerMove(item, {
+      clientY: 126,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+  });
+
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    controller.handleItemPointerMove(item, {
+      clientY: 131,
+    } as React.PointerEvent<HTMLDivElement>);
+    controller.handleItemPointerMove(item, {
+      clientY: 137,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersToNextFrame();
+  });
+
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    firstUpdate.resolve(true);
+    await Promise.resolve();
+  });
+
+  await act(async () => {
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+  });
+
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledTimes(2);
+  expect(updateClipboardPreviewPosition).toHaveBeenLastCalledWith(
+    item.id,
+    1,
+    1,
+    expect.objectContaining({ pointerY: 137 }),
+  );
+});
+
+test("Rust 拒绝过期位置更新时结束本地预览会话", async () => {
+  await openHoverPreview();
+  updateClipboardPreviewPosition.mockResolvedValueOnce(false);
+
+  await act(async () => {
+    controller.handleItemPointerMove(item, {
+      clientY: 132,
+    } as React.PointerEvent<HTMLDivElement>);
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+  });
+
+  expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
+  expect(controller.previewSession).toBeNull();
+});
+
 test("document pointerout 的 relatedTarget 为 null 时在 240ms 关闭预览", async () => {
   await openHoverPreview();
   const pointerOut = new Event("pointerout");
@@ -510,4 +772,27 @@ test("Space keydown 打开 keyboard preview，真实 keyup 关闭它", async () 
 
   expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
   expect(controller.previewSession).toBeNull();
+});
+
+test("Space 接管同条目的 hover 预览时只更新锚点，不重开窗口", async () => {
+  await openHoverPreview();
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+  });
+
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+  expect(updateClipboardPreviewPosition).toHaveBeenCalledTimes(1);
+  expect(controller.previewSession).toEqual({
+    itemId: item.id,
+    trigger: "keyboard",
+  });
 });

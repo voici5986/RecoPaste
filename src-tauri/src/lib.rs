@@ -153,6 +153,7 @@ pub fn run() {
             commands::set_clipboard_window_editing,
             commands::is_clipboard_or_preview_foreground,
             commands::show_clipboard_preview,
+            commands::update_clipboard_preview_position,
             commands::close_clipboard_preview,
             commands::get_clipboard_preview_state,
             commands::get_settings,
@@ -274,6 +275,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == window::CLIPBOARD_WINDOW_LABEL
+                && matches!(
+                    event,
+                    WindowEvent::Moved(_)
+                        | WindowEvent::Resized(_)
+                        | WindowEvent::ScaleFactorChanged { .. }
+                )
+            {
+                window::preview::invalidate_clipboard_window_geometry();
+            }
+
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window::intercept_close_request(window) {
                     api.prevent_close();

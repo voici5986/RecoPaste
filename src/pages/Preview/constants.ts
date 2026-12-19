@@ -19,18 +19,13 @@ export const PREVIEW_PANEL_FALLBACK_SIZE = {
   height: 160,
   width: 320,
 };
-export const PREVIEW_SPRING = {
-  damping: 34,
-  mass: 0.9,
-  stiffness: 420,
-};
-export const PREVIEW_EXIT_ANIMATION_MS = 160;
+export const PREVIEW_EXIT_ANIMATION_MS = 120;
 export const PREVIEW_PANEL_TRANSITION = {
-  duration: 0.18,
+  duration: 0.12,
   ease: [0.22, 1, 0.36, 1],
 } as const;
 export const PREVIEW_CONTENT_TRANSITION = {
-  duration: 0.12,
+  duration: 0.08,
   ease: "easeOut",
 } as const;
 export const PREVIEW_PANEL_VARIANTS = {

@@ -1,7 +1,6 @@
 import { Spin } from "antd";
 import { motion } from "motion/react";
 import { type FC, useRef, useState } from "react";
-import { useSnapshot } from "valtio";
 import {
   type ClipboardPreviewState,
   getClipboardPreviewState,
@@ -9,11 +8,9 @@ import {
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useTauriListen } from "@/hooks/useTauriListen";
-import { settingsState } from "@/stores/settings";
 import type { WindowBeforeDestroyPayload } from "@/types/events";
 import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
-import { cacheKey } from "./cache";
 import { PreviewContent, PreviewHeader } from "./components/PreviewContent";
 import PreviewContentTransition from "./components/PreviewContentTransition";
 import {
@@ -29,7 +26,7 @@ import {
   resolveEffectivePanelSize,
   resolveMeasurePanelStyle,
 } from "./layout";
-import { hasMeasuredPanelSize, useMeasuredPanelSize } from "./measurement";
+import { useMeasuredPanelSize } from "./measurement";
 import { usePreviewMotion } from "./motion";
 
 const EMPTY_RECT = {
@@ -53,7 +50,7 @@ const EMPTY_CONNECTOR = {
 
 /**
  * 系统级剪贴板预览窗口。
- * 预览窗口自身常驻透明 overlay，按 `itemId + updatedAt` 缓存最近内容并渲染基础 Content Viewer。
+ * 透明 overlay 支持延迟预热和空闲销毁，按条目版本缓存内容并保留退出动画的最后一帧。
  */
 const Preview: FC = () => {
   const [previewState, setPreviewState] =
@@ -63,16 +60,14 @@ const Preview: FC = () => {
   const previewStateEventVersionRef = useRef(0);
   const previewListenerEventsRef = useRef(new Set<string>());
   const initialStateRequestStartedRef = useRef(false);
-  const { clipboard } = useSnapshot(settingsState);
-  const redactSecrets = clipboard.sensitive.redactSecrets;
   const renderState = usePreviewRenderState(previewState);
+  const visibleState = previewState ?? renderState;
   const { loadingItemId, payload } = usePreviewPayload(
-    previewState,
+    visibleState,
     payloadResetToken,
   );
   const measuredPanelSize = useMeasuredPanelSize(panelMeasureRef);
   const active = previewState !== null;
-  const visibleState = previewState ?? renderState;
   const effectivePanelSize = visibleState
     ? resolveEffectivePanelSize(visibleState.layout, measuredPanelSize, payload)
     : measuredPanelSize;
@@ -85,13 +80,7 @@ const Preview: FC = () => {
   const connector = visibleState
     ? resolveConnector(visibleState.layout.sourceRect, panelRect)
     : EMPTY_CONNECTOR;
-  const motionLayout = usePreviewMotion(
-    active,
-    visibleState?.sessionId ?? null,
-    hasMeasuredPanelSize(effectivePanelSize),
-    panelRect,
-    connector,
-  );
+  const motionLayout = usePreviewMotion(active, panelRect, connector);
 
   const handlePreviewUpdated = (event: {
     payload: ClipboardPreviewState | null;
@@ -153,7 +142,7 @@ const Preview: FC = () => {
   }
 
   const isLoading = loadingItemId !== null;
-  const payloadKey = payload ? cacheKey(payload, redactSecrets) : "empty";
+  const payloadKey = visibleState?.itemId ?? "empty";
   const { layout } = visibleState;
   const svgStyle = rectStyle(layout.overlayRect);
 

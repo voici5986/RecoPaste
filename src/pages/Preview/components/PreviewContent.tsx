@@ -1,7 +1,6 @@
 import { Empty } from "antd";
 import type { TFunction } from "i18next";
-import type { FC } from "react";
-import { useMemo } from "react";
+import { type FC, memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 import type {
@@ -44,7 +43,7 @@ const FILES_VIRTUOSO_COMPONENTS = {
 /**
  * Content Viewer 顶部元信息区。
  */
-export const PreviewHeader: FC<PreviewHeaderProps> = (props) => {
+const PreviewHeaderComponent: FC<PreviewHeaderProps> = (props) => {
   const { payload } = props;
   const { t } = useTranslation(["preview", "clipboard"]);
   const title = payload ? previewTitle(t, payload) : t("title.loading");
@@ -68,10 +67,12 @@ export const PreviewHeader: FC<PreviewHeaderProps> = (props) => {
   );
 };
 
+export const PreviewHeader = memo(PreviewHeaderComponent);
+
 /**
  * 按 payload kind 分发到基础 viewer。
  */
-export const PreviewContent: FC<PreviewContentProps> = (props) => {
+const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
   const { payload } = props;
   const { t } = useTranslation("preview");
 
@@ -92,6 +93,8 @@ export const PreviewContent: FC<PreviewContentProps> = (props) => {
 
   return <TextViewer payload={payload} />;
 };
+
+export const PreviewContent = memo(PreviewContentComponent);
 
 /**
  * 文本预览：所有文本族内容都按纯文本虚拟行展示，避免长 HTML / RTF 构造大 DOM。

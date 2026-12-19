@@ -2,14 +2,16 @@
 //!
 //! 预览窗口是透明的 full-screen overlay：Rust 负责按需建窗、复用窗口、
 //! 收集坐标上下文并广播，前端在该窗口内渲染预览内容与连接曲线。
-//! 窗口接入生命周期管理（`DestroyWhenIdle`）：隐藏空闲后销毁 WebView 释放内存，
-//! 仅在预览请求到达时按需建窗，不随剪贴板窗口显示预热。
+//! 窗口接入生命周期管理（`DestroyWhenIdle`）：轻量模式下主窗口显示后延迟预热，
+//! 隐藏空闲后销毁 WebView 释放内存；关闭轻量模式时仍按首次预览请求按需建窗。
 
 #![allow(clippy::unused_unit)]
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalRect, PhysicalSize, WebviewUrl,
@@ -34,10 +36,14 @@ const PREVIEW_PANEL_GAP: f64 = 40.0;
 const PREVIEW_PANEL_MARGIN: f64 = 32.0;
 const PREVIEW_POINTER_ANCHOR_SIZE: f64 = 1.0;
 const PREVIEW_HIDE_DELAY_MS: u64 = 180;
+const PREVIEW_PREWARM_DELAY_MS: u64 = 250;
+const PREVIEW_DESTROY_RETRY_DELAY_MS: u64 = 600;
 
 static PREVIEW_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_SESSION_ID: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+static PREVIEW_GEOMETRY_INVALIDATION_GENERATION: AtomicU64 = AtomicU64::new(1);
+static PREVIEW_GEOMETRY_SYNCED_GENERATION: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_STATE: LazyLock<Mutex<Option<ClipboardPreviewState>>> =
     LazyLock::new(|| Mutex::new(None));
 /// 串行化建窗：多个预览请求（如连续 hover）可能并发走到「检查不存在 → 建窗」，
@@ -45,7 +51,7 @@ static PREVIEW_STATE: LazyLock<Mutex<Option<ClipboardPreviewState>>> =
 /// 不会与 builder 内部的主线程派发互锁。
 static PREVIEW_BUILD_LOCK: Mutex<()> = Mutex::new(());
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewAnchorRect {
     pub left: f64,
@@ -55,7 +61,7 @@ pub struct PreviewAnchorRect {
     pub pointer_y: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewWorkArea {
     pub x: i32,
@@ -64,7 +70,7 @@ pub struct PreviewWorkArea {
     pub height: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewClipboardWindowRect {
     pub x: i32,
@@ -73,7 +79,7 @@ pub struct PreviewClipboardWindowRect {
     pub height: u32,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewRect {
     pub left: f64,
@@ -82,7 +88,7 @@ pub struct PreviewRect {
     pub height: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PreviewPlacement {
     Right,
@@ -91,7 +97,7 @@ pub enum PreviewPlacement {
     Top,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewLayout {
     pub overlay_rect: PreviewRect,
@@ -100,12 +106,13 @@ pub struct PreviewLayout {
     pub placement: PreviewPlacement,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardPreviewState {
     pub request_id: u64,
     pub session_id: u64,
     pub item_id: String,
+    pub item_updated_at: DateTime<Utc>,
     pub anchor: PreviewAnchorRect,
     pub scale_factor: f64,
     pub work_area: PreviewWorkArea,
@@ -113,11 +120,37 @@ pub struct ClipboardPreviewState {
     pub layout: PreviewLayout,
 }
 
-/// 打开或重定向预览窗口，并把最新预览状态广播到预览 webview。
-pub fn show_clipboard_preview(
+struct PreviewPositionUpdate {
+    item_id: String,
+    request_id: u64,
+    session_id: u64,
+    anchor: PreviewAnchorRect,
+    scale_factor: f64,
+    work_area: PreviewWorkArea,
+    clipboard_window: Option<PreviewClipboardWindowRect>,
+    layout: PreviewLayout,
+}
+
+enum PreviewWindowCreation {
+    OnDemand,
+    Prewarm,
+}
+
+impl PreviewWindowCreation {
+    fn hidden_reason(&self) -> &'static str {
+        match self {
+            Self::OnDemand => "preview-create",
+            Self::Prewarm => "prewarm",
+        }
+    }
+}
+
+/// 打开预览窗口或切换当前预览条目；版本时间戳由调用方从数据库读取。
+pub async fn show_clipboard_preview(
     app: &AppHandle,
     item_id: String,
     anchor: PreviewAnchorRect,
+    item_updated_at: DateTime<Utc>,
 ) -> Result<Option<ClipboardPreviewState>> {
     validate_anchor(&anchor)?;
 
@@ -129,18 +162,28 @@ pub fn show_clipboard_preview(
     let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
     let session_id = preview_session_id_for_show();
     let window = ensure_preview_window(app)?;
+    let geometry_generation = PREVIEW_GEOMETRY_INVALIDATION_GENERATION.load(Ordering::SeqCst);
     let monitor = resolve_preview_monitor(app)?;
     let work_area = preview_overlay_bounds(&monitor);
     let scale_factor = monitor.scale_factor();
     let clipboard_window = clipboard_window_rect(app);
     let layout = build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
+    let window_was_visible = window.is_visible().unwrap_or(false);
 
-    prepare_preview_window_for_show(&window, &work_area)?;
+    if window_was_visible {
+        if apply_preview_window_bounds(&window, &work_area)? {
+            raise_preview_window(&window)?;
+        }
+    } else {
+        prepare_preview_window_for_show(&window, &work_area)?;
+    }
+    PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
 
     let state = ClipboardPreviewState {
         request_id,
         session_id,
         item_id,
+        item_updated_at,
         anchor,
         scale_factor,
         work_area: PreviewWorkArea {
@@ -153,25 +196,122 @@ pub fn show_clipboard_preview(
         clipboard_window,
     };
 
-    set_preview_state(Some(state.clone()));
-    window
-        .emit(PREVIEW_UPDATED_EVENT, &state)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    show_preview_window(app, &window)?;
+    if PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id {
+        return Ok(None);
+    }
+
+    if !commit_preview_state(Some(&window), Some(state.clone()), Some(request_id))? {
+        return Ok(None);
+    }
+
+    if !window_was_visible {
+        show_preview_window(app, &window)?;
+    }
 
     Ok(Some(state))
+}
+
+/// 只移动当前条目的预览锚点，不触碰窗口可见性或条目 payload 请求代次。
+pub fn update_clipboard_preview_position(
+    app: &AppHandle,
+    item_id: String,
+    request_id: u64,
+    session_id: u64,
+    anchor: PreviewAnchorRect,
+) -> Result<bool> {
+    validate_anchor(&anchor)?;
+
+    if PREVIEW_SUPPRESSED.load(Ordering::SeqCst) || !is_clipboard_window_visible(app) {
+        return Ok(false);
+    }
+
+    let Some(current_state) = get_clipboard_preview_state()? else {
+        return Ok(false);
+    };
+    if current_state.item_id != item_id
+        || current_state.request_id != request_id
+        || current_state.session_id != session_id
+    {
+        return Ok(false);
+    }
+    let Some(window) = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL) else {
+        return Ok(false);
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return Ok(false);
+    }
+
+    let geometry_generation = PREVIEW_GEOMETRY_INVALIDATION_GENERATION.load(Ordering::SeqCst);
+    let refresh_geometry =
+        PREVIEW_GEOMETRY_SYNCED_GENERATION.load(Ordering::SeqCst) != geometry_generation;
+    let (work_area, scale_factor, clipboard_window) = if refresh_geometry {
+        let monitor = resolve_preview_monitor(app)?;
+        let work_area = preview_overlay_bounds(&monitor);
+        let scale_factor = monitor.scale_factor();
+        let clipboard_window = clipboard_window_rect(app);
+
+        if !overlay_geometry_matches_state(&current_state, &work_area, scale_factor)
+            && apply_preview_window_bounds(&window, &work_area)?
+        {
+            raise_preview_window(&window)?;
+        }
+
+        (work_area, scale_factor, clipboard_window)
+    } else {
+        (
+            physical_work_area(&current_state.work_area),
+            current_state.scale_factor,
+            current_state.clipboard_window.clone(),
+        )
+    };
+
+    let layout = build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
+    let next_state = state_with_updated_position(
+        &current_state,
+        PreviewPositionUpdate {
+            item_id,
+            request_id,
+            session_id,
+            anchor,
+            scale_factor,
+            work_area: PreviewWorkArea {
+                x: work_area.position.x,
+                y: work_area.position.y,
+                width: work_area.size.width,
+                height: work_area.size.height,
+            },
+            clipboard_window,
+            layout,
+        },
+    );
+    let Some(next_state) = next_state else {
+        return Ok(false);
+    };
+
+    if next_state == current_state {
+        if refresh_geometry {
+            PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
+        }
+        return Ok(PREVIEW_REQUEST_ID.load(Ordering::SeqCst) == request_id);
+    }
+
+    let applied = commit_preview_state(Some(&window), Some(next_state), Some(request_id));
+    if refresh_geometry && matches!(applied, Ok(true)) {
+        PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
+    }
+    applied
 }
 
 /// 隐藏预览窗口并清空当前预览状态。
 pub fn close_clipboard_preview(app: &AppHandle) -> Result<()> {
     let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
-    set_preview_state(None);
-
     if let Some(window) = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-        window
-            .emit(PREVIEW_UPDATED_EVENT, Option::<ClipboardPreviewState>::None)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        if !commit_preview_state(Some(&window), None, Some(request_id))? {
+            return Ok(());
+        }
         schedule_preview_window_hide(app.clone(), window, request_id);
+    } else {
+        commit_preview_state(None, None, Some(request_id))?;
     }
 
     Ok(())
@@ -179,14 +319,15 @@ pub fn close_clipboard_preview(app: &AppHandle) -> Result<()> {
 
 /// 立即隐藏预览窗口并清空状态；用于剪贴板窗口隐藏等不需要退出动画的路径。
 pub fn close_clipboard_preview_now(app: &AppHandle) -> Result<()> {
-    PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst);
-    set_preview_state(None);
+    let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
 
     if let Some(window) = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-        window
-            .emit(PREVIEW_UPDATED_EVENT, Option::<ClipboardPreviewState>::None)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        if !commit_preview_state(Some(&window), None, Some(request_id))? {
+            return Ok(());
+        }
         hide_preview_window(app, &window)?;
+    } else {
+        commit_preview_state(None, None, Some(request_id))?;
     }
 
     Ok(())
@@ -200,10 +341,91 @@ pub fn suppress_for_clipboard_hide(app: &AppHandle) {
     }
 }
 
-/// 剪贴板窗口重新显示后允许新的预览请求进入。预览窗口不随剪贴板窗口预创建，
-/// 由首次 [`show_clipboard_preview`] 经 `ensure_preview_window` 按需建窗。
+/// 剪贴板主窗口移动或缩放后，下一次位置更新需重新采集屏幕几何。
+pub fn invalidate_clipboard_window_geometry() {
+    PREVIEW_GEOMETRY_INVALIDATION_GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+/// 剪贴板窗口重新显示后允许新的预览请求进入。
 pub fn resume_after_clipboard_show() {
     PREVIEW_SUPPRESSED.store(false, Ordering::SeqCst);
+}
+
+/// 主剪贴板窗口显示后延迟预热预览 WebView，不提前读取任何条目内容。
+pub fn schedule_prewarm_after_clipboard_show(app: &AppHandle) {
+    let Some(settings) = app.try_state::<crate::settings::SettingsStore>() else {
+        return;
+    };
+    let settings = settings.snapshot();
+    let preview_enabled =
+        settings.clipboard.preview.hover_enabled || settings.clipboard.preview.space_enabled;
+    if !preview_enabled || !settings.clipboard.window.lightweight_mode {
+        return;
+    }
+    if app
+        .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
+        .is_some()
+        && !lifecycle::is_destroy_pending(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)
+    {
+        return;
+    }
+
+    let Some(supervisor) = app.try_state::<crate::core::supervisor::AppSupervisor>() else {
+        return;
+    };
+    let supervisor = supervisor.inner().clone();
+    let mut shutdown = supervisor.subscribe();
+    let app = app.clone();
+
+    supervisor.spawn("preview-prewarm", async move {
+        if crate::core::supervisor::race_cancelled(
+            &mut shutdown,
+            tokio::time::sleep(Duration::from_millis(PREVIEW_PREWARM_DELAY_MS)),
+        )
+        .await
+        .is_none()
+        {
+            return;
+        }
+
+        if shutdown.is_shutdown_requested() || !can_prewarm_preview(&app) {
+            return;
+        }
+
+        if app
+            .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
+            .is_some()
+        {
+            if !lifecycle::is_destroy_pending(&app, CLIPBOARD_PREVIEW_WINDOW_LABEL) {
+                return;
+            }
+
+            if crate::core::supervisor::race_cancelled(
+                &mut shutdown,
+                tokio::time::sleep(Duration::from_millis(PREVIEW_DESTROY_RETRY_DELAY_MS)),
+            )
+            .await
+            .is_none()
+            {
+                return;
+            }
+        }
+
+        if shutdown.is_shutdown_requested()
+            || !can_prewarm_preview(&app)
+            || app
+                .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
+                .is_some()
+        {
+            return;
+        }
+
+        if let Err(error) =
+            build_clipboard_preview_window_inner(&app, PreviewWindowCreation::Prewarm)
+        {
+            log::warn!("prewarm clipboard preview window failed: {error}");
+        }
+    });
 }
 
 /// 返回预览窗口最近一次收到的状态，供预览页首屏补拉。
@@ -216,11 +438,17 @@ pub fn get_clipboard_preview_state() -> Result<Option<ClipboardPreviewState>> {
     Ok(guard.clone())
 }
 
-/// 按需重建预览窗口。预览窗口不再由 Tauri 配置预创建（改为空闲销毁 + 按需重建），
-/// 所有选项必须在此用 builder 完整复刻原 `tauri.conf.json` 声明，否则重建后行为漂移。
+/// 创建或重建预览窗口；预热和首次 show 共用 builder，所有选项与原窗口配置保持一致。
 ///
 /// 建窗后保持 `visible: false`：定位与显示由预览 show 流程统一处理。
 pub fn build_clipboard_preview_window(app: &AppHandle) -> Result<()> {
+    build_clipboard_preview_window_inner(app, PreviewWindowCreation::OnDemand)
+}
+
+fn build_clipboard_preview_window_inner(
+    app: &AppHandle,
+    creation: PreviewWindowCreation,
+) -> Result<()> {
     let _guard = PREVIEW_BUILD_LOCK.lock().unwrap_or_else(|poisoned| {
         log::error!("preview build mutex poisoned, recovering");
         poisoned.into_inner()
@@ -255,15 +483,100 @@ pub fn build_clipboard_preview_window(app: &AppHandle) -> Result<()> {
     .build()
     .map_err(|err| anyhow::anyhow!("build clipboard preview window: {err}"))?;
 
+    lifecycle::on_hidden(
+        app,
+        CLIPBOARD_PREVIEW_WINDOW_LABEL,
+        creation.hidden_reason(),
+    );
+
     Ok(())
 }
 
-fn set_preview_state(state: Option<ClipboardPreviewState>) {
+/// 原子提交预览状态并广播，避免旧 show/position 事件越过新状态。
+fn commit_preview_state(
+    window: Option<&WebviewWindow>,
+    state: Option<ClipboardPreviewState>,
+    expected_request_id: Option<u64>,
+) -> Result<bool> {
     let mut guard = PREVIEW_STATE.lock().unwrap_or_else(|poisoned| {
-        log::error!("preview state mutex poisoned on set, recovering");
+        log::error!("preview state mutex poisoned on commit, recovering");
         poisoned.into_inner()
     });
-    *guard = state;
+
+    if expected_request_id
+        .is_some_and(|request_id| PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id)
+    {
+        return Ok(false);
+    }
+
+    *guard = state.clone();
+    if let Some(window) = window {
+        window
+            .emit(PREVIEW_UPDATED_EVENT, &state)
+            .map_err(|error| anyhow::anyhow!(error))?;
+    }
+
+    Ok(true)
+}
+
+/// 只有仍指向同一请求和条目的位置结果才可提交，位置变化不推进内容请求代次。
+fn state_with_updated_position(
+    current: &ClipboardPreviewState,
+    update: PreviewPositionUpdate,
+) -> Option<ClipboardPreviewState> {
+    if current.item_id != update.item_id
+        || current.request_id != update.request_id
+        || current.session_id != update.session_id
+    {
+        return None;
+    }
+
+    Some(ClipboardPreviewState {
+        request_id: current.request_id,
+        session_id: current.session_id,
+        item_id: current.item_id.clone(),
+        item_updated_at: current.item_updated_at,
+        anchor: update.anchor,
+        scale_factor: update.scale_factor,
+        work_area: update.work_area,
+        clipboard_window: update.clipboard_window,
+        layout: update.layout,
+    })
+}
+
+fn overlay_geometry_matches_state(
+    state: &ClipboardPreviewState,
+    work_area: &PhysicalRect<i32, u32>,
+    scale_factor: f64,
+) -> bool {
+    state.work_area.x == work_area.position.x
+        && state.work_area.y == work_area.position.y
+        && state.work_area.width == work_area.size.width
+        && state.work_area.height == work_area.size.height
+        && state.scale_factor == scale_factor
+}
+
+fn physical_work_area(work_area: &PreviewWorkArea) -> PhysicalRect<i32, u32> {
+    PhysicalRect {
+        position: PhysicalPosition::new(work_area.x, work_area.y),
+        size: PhysicalSize::new(work_area.width, work_area.height),
+    }
+}
+
+fn preview_is_enabled_and_lightweight(app: &AppHandle) -> bool {
+    app.try_state::<crate::settings::SettingsStore>()
+        .map(|settings| {
+            let settings = settings.snapshot();
+            (settings.clipboard.preview.hover_enabled || settings.clipboard.preview.space_enabled)
+                && settings.clipboard.window.lightweight_mode
+        })
+        .unwrap_or(false)
+}
+
+fn can_prewarm_preview(app: &AppHandle) -> bool {
+    !PREVIEW_SUPPRESSED.load(Ordering::SeqCst)
+        && is_clipboard_window_visible(app)
+        && preview_is_enabled_and_lightweight(app)
 }
 
 /// 判断剪贴板窗口是否仍处于可见状态，防止过期 hover 请求在剪贴板窗口隐藏后唤起预览。
@@ -466,17 +779,21 @@ fn preview_overlay_bounds(monitor: &tauri::Monitor) -> PhysicalRect<i32, u32> {
 fn apply_preview_window_bounds(
     window: &WebviewWindow,
     work_area: &PhysicalRect<i32, u32>,
-) -> Result<()> {
+) -> Result<bool> {
+    let position = PhysicalPosition::new(work_area.position.x, work_area.position.y);
     let size = preview_window_size(work_area);
+    let current_position = window.inner_position().map_err(|e| anyhow::anyhow!(e))?;
+    let current_size = window.inner_size().map_err(|e| anyhow::anyhow!(e))?;
+
+    if current_position == position && current_size == size {
+        return Ok(false);
+    }
 
     window
-        .set_position(PhysicalPosition::new(
-            work_area.position.x,
-            work_area.position.y,
-        ))
+        .set_position(position)
         .map_err(|e| anyhow::anyhow!(e))?;
     window.set_size(size).map_err(|e| anyhow::anyhow!(e))?;
-    Ok(())
+    Ok(true)
 }
 
 /// 返回实际预览窗口尺寸；Windows 避免精确全屏触发系统勿扰模式。
@@ -720,6 +1037,79 @@ impl PreviewRect {
 mod tests {
     use super::*;
 
+    fn sample_preview_state() -> ClipboardPreviewState {
+        ClipboardPreviewState {
+            request_id: 7,
+            session_id: 3,
+            item_id: "item-a".to_owned(),
+            item_updated_at: DateTime::from_timestamp(1_765_929_600, 0).unwrap(),
+            anchor: PreviewAnchorRect {
+                left: 20.0,
+                top: 30.0,
+                width: 100.0,
+                height: 40.0,
+                pointer_y: None,
+            },
+            scale_factor: 1.0,
+            work_area: PreviewWorkArea {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+            clipboard_window: None,
+            layout: PreviewLayout {
+                overlay_rect: PreviewRect {
+                    left: 0.0,
+                    top: 0.0,
+                    width: 1200.0,
+                    height: 800.0,
+                },
+                source_rect: PreviewRect {
+                    left: 20.0,
+                    top: 30.0,
+                    width: 100.0,
+                    height: 40.0,
+                },
+                panel_rect: PreviewRect {
+                    left: 160.0,
+                    top: 30.0,
+                    width: 480.0,
+                    height: 480.0,
+                },
+                placement: PreviewPlacement::Right,
+            },
+        }
+    }
+
+    fn position_update_for(
+        item_id: &str,
+        request_id: u64,
+        session_id: u64,
+    ) -> PreviewPositionUpdate {
+        PreviewPositionUpdate {
+            item_id: item_id.to_owned(),
+            request_id,
+            session_id,
+            anchor: PreviewAnchorRect {
+                left: 24.0,
+                top: 34.0,
+                width: 100.0,
+                height: 40.0,
+                pointer_y: Some(38.0),
+            },
+            scale_factor: 1.0,
+            work_area: PreviewWorkArea {
+                x: 0,
+                y: 0,
+                width: 1200,
+                height: 800,
+            },
+            clipboard_window: None,
+            layout: sample_preview_state().layout,
+        }
+    }
+
     fn overlay() -> PreviewRect {
         PreviewRect {
             left: 0.0,
@@ -727,6 +1117,131 @@ mod tests {
             width: 1200.0,
             height: 800.0,
         }
+    }
+
+    #[test]
+    fn position_update_preserves_content_request_identity() {
+        let current = sample_preview_state();
+        let update = position_update_for("item-a", current.request_id, current.session_id);
+        let next = state_with_updated_position(&current, update).unwrap();
+
+        assert_eq!(next.request_id, current.request_id);
+        assert_eq!(next.session_id, current.session_id);
+        assert_eq!(next.item_id, current.item_id);
+        assert_eq!(next.anchor.pointer_y, Some(38.0));
+    }
+
+    #[test]
+    fn preview_state_version_serializes_like_payload_version() {
+        let state = sample_preview_state();
+        let payload = crate::clipboard::query::ClipboardPreviewPayload {
+            id: state.item_id.clone(),
+            kind: crate::db::models::ClipboardKind::Text,
+            sub_kind: None,
+            updated_at: state.item_updated_at,
+            text: None,
+            image_path: None,
+            image_width: None,
+            image_height: None,
+            size: None,
+            is_sensitive: false,
+            image_exists: false,
+            files: Vec::new(),
+            total_files: 0,
+        };
+
+        assert_eq!(
+            serde_json::to_string(&state.item_updated_at).unwrap(),
+            serde_json::to_string(&payload.updated_at).unwrap(),
+        );
+    }
+
+    #[test]
+    fn on_demand_and_prewarm_creation_have_distinct_lifecycle_reasons() {
+        assert_eq!(
+            PreviewWindowCreation::OnDemand.hidden_reason(),
+            "preview-create"
+        );
+        assert_eq!(PreviewWindowCreation::Prewarm.hidden_reason(), "prewarm");
+    }
+
+    #[test]
+    fn position_update_rejects_anchor_from_previous_item() {
+        let current = sample_preview_state();
+        let update = position_update_for("item-b", current.request_id, current.session_id);
+        let next = state_with_updated_position(&current, update);
+
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn position_update_rejects_stale_request_or_session() {
+        let current = sample_preview_state();
+        for (request_id, session_id) in [
+            (current.request_id - 1, current.session_id),
+            (current.request_id, current.session_id + 1),
+        ] {
+            let update = position_update_for(&current.item_id, request_id, session_id);
+            let next = state_with_updated_position(&current, update);
+
+            assert!(next.is_none());
+        }
+    }
+
+    #[test]
+    fn unchanged_anchor_still_updates_changed_overlay_geometry() {
+        let current = sample_preview_state();
+        let mut update =
+            position_update_for(&current.item_id, current.request_id, current.session_id);
+        update.anchor = current.anchor.clone();
+        update.scale_factor = 1.5;
+        update.work_area = PreviewWorkArea {
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        update.layout.overlay_rect = PreviewRect {
+            left: 0.0,
+            top: 0.0,
+            width: 2560.0 / 1.5,
+            height: 1440.0 / 1.5,
+        };
+
+        let next = state_with_updated_position(&current, update).unwrap();
+
+        assert_eq!(next.anchor, current.anchor);
+        assert_ne!(next.work_area, current.work_area);
+        assert_ne!(next.scale_factor, current.scale_factor);
+    }
+
+    #[test]
+    fn overlay_geometry_comparison_detects_screen_and_scale_changes() {
+        let current = sample_preview_state();
+        let original_area = PhysicalRect {
+            position: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(1200, 800),
+        };
+        let other_screen = PhysicalRect {
+            position: PhysicalPosition::new(1920, 0),
+            size: PhysicalSize::new(1200, 800),
+        };
+
+        assert!(overlay_geometry_matches_state(
+            &current,
+            &original_area,
+            1.0
+        ));
+        assert!(!overlay_geometry_matches_state(
+            &current,
+            &other_screen,
+            1.0
+        ));
+        assert!(!overlay_geometry_matches_state(
+            &current,
+            &original_area,
+            1.25
+        ));
     }
 
     #[test]

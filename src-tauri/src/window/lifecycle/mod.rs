@@ -292,6 +292,17 @@ pub fn on_hidden(app: &AppHandle, label: &str, reason: &str) {
     }
 }
 
+/// 判断窗口是否正处于空闲销毁宽限期。
+pub fn is_destroy_pending(app: &AppHandle, label: &str) -> bool {
+    manager(app).is_some_and(|manager| {
+        manager.with_states(|states| {
+            states
+                .get(label)
+                .is_some_and(|state| state.phase == LifecyclePhase::DestroyPending)
+        })
+    })
+}
+
 /// 前端 ready handshake：标记窗口前端已完成基础初始化。
 pub fn on_ready(app: &AppHandle, label: &str) {
     if descriptor_for(label).is_none() {
@@ -699,6 +710,14 @@ fn idle_destroy_secs(app: &AppHandle) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_window_is_idle_destroyable_after_hidden_creation() {
+        let descriptor = descriptor_for(super::super::CLIPBOARD_PREVIEW_WINDOW_LABEL).unwrap();
+
+        assert_eq!(descriptor.retain_policy, RetainPolicy::DestroyWhenIdle);
+        assert!(descriptor.build.is_some());
+    }
 
     #[test]
     fn dirty_owner_blocks_destroy_until_cleared() {

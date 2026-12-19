@@ -15,11 +15,16 @@ import { deferred } from "./deferred";
 const mocks = vi.hoisted(() => {
   return {
     eventOrder: [] as string[],
+    lastMotionInput: null as {
+      active: boolean;
+      panelRect: { height: number; left: number; top: number; width: number };
+    } | null,
     listeners: new Map<string, (event: { payload: unknown }) => void>(),
     listenGate: null as {
       promise: Promise<void>;
       resolve: () => void;
     } | null,
+    previewRenderCount: 0,
   };
 });
 
@@ -105,21 +110,28 @@ vi.mock("@/pages/Preview/components/PreviewContentTransition", () => {
 
 vi.mock("@/pages/Preview/measurement", () => {
   return {
-    hasMeasuredPanelSize: () => true,
     useMeasuredPanelSize: () => ({ height: 160, width: 320 }),
   };
 });
 
 vi.mock("@/pages/Preview/motion", () => {
   return {
-    usePreviewMotion: () => ({
-      panelStyle: {},
-      path: "",
-      sourceDotX: 0,
-      sourceDotY: 0,
-      targetDotX: 0,
-      targetDotY: 0,
-    }),
+    usePreviewMotion: (
+      active: boolean,
+      panelRect: { height: number; left: number; top: number; width: number },
+    ) => {
+      mocks.previewRenderCount += 1;
+      mocks.lastMotionInput = { active, panelRect };
+
+      return {
+        panelStyle: {},
+        path: "",
+        sourceDotX: 0,
+        sourceDotY: 0,
+        targetDotX: 0,
+        targetDotY: 0,
+      };
+    },
   };
 });
 
@@ -129,6 +141,7 @@ const previewState: ClipboardPreviewState = {
   anchor: { height: 80, left: 100, top: 100, width: 300 },
   clipboardWindow: null,
   itemId: "preview-item",
+  itemUpdatedAt: "2026-12-17T00:00:00Z",
   layout: {
     overlayRect: { height: 1080, left: 0, top: 0, width: 1920 },
     panelRect: { height: 480, left: 440, top: 100, width: 480 },
@@ -165,6 +178,8 @@ let root: ReturnType<typeof createRoot>;
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  mocks.previewRenderCount = 0;
+  mocks.lastMotionInput = null;
   mocks.eventOrder.length = 0;
   mocks.listeners.clear();
   let resolveListenGate!: () => void;
@@ -236,12 +251,143 @@ test("初始 show 正常显示，close 事件在退出动画结束后移除内�
   await emitPreviewUpdated(null);
 
   expect(container.querySelector('[data-preview-state="open"]')).toBeNull();
+  expect(
+    container.querySelector('[data-preview-state="closed"]')?.textContent,
+  ).toBe(previewPayload.text);
 
   await act(async () => {
     vi.advanceTimersByTime(PREVIEW_EXIT_ANIMATION_MS);
   });
 
   expect(container.textContent).toBe("");
+});
+
+test("同一条记录的位置更新不会重新读取预览内容", async () => {
+  const pendingPayload = deferred<ClipboardPreviewPayload | null>();
+  getClipboardPreviewPayload.mockReturnValue(pendingPayload.promise);
+
+  await emitPreviewUpdated(previewState);
+
+  expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(1);
+
+  await emitPreviewUpdated({
+    ...previewState,
+    anchor: { ...previewState.anchor, pointerY: 124 },
+    layout: {
+      ...previewState.layout,
+      sourceRect: { ...previewState.layout.sourceRect, top: 124 },
+    },
+  });
+
+  expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pendingPayload.resolve(previewPayload);
+  });
+});
+
+test("同条目位置事件只渲染一次，并在关闭时保留最新位置", async () => {
+  await emitPreviewUpdated(previewState);
+  const rendersBeforeMove = mocks.previewRenderCount;
+  const movedState: ClipboardPreviewState = {
+    ...previewState,
+    anchor: { ...previewState.anchor, pointerY: 180 },
+    layout: {
+      ...previewState.layout,
+      sourceRect: { ...previewState.layout.sourceRect, left: 180, top: 180 },
+    },
+  };
+
+  await emitPreviewUpdated(movedState);
+
+  expect(mocks.previewRenderCount - rendersBeforeMove).toBe(1);
+  const movedPanelRect = mocks.lastMotionInput?.panelRect;
+
+  await emitPreviewUpdated(null);
+
+  expect(
+    container.querySelector('[data-preview-state="closed"]')?.textContent,
+  ).toBe(previewPayload.text);
+  expect(mocks.lastMotionInput).toEqual({
+    active: false,
+    panelRect: movedPanelRect,
+  });
+});
+
+test("同条目版本变化后重新读取 payload，不复用旧版本缓存", async () => {
+  await emitPreviewUpdated(previewState);
+  const updatedPayload: ClipboardPreviewPayload = {
+    ...previewPayload,
+    text: "更新后的内容",
+    updatedAt: "2026-12-19T00:00:00Z",
+  };
+  getClipboardPreviewPayload.mockResolvedValueOnce(updatedPayload);
+
+  await emitPreviewUpdated({
+    ...previewState,
+    itemUpdatedAt: updatedPayload.updatedAt,
+    requestId: previewState.requestId + 1,
+  });
+
+  expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(2);
+  expect(
+    container.querySelector('[data-preview-state="open"]')?.textContent,
+  ).toBe(updatedPayload.text);
+});
+
+test("切换到已缓存条目时当前内容同步保留且不闪 loading", async () => {
+  await emitPreviewUpdated(previewState);
+
+  expect(
+    container.querySelector('[data-preview-state="open"]')?.textContent,
+  ).toBe(previewPayload.text);
+
+  await emitPreviewUpdated({
+    ...previewState,
+    requestId: previewState.requestId + 1,
+  });
+
+  expect(
+    container.querySelector('[data-preview-state="open"]')?.textContent,
+  ).toBe(previewPayload.text);
+  expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(1);
+});
+
+test("快速切换时旧条目的迟到内容不会替换当前预览", async () => {
+  const firstPayload = deferred<ClipboardPreviewPayload | null>();
+  const secondPayload = deferred<ClipboardPreviewPayload | null>();
+  const nextItemState: ClipboardPreviewState = {
+    ...previewState,
+    itemId: "next-item",
+    requestId: previewState.requestId + 1,
+  };
+  const nextItemPayload: ClipboardPreviewPayload = {
+    ...previewPayload,
+    id: nextItemState.itemId,
+    text: "最新条目内容",
+  };
+  getClipboardPreviewPayload
+    .mockReturnValueOnce(firstPayload.promise)
+    .mockReturnValueOnce(secondPayload.promise);
+
+  await emitPreviewUpdated(previewState);
+  await emitPreviewUpdated(nextItemState);
+
+  await act(async () => {
+    firstPayload.resolve(previewPayload);
+  });
+
+  expect(
+    container.querySelector('[data-preview-state="open"]')?.textContent,
+  ).toBe("loading");
+
+  await act(async () => {
+    secondPayload.resolve(nextItemPayload);
+  });
+
+  expect(
+    container.querySelector('[data-preview-state="open"]')?.textContent,
+  ).toBe(nextItemPayload.text);
 });
 
 test("较新的 show 事件先到时，旧 initial null 响应不得清空已显示内容", async () => {

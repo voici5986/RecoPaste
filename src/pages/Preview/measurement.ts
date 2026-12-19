@@ -44,16 +44,6 @@ export function useMeasuredPanelSize(
 }
 
 /**
- * 判断隐藏测量层是否已经给出当前内容的真实尺寸。
- */
-export function hasMeasuredPanelSize(size: PreviewMeasuredSize) {
-  return (
-    size.height !== PREVIEW_PANEL_FALLBACK_SIZE.height ||
-    size.width !== PREVIEW_PANEL_FALLBACK_SIZE.width
-  );
-}
-
-/**
  * 从测量节点读取自然尺寸，相同尺寸不触发 state 更新。
  */
 function syncMeasuredPanelSize(

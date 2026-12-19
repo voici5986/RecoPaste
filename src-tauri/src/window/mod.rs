@@ -133,6 +133,7 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     if result.is_ok() {
         if label == CLIPBOARD_WINDOW_LABEL {
             preview::resume_after_clipboard_show();
+            preview::schedule_prewarm_after_clipboard_show(app_handle);
         }
         emit_visibility(app_handle, label, true);
         lifecycle::on_shown(app_handle, label);

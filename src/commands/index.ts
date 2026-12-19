@@ -90,6 +90,7 @@ export interface ClipboardPreviewState {
   requestId: number;
   sessionId: number;
   itemId: string;
+  itemUpdatedAt: string;
   anchor: PreviewAnchorRect;
   scaleFactor: number;
   workArea: {
@@ -1207,7 +1208,7 @@ export const isClipboardOrPreviewForeground = () => {
 
 /**
  * 打开或重定向剪贴板系统级预览 overlay。
- * `anchor` 是剪贴板窗口 webview client 坐标中的列表项矩形。
+ * `anchor` 是剪贴板窗口 webview client 坐标中的列表项矩形；条目版本由 Rust 查询数据库取得。
  */
 export const showClipboardPreview = (
   itemId: string,
@@ -1218,6 +1219,24 @@ export const showClipboardPreview = (
     "commands:labels.openPreview",
     { anchor, itemId },
   );
+};
+
+/**
+ * 只更新当前预览会话的位置；条目、请求或会话代次过期时 Rust 返回 false。
+ * 失败由调用方静默记录，避免高频位置事件弹出重复 toast。
+ */
+export const updateClipboardPreviewPosition = (
+  itemId: string,
+  requestId: number,
+  sessionId: number,
+  anchor: PreviewAnchorRect,
+) => {
+  return invoke<boolean>(TAURI_COMMAND.UPDATE_CLIPBOARD_PREVIEW_POSITION, {
+    anchor,
+    itemId,
+    requestId,
+    sessionId,
+  });
 };
 
 /**

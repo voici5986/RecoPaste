@@ -2,21 +2,17 @@ import type { ClipboardPreviewPayload } from "@/commands";
 import { PREVIEW_CACHE_LIMIT } from "./constants";
 
 /**
- * 从 LRU cache 读取同 item 的最新 payload，命中后刷新插入顺序。
+ * 按条目、版本和脱敏状态读取 LRU 缓存，命中后刷新插入顺序。
  */
 export function readCachedPayload(
   cache: Map<string, ClipboardPreviewPayload>,
   itemId: string,
+  updatedAt: string | null,
   redactSecrets: boolean,
 ) {
-  const keyPrefix = `${itemId}:`;
-  const keySuffix = `:${redactSecrets ? "redacted" : "full"}`;
-  const key = [...cache.keys()].find((entryKey) => {
-    return entryKey.startsWith(keyPrefix) && entryKey.endsWith(keySuffix);
-  });
+  if (updatedAt === null) return null;
 
-  if (!key) return null;
-
+  const key = cacheKey({ id: itemId, updatedAt }, redactSecrets);
   const cached = cache.get(key) ?? null;
   if (cached) {
     cache.delete(key);
@@ -24,6 +20,20 @@ export function readCachedPayload(
   }
 
   return cached;
+}
+
+/**
+ * 在渲染阶段无副作用地检查缓存，用于同步推导当前预览是否需要 loading 状态。
+ */
+export function peekCachedPayload(
+  cache: Map<string, ClipboardPreviewPayload>,
+  itemId: string,
+  updatedAt: string | null,
+  redactSecrets: boolean,
+) {
+  if (updatedAt === null) return null;
+
+  return cache.get(cacheKey({ id: itemId, updatedAt }, redactSecrets)) ?? null;
 }
 
 /**
@@ -48,8 +58,8 @@ export function writeCachedPayload(
  * 生成预览 payload 的缓存 key。
  */
 export function cacheKey(
-  payload: ClipboardPreviewPayload,
-  redactSecrets = payload.isSensitive,
+  payload: Pick<ClipboardPreviewPayload, "id" | "updatedAt">,
+  redactSecrets: boolean,
 ) {
   return `${payload.id}:${payload.updatedAt}:${redactSecrets ? "redacted" : "full"}`;
 }

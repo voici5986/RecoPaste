@@ -1,6 +1,5 @@
-import { useMotionValue, useSpring, useTransform } from "motion/react";
-import { useLayoutEffect, useRef } from "react";
-import { PREVIEW_SPRING } from "./constants";
+import { useMotionValue, useTransform } from "motion/react";
+import { useLayoutEffect } from "react";
 import { buildConnectorPath, type PreviewConnector } from "./geometry";
 
 interface PreviewPanelRect {
@@ -11,17 +10,13 @@ interface PreviewPanelRect {
 }
 
 /**
- * 将最新 layout 写入 Motion Value；首次布局直接跳到目标，后续 retarget 走 spring。
+ * 直接应用最新预览布局，避免连续锚点更新时面板和连接线持续追赶目标。
  */
 export function usePreviewMotion(
   active: boolean,
-  sessionId: number | null,
-  measured: boolean,
   panelRect: PreviewPanelRect,
   connector: PreviewConnector,
 ) {
-  const activeSessionRef = useRef<number | null>(null);
-  const jumpUntilMeasuredSessionRef = useRef<number | null>(null);
   const panelX = useMotionValue(panelRect.left);
   const panelY = useMotionValue(panelRect.top);
   const panelWidth = useMotionValue(panelRect.width);
@@ -38,34 +33,8 @@ export function usePreviewMotion(
   const control1Y = useMotionValue(connector.control1.y);
   const control2X = useMotionValue(connector.control2.x);
   const control2Y = useMotionValue(connector.control2.y);
-  const x = useSpring(panelX, PREVIEW_SPRING);
-  const y = useSpring(panelY, PREVIEW_SPRING);
-  const sourceX = useSpring(sourceXValue, PREVIEW_SPRING);
-  const sourceY = useSpring(sourceYValue, PREVIEW_SPRING);
-  const targetX = useSpring(targetXValue, PREVIEW_SPRING);
-  const targetY = useSpring(targetYValue, PREVIEW_SPRING);
-  const sourceDotX = useSpring(sourceDotXValue, PREVIEW_SPRING);
-  const sourceDotY = useSpring(sourceDotYValue, PREVIEW_SPRING);
-  const targetDotX = useSpring(targetDotXValue, PREVIEW_SPRING);
-  const targetDotY = useSpring(targetDotYValue, PREVIEW_SPRING);
-  const c1x = useSpring(control1X, PREVIEW_SPRING);
-  const c1y = useSpring(control1Y, PREVIEW_SPRING);
-  const c2x = useSpring(control2X, PREVIEW_SPRING);
-  const c2y = useSpring(control2Y, PREVIEW_SPRING);
-  const width = useSpring(panelWidth, PREVIEW_SPRING);
-  const height = useSpring(panelHeight, PREVIEW_SPRING);
-
   useLayoutEffect(() => {
-    if (!active) {
-      activeSessionRef.current = null;
-      jumpUntilMeasuredSessionRef.current = null;
-      return;
-    }
-    if (sessionId === null) return;
-
-    const isNewSession = activeSessionRef.current !== sessionId;
-    const shouldJump =
-      isNewSession || jumpUntilMeasuredSessionRef.current === sessionId;
+    if (!active) return;
 
     const values = [
       [panelX, panelRect.left],
@@ -87,50 +56,10 @@ export function usePreviewMotion(
     ] as const;
 
     for (const [value, next] of values) {
-      if (shouldJump) {
-        value.jump(next);
-      } else {
-        value.set(next);
-      }
-    }
-
-    if (shouldJump) {
-      const springValues = [
-        [x, panelRect.left],
-        [y, panelRect.top],
-        [width, panelRect.width],
-        [height, panelRect.height],
-        [sourceX, connector.source.x],
-        [sourceY, connector.source.y],
-        [targetX, connector.target.x],
-        [targetY, connector.target.y],
-        [sourceDotX, connector.sourceDot.x],
-        [sourceDotY, connector.sourceDot.y],
-        [targetDotX, connector.targetDot.x],
-        [targetDotY, connector.targetDot.y],
-        [c1x, connector.control1.x],
-        [c1y, connector.control1.y],
-        [c2x, connector.control2.x],
-        [c2y, connector.control2.y],
-      ] as const;
-
-      for (const [value, next] of springValues) {
-        value.jump(next);
-      }
-    }
-
-    if (isNewSession) {
-      activeSessionRef.current = sessionId;
-      jumpUntilMeasuredSessionRef.current = sessionId;
-    } else if (measured) {
-      jumpUntilMeasuredSessionRef.current = null;
+      value.jump(next);
     }
   }, [
     active,
-    c1x,
-    c1y,
-    c2x,
-    c2y,
     connector.control1.x,
     connector.control1.y,
     connector.control2.x,
@@ -147,8 +76,6 @@ export function usePreviewMotion(
     control1Y,
     control2X,
     control2Y,
-    height,
-    measured,
     panelHeight,
     panelRect.height,
     panelRect.left,
@@ -157,30 +84,27 @@ export function usePreviewMotion(
     panelWidth,
     panelX,
     panelY,
-    sessionId,
-    sourceDotX,
     sourceDotXValue,
-    sourceDotY,
     sourceDotYValue,
-    sourceX,
     sourceXValue,
-    sourceY,
     sourceYValue,
-    targetDotX,
     targetDotXValue,
-    targetDotY,
     targetDotYValue,
-    targetX,
     targetXValue,
-    targetY,
     targetYValue,
-    width,
-    x,
-    y,
   ]);
 
   const path = useTransform(
-    [sourceX, sourceY, c1x, c1y, c2x, c2y, targetX, targetY],
+    [
+      sourceXValue,
+      sourceYValue,
+      control1X,
+      control1Y,
+      control2X,
+      control2Y,
+      targetXValue,
+      targetYValue,
+    ],
     ([sx, sy, c1xValue, c1yValue, c2xValue, c2yValue, tx, ty]) => {
       return buildConnectorPath(
         { x: toMotionNumber(sx), y: toMotionNumber(sy) },
@@ -193,20 +117,20 @@ export function usePreviewMotion(
 
   return {
     panelStyle: {
-      height,
-      width,
-      x,
-      y,
+      height: panelHeight,
+      width: panelWidth,
+      x: panelX,
+      y: panelY,
     },
     path,
-    sourceDotX,
-    sourceDotY,
-    sourceX,
-    sourceY,
-    targetDotX,
-    targetDotY,
-    targetX,
-    targetY,
+    sourceDotX: sourceDotXValue,
+    sourceDotY: sourceDotYValue,
+    sourceX: sourceXValue,
+    sourceY: sourceYValue,
+    targetDotX: targetDotXValue,
+    targetDotY: targetDotYValue,
+    targetX: targetXValue,
+    targetY: targetYValue,
   };
 }
 
