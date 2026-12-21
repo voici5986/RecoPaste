@@ -18,6 +18,7 @@ interface ClipboardItemsRange {
 interface FetchRangeOptions {
   force?: boolean;
   replace?: boolean;
+  retryAttempt?: boolean;
   refreshTotal?: boolean;
   token: number;
 }
@@ -25,13 +26,14 @@ interface FetchRangeOptions {
 /**
  * 剪贴板列表 range cache：Rust 仍是查询、排序、搜索和 payload 裁剪的唯一真相；
  * 前端只按 Virtuoso 的可视范围缓存少量已加载行，避免无限滚动后持有完整列表。
- * paused 保留缓存并暂停查询；恢复时合并隐藏期变化，仅补拉最新查询或当前范围。
+ * 缓存保留在前端内存中；paused 时延迟查询，并在恢复后重载当前范围。
  */
 export const useClipboardItems = (
   query: ClipboardItemQuery,
   paused = false,
 ) => {
   const queryRef = useRef(query);
+  const queryInitializedRef = useRef(false);
   const pausedRef = useRef(paused);
   const pendingResetRef = useRef(false);
   const pendingRefreshRef = useRef(false);
@@ -42,10 +44,11 @@ export const useClipboardItems = (
   const committedSequenceRef = useRef(0);
   const itemsRef = useRef(new Map<number, ClipboardItem>());
   const loadedIndicesRef = useRef(new Set<number>());
-  const itemsValidRef = useRef(false);
+  const cacheValidRef = useRef(false);
   const totalRef = useRef(0);
   const totalValidRef = useRef(false);
   const loadingRangesRef = useRef<ClipboardItemsRange[]>([]);
+  const failedRangesRef = useRef<ClipboardItemsRange[]>([]);
   const loadedInitialRef = useRef(false);
   const viewRangeRef = useRef<ClipboardItemsRange>({
     end: PAGE_SIZE - 1,
@@ -53,15 +56,25 @@ export const useClipboardItems = (
   });
 
   const [items, setItems] = useState(() => new Map<number, ClipboardItem>());
+  const [cacheValid, setCacheValid] = useState(false);
   const [total, setTotal] = useState(0);
   const [totalValid, setTotalValid] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadedInitial, setLoadedInitial] = useState(false);
   const [loadingRangeCount, setLoadingRangeCount] = useState(0);
+  const [fetchFailureVersion, setFetchFailureVersion] = useState(0);
+  const [nonRetryFailureVersion, setNonRetryFailureVersion] = useState(0);
+  const [hasFetchFailure, setHasFetchFailure] = useState(false);
+  const [hasPendingRefresh, setHasPendingRefresh] = useState(false);
 
   const commitItems = useCallback((nextItems: Map<number, ClipboardItem>) => {
     itemsRef.current = nextItems;
     setItems(nextItems);
+  }, []);
+
+  const commitCacheValid = useCallback((nextCacheValid: boolean) => {
+    cacheValidRef.current = nextCacheValid;
+    setCacheValid(nextCacheValid);
   }, []);
 
   const commitTotal = useCallback((nextTotal: number) => {
@@ -77,6 +90,11 @@ export const useClipboardItems = (
   const commitLoadedInitial = useCallback((nextLoadedInitial: boolean) => {
     loadedInitialRef.current = nextLoadedInitial;
     setLoadedInitial(nextLoadedInitial);
+  }, []);
+
+  const commitPendingRefresh = useCallback((pending: boolean) => {
+    pendingRefreshRef.current = pending;
+    setHasPendingRefresh(pending);
   }, []);
 
   const resetLoadingRanges = useCallback(() => {
@@ -113,7 +131,7 @@ export const useClipboardItems = (
 
       if (!options.force) {
         if (
-          itemsValidRef.current &&
+          cacheValidRef.current &&
           isRangeLoaded(loadedIndicesRef.current, range)
         )
           return;
@@ -122,7 +140,7 @@ export const useClipboardItems = (
 
       const sequence = ++requestSequenceRef.current;
       addLoadingRange(range);
-      const cacheWasInvalid = !itemsValidRef.current;
+      const cacheWasInvalid = !cacheValidRef.current;
 
       try {
         const query = queryRef.current;
@@ -215,14 +233,17 @@ export const useClipboardItems = (
           return;
         }
         if (!fillOnly) committedSequenceRef.current = sequence;
-        const nextItems =
-          !fillOnly && (options.replace || outOfBounds || cacheWasInvalid)
-            ? new Map<number, ClipboardItem>()
-            : new Map(itemsRef.current);
-        const nextLoadedIndices =
-          !fillOnly && (options.replace || outOfBounds || cacheWasInvalid)
-            ? new Set<number>()
-            : new Set(loadedIndicesRef.current);
+        const shouldResetCache =
+          !fillOnly &&
+          (options.replace ||
+            outOfBounds ||
+            (cacheWasInvalid && !cacheValidRef.current));
+        const nextItems = shouldResetCache
+          ? new Map<number, ClipboardItem>()
+          : new Map(itemsRef.current);
+        const nextLoadedIndices = shouldResetCache
+          ? new Set<number>()
+          : new Set(loadedIndicesRef.current);
 
         if (!fillOnly && range.start >= nextTotal) {
           viewRangeRef.current = { end: PAGE_SIZE - 1, start: 0 };
@@ -248,7 +269,13 @@ export const useClipboardItems = (
         }
         commitItems(nextItems);
         loadedIndicesRef.current = nextLoadedIndices;
-        itemsValidRef.current = true;
+        commitCacheValid(true);
+        failedRangesRef.current = failedRangesRef.current.filter(
+          (failedRange) => {
+            return !rangeContains(range, failedRange);
+          },
+        );
+        setHasFetchFailure(failedRangesRef.current.length > 0);
         if (page.total !== null) {
           commitTotal(nextTotal);
           commitTotalValid(true);
@@ -256,12 +283,33 @@ export const useClipboardItems = (
         commitLoadedInitial(true);
       } catch {
         // 命令包装层已统一 log + toast；这里只避免初始请求失败后卡在 loading。
+        if (options.token === requestTokenRef.current) {
+          if (
+            !failedRangesRef.current.some((failedRange) => {
+              return (
+                failedRange.start === range.start &&
+                failedRange.end === range.end
+              );
+            })
+          ) {
+            failedRangesRef.current = [...failedRangesRef.current, range];
+          }
+          setHasFetchFailure(true);
+          setFetchFailureVersion((version) => {
+            return version + 1;
+          });
+          if (!options.retryAttempt) {
+            setNonRetryFailureVersion((version) => {
+              return version + 1;
+            });
+          }
+        }
         if (
           options.token === requestTokenRef.current &&
           !loadedInitialRef.current
         ) {
           commitItems(new Map());
-          itemsValidRef.current = false;
+          commitCacheValid(false);
           commitTotal(0);
           commitTotalValid(false);
           commitLoadedInitial(true);
@@ -276,6 +324,7 @@ export const useClipboardItems = (
     [
       addLoadingRange,
       commitItems,
+      commitCacheValid,
       commitLoadedInitial,
       commitTotal,
       commitTotalValid,
@@ -285,15 +334,18 @@ export const useClipboardItems = (
 
   const reload = useCallback(
     (refreshTotal = true) => {
-      itemsValidRef.current = false;
+      commitCacheValid(false);
       loadedIndicesRef.current.clear();
+      failedRangesRef.current = [];
+      setHasFetchFailure(false);
       if (refreshTotal) {
         commitTotalValid(false);
       }
       if (pausedRef.current) {
-        pendingRefreshRef.current = true;
+        commitPendingRefresh(true);
         return;
       }
+      commitPendingRefresh(false);
 
       const token = requestTokenRef.current + 1;
       requestTokenRef.current = token;
@@ -317,7 +369,9 @@ export const useClipboardItems = (
     },
     [
       commitItems,
+      commitCacheValid,
       commitLoadedInitial,
+      commitPendingRefresh,
       commitTotalValid,
       fetchRange,
       resetLoadingRanges,
@@ -325,16 +379,22 @@ export const useClipboardItems = (
   );
 
   const resetAndReload = useCallback(() => {
-    itemsValidRef.current = false;
+    commitCacheValid(false);
     commitTotalValid(false);
     loadedIndicesRef.current.clear();
+    failedRangesRef.current = [];
+    setHasFetchFailure(false);
     if (pausedRef.current) {
       pendingResetRef.current = true;
+      commitPendingRefresh(false);
+      commitItems(new Map());
+      commitLoadedInitial(false);
+      setLoading(true);
       return;
     }
 
     pendingResetRef.current = false;
-    pendingRefreshRef.current = false;
+    commitPendingRefresh(false);
     const token = requestTokenRef.current + 1;
     requestTokenRef.current = token;
     resetLoadingRanges();
@@ -355,33 +415,82 @@ export const useClipboardItems = (
     });
   }, [
     commitItems,
+    commitCacheValid,
     commitLoadedInitial,
+    commitPendingRefresh,
     commitTotalValid,
     fetchRange,
     resetLoadingRanges,
   ]);
 
-  const reloadCurrentRange = useCallback(() => {
-    if (pausedRef.current) {
-      pendingRefreshRef.current = true;
-      return;
-    }
+  /**
+   * 重拉当前视口对应的缓存范围，成功前保留已显示条目。
+   * 即使调用方要求复用总数，总数已失效时也会重新精确计数。
+   */
+  const reloadCurrentRange = useCallback(
+    (refreshTotal?: boolean) => {
+      failedRangesRef.current = [];
+      setHasFetchFailure(false);
+      if (pausedRef.current) {
+        commitPendingRefresh(true);
+        commitCacheValid(false);
+        loadedIndicesRef.current.clear();
+        if (refreshTotal === true || !totalValidRef.current) {
+          commitTotalValid(false);
+        }
+        return;
+      }
+      commitPendingRefresh(false);
+
+      const token = requestTokenRef.current + 1;
+      requestTokenRef.current = token;
+      resetLoadingRanges();
+      commitCacheValid(false);
+      loadedIndicesRef.current.clear();
+      const shouldRefreshTotal =
+        refreshTotal === true || !totalValidRef.current;
+      if (shouldRefreshTotal) commitTotalValid(false);
+
+      const { end, start } = viewRangeRef.current;
+      void fetchRange(start - PRELOAD_ROWS, end + PRELOAD_ROWS, {
+        force: true,
+        refreshTotal: shouldRefreshTotal,
+        replace: true,
+        token,
+      });
+    },
+    [
+      commitCacheValid,
+      commitPendingRefresh,
+      commitTotalValid,
+      fetchRange,
+      resetLoadingRanges,
+    ],
+  );
+
+  /**
+   * Retries only ranges whose latest request failed, avoiding a reload of an unrelated viewport.
+   */
+  const retryFailedRanges = useCallback(() => {
+    if (pausedRef.current || failedRangesRef.current.length === 0) return;
 
     const token = requestTokenRef.current + 1;
     requestTokenRef.current = token;
     resetLoadingRanges();
-    itemsValidRef.current = false;
-    loadedIndicesRef.current.clear();
-    commitItems(new Map());
+    const ranges = [...failedRangesRef.current];
+    const refreshTotal = !totalValidRef.current;
+    setHasFetchFailure(false);
 
-    const { end, start } = viewRangeRef.current;
-    void fetchRange(start - PRELOAD_ROWS, end + PRELOAD_ROWS, {
-      force: true,
-      refreshTotal: !totalValidRef.current,
-      replace: true,
-      token,
+    ranges.forEach((range, index) => {
+      void fetchRange(range.start, range.end, {
+        force: true,
+        refreshTotal: refreshTotal && index === 0,
+        replace: false,
+        retryAttempt: true,
+        token,
+      });
     });
-  }, [commitItems, fetchRange, resetLoadingRanges]);
+  }, [fetchRange, resetLoadingRanges]);
 
   const loadRange = useCallback(
     (startIndex: number, endIndex: number) => {
@@ -400,9 +509,12 @@ export const useClipboardItems = (
   const invalidateItems = useCallback(() => {
     requestTokenRef.current += 1;
     resetLoadingRanges();
-    itemsValidRef.current = false;
+    commitCacheValid(false);
     loadedIndicesRef.current.clear();
-  }, [resetLoadingRanges]);
+    failedRangesRef.current = [];
+    setHasFetchFailure(false);
+    commitPendingRefresh(pausedRef.current);
+  }, [commitCacheValid, commitPendingRefresh, resetLoadingRanges]);
 
   const invalidateTotal = useCallback(() => {
     invalidateItems();
@@ -446,7 +558,7 @@ export const useClipboardItems = (
 
       requestTokenRef.current += 1;
       resetLoadingRanges();
-      itemsValidRef.current = false;
+      commitCacheValid(false);
       loadedIndicesRef.current.clear();
 
       const nextItems = new Map<number, ClipboardItem>();
@@ -472,6 +584,7 @@ export const useClipboardItems = (
     },
     [
       commitItems,
+      commitCacheValid,
       commitTotal,
       fetchRange,
       getItemIndexById,
@@ -504,10 +617,19 @@ export const useClipboardItems = (
       keyword: query.keyword,
       kind: query.kind,
       pinned: query.pinned,
-      sort: query.sort,
     };
+
+    if (!queryInitializedRef.current) {
+      queryInitializedRef.current = true;
+      if (pausedRef.current) {
+        commitPendingRefresh(true);
+        return;
+      }
+    }
+
     resetAndReload();
   }, [
+    commitPendingRefresh,
     resetAndReload,
     query.favorite,
     query.group,
@@ -515,42 +637,54 @@ export const useClipboardItems = (
     query.keyword,
     query.kind,
     query.pinned,
-    query.sort,
   ]);
 
-  // 隐藏时保留缓存并丢弃进行中查询的结果；恢复时只消费最新查询或当前可视范围。
   useEffect(() => {
     if (paused) {
-      invalidateTotal();
-      pendingRefreshRef.current = true;
+      requestTokenRef.current += 1;
+      resetLoadingRanges();
+      commitCacheValid(false);
+      commitTotalValid(false);
+      loadedIndicesRef.current.clear();
+      if (!pendingResetRef.current) commitPendingRefresh(true);
       return;
     }
 
     if (pendingResetRef.current) {
-      resetAndReload();
+      pendingResetRef.current = false;
+      viewRangeRef.current = { end: PAGE_SIZE - 1, start: 0 };
+      commitPendingRefresh(true);
       return;
     }
-
-    if (!pendingRefreshRef.current) return;
-
-    pendingRefreshRef.current = false;
-    reloadCurrentRange();
-  }, [invalidateTotal, paused, reloadCurrentRange, resetAndReload]);
+  }, [
+    commitCacheValid,
+    commitPendingRefresh,
+    commitTotalValid,
+    paused,
+    resetLoadingRanges,
+  ]);
 
   return {
+    cacheValid,
+    fetchFailureVersion,
+    fetching: loadingRangeCount > 0,
     findItemById,
     getItem,
     getItemIndexById,
+    hasFetchFailure,
+    hasPendingRefresh,
     invalidateItems,
     invalidateTotal,
     loadedInitial,
     loading,
     loadingMore: loadingRangeCount > 0 && loadedInitial,
     loadRange,
+    nonRetryFailureVersion,
     patchItemById,
     reload,
     reloadCurrentRange,
     removeItemById,
+    retryFailedRanges,
     total,
     totalValid,
   };
@@ -593,6 +727,10 @@ function hasCoveringLoadingRange(
   return ranges.some((range) => {
     return range.start <= target.start && range.end >= target.end;
   });
+}
+
+function rangeContains(outer: ClipboardItemsRange, inner: ClipboardItemsRange) {
+  return outer.start <= inner.start && outer.end >= inner.end;
 }
 
 function trimCache(

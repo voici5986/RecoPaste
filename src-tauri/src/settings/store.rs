@@ -618,10 +618,6 @@ mod tests {
         assert!(!parsed.general.run_as_admin);
         assert!(parsed.general.tray_icon, "default kept");
         assert_eq!(parsed.shortcuts.open_clipboard, "Alt+Shift+C");
-        assert_eq!(
-            parsed.clipboard.content.sort,
-            crate::db::models::ClipboardItemSort::UpdatedAt
-        );
         assert_eq!(parsed.clipboard.capture.max_image_mb, 30);
         assert!(!parsed.clipboard.content.copy_then_hide_window);
         assert!(
@@ -649,6 +645,19 @@ mod tests {
             parsed.clipboard.window.select_group_on_open,
             crate::settings::WINDOW_OPEN_SELECTION_PRESERVE
         );
+    }
+
+    #[test]
+    fn legacy_clipboard_sort_values_are_ignored_and_removed_on_write() {
+        for legacy_sort in ["createdAtDesc", "updatedAtDesc", "useCountDesc"] {
+            let settings: Settings = serde_json::from_value(serde_json::json!({
+                "clipboard": { "content": { "sort": legacy_sort } }
+            }))
+            .unwrap();
+            let serialized = serde_json::to_value(settings).unwrap();
+
+            assert!(serialized["clipboard"]["content"].get("sort").is_none());
+        }
     }
 
     #[test]

@@ -57,7 +57,6 @@ const SETTING_ICON_MAP: Record<string, string> = {
   "preview.space": "i-lucide:space",
   "search.clearOnHide": "i-lucide:eraser",
   "search.defaultFocus": "i-lucide:scan-search",
-  "search.sort": "i-lucide:arrow-down-up",
   "sensitive.collectSecrets": "i-lucide:key-round",
   "sensitive.redactSecrets": "i-lucide:scan-eye",
   "shortcuts.openClipboard": "i-lucide:clipboard",

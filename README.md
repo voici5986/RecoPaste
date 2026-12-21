@@ -30,7 +30,7 @@ The default shortcuts are `Alt+Shift+C` to open clipboard history and `Alt+Shift
 
 - **Keep useful history:** capture plain text, HTML, RTF, images, files, and folders.
 - **Find items quickly:** search clipboard text and notes, or filter by content type and source app.
-- **Stay in control:** pin and favorite items, add notes, create groups, and choose how history is sorted and retained.
+- **Stay in control:** pin and favorite items, add notes, create groups, and choose how history is retained. Recent use moves an item to the top.
 - **Preview and reuse:** inspect text, images, and files; copy, paste, paste as plain text, open links, reveal files in Explorer, or drag items into other apps.
 - **Protect sensitive content:** RecoPaste skips recognized high-risk values such as private keys, service tokens, AWS credentials, and JWTs by default. This behavior can be changed in preferences.
 - **Back up your history:** export and import `.recopastebak` files, including encrypted backups.

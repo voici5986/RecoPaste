@@ -4,9 +4,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::core::Result;
-use crate::db::models::{
-    ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardItemSort, ClipboardKind,
-};
+use crate::db::models::{ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardKind};
 
 const SELECT_ITEM: &str = "SELECT id, kind, sub_kind, group_id, source_app_id, content, \
      content_hash, search_text, summary, file_types, size, width, height, use_count, is_favorite, is_pinned, \
@@ -519,18 +517,10 @@ async fn fetch_items(
     qb.push(" WHERE 1 = 1");
     push_filter_clauses(&mut qb, q, &keyword);
 
-    qb.push(" ORDER BY clipboard_items.is_pinned DESC, ");
-    match q.sort {
-        ClipboardItemSort::CreatedAt => {
-            qb.push("clipboard_items.created_at DESC");
-        }
-        ClipboardItemSort::UpdatedAt => {
-            qb.push("clipboard_items.updated_at DESC, clipboard_items.created_at DESC");
-        }
-        ClipboardItemSort::UseCount => {
-            qb.push("clipboard_items.use_count DESC, clipboard_items.created_at DESC");
-        }
-    }
+    qb.push(
+        " ORDER BY clipboard_items.is_pinned DESC, clipboard_items.updated_at DESC, \
+         clipboard_items.created_at DESC",
+    );
 
     let limit = q.limit.max(0);
     qb.push(" LIMIT ").push_bind(limit.saturating_add(1));
@@ -900,14 +890,6 @@ mod tests {
     }
 
     #[test]
-    fn query_default_sorts_by_updated_at() {
-        assert_eq!(
-            ClipboardItemQuery::default().sort,
-            ClipboardItemSort::UpdatedAt
-        );
-    }
-
-    #[test]
     fn query_missing_include_total_uses_default_true() {
         let query: ClipboardItemQuery = serde_json::from_str(r#"{"limit":7}"#).unwrap();
 
@@ -1039,7 +1021,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn query_orders_pinned_first_then_by_sort() {
+    async fn query_orders_pinned_first_then_by_updated_at() {
         let pool = memory_pool().await;
         let mut a = sample_item("a");
         a.created_at = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
@@ -1058,41 +1040,11 @@ mod tests {
             insert_item(&pool, item).await.unwrap();
         }
 
-        // 置顶项 b 恒前置；其余按时间倒序 c(20) > a(0)。
-        let by_time = query_items(
-            &pool,
-            &ClipboardItemQuery {
-                sort: ClipboardItemSort::CreatedAt,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ids(&by_time), ["b", "c", "a"]);
-
         // 置顶项 b 恒前置；其余按更新时间倒序 a(10) > c(0)。
-        let by_updated = query_items(
-            &pool,
-            &ClipboardItemQuery {
-                sort: ClipboardItemSort::UpdatedAt,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ids(&by_updated), ["b", "a", "c"]);
-
-        // 置顶项 b 恒前置；其余按使用次数倒序 a(9) > c(5)。
-        let by_use = query_items(
-            &pool,
-            &ClipboardItemQuery {
-                sort: ClipboardItemSort::UseCount,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ids(&by_use), ["b", "a", "c"]);
+        let items = query_items(&pool, &ClipboardItemQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&items), ["b", "a", "c"]);
     }
 
     #[tokio::test]
@@ -1109,7 +1061,7 @@ mod tests {
             offset,
             ..Default::default()
         };
-        // created_at 倒序：id4, id3, id2, id1, id0
+        // updated_at 倒序：id4, id3, id2, id1, id0
         assert_eq!(
             ids(&query_items(&pool, &page(2, 0)).await.unwrap()),
             ["id4", "id3"]

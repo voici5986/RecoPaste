@@ -118,7 +118,7 @@
         "title": "内容预览"
       },
       "search": {
-        "title": "搜索与排序"
+        "title": "搜索"
       },
       "sensitive": {
         "title": "隐私保护"
@@ -466,15 +466,6 @@
         "defaultFocus": {
           "description": "打开剪贴板窗口时自动选中搜索框，方便直接输入关键词。",
           "title": "打开窗口时聚焦搜索"
-        },
-        "sort": {
-          "description": "设置未搜索时历史列表的默认排序方式。",
-          "options": {
-            "createdAtDesc": "创建时间",
-            "updatedAtDesc": "更新时间",
-            "useCountDesc": "使用频率"
-          },
-          "title": "默认排序方式"
         }
       },
       "sensitive": {

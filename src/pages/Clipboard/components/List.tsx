@@ -115,10 +115,14 @@ const List: FC = () => {
     index: number;
     total: number;
   } | null>(null);
-  const reloadCurrentRangeRef = useRef<() => void>(() => {});
+  const reloadCurrentRangeRef = useRef<(refreshTotal?: boolean) => void>(
+    () => {},
+  );
   const deferredReloadRef = useRef(false);
   const deferredRefreshTotalRef = useRef(false);
   const pendingGroupsReloadRef = useRef(true);
+  const observedNonRetryFailureVersionRef = useRef(0);
+  const previousVisibilityRef = useRef(lifecycle.visible);
 
   const snapshot = useSnapshot(clipboardViewState);
   const settings = useSnapshot(settingsState);
@@ -126,7 +130,6 @@ const List: FC = () => {
   const autoPaste = settings.clipboard.content.autoPaste;
   const middleClick = settings.clipboard.content.middleClick;
   const display = settings.clipboard.display;
-  const sort = settings.clipboard.content.sort;
   const redactSecrets = settings.clipboard.sensitive.redactSecrets;
   const quickActions = settings.clipboard.content.itemActions;
   const contentSettings = settings.clipboard.content;
@@ -136,17 +139,23 @@ const List: FC = () => {
   const currentGroupName = getCurrentGroupName(customGroups, groupId);
 
   const {
+    cacheValid,
     findItemById,
     getItem,
     getItemIndexById,
     invalidateItems,
     invalidateTotal,
+    fetching,
+    hasFetchFailure,
+    hasPendingRefresh,
     loadRange,
     loadedInitial,
     loading,
+    nonRetryFailureVersion,
     patchItemById,
     reload,
     reloadCurrentRange,
+    retryFailedRanges,
     removeItemById,
     total,
     totalValid,
@@ -156,9 +165,8 @@ const List: FC = () => {
       groupId: groupId ?? void 0,
       keyword,
       kind: category ?? void 0,
-      sort,
     },
-    !lifecycle.visible,
+    !lifecycle.visible && lifecycle.phase !== "hiddenWarm",
   );
   const topItemCount = countLeadingPinnedItems(getItem);
   const {
@@ -189,7 +197,7 @@ const List: FC = () => {
     clipboardStatsState.total = total;
   }, [loadedInitial, total, totalValid]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: snapshot 和 sort 作查询变化触发器
+  // biome-ignore lint/correctness/useExhaustiveDependencies: snapshot 作查询变化触发器
   useEffect(() => {
     pendingKeyboardTargetRef.current = null;
     setSelectedId(null);
@@ -198,7 +206,7 @@ const List: FC = () => {
     deferredReloadRef.current = false;
     deferredRefreshTotalRef.current = false;
     closePreview("filterChange");
-  }, [snapshot, sort]);
+  }, [snapshot]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅按影响列表 payload 的展示设置触发重拉，函数引用用 ref 读取最新值
   useEffect(() => {
@@ -207,7 +215,10 @@ const List: FC = () => {
       return;
     }
 
-    if (!windowLifecycleState.visible) return;
+    if (!windowLifecycleState.visible) {
+      reloadCurrentRangeRef.current();
+      return;
+    }
 
     closePreviewRef.current("displaySettingChange");
     pendingKeyboardTargetRef.current = null;
@@ -238,17 +249,16 @@ const List: FC = () => {
   useTauriListen(TAURI_EVENT.CLIPBOARD_GROUPS_UPDATED, handleGroupsUpdated);
 
   /**
-   * 收到剪贴板更新：仅在列表位于顶部时刷新；否则延后到用户回到顶部后再刷新，
-   * 避免打断当前浏览位置。
+   * 收到剪贴板更新：显示时仅在列表位于顶部时刷新，避免打断当前浏览位置；
+   * 隐藏时刷新当前范围，为下次显示预热缓存。
    * 用 ref 读取最新滚动位置，规避闭包陷旧值（事件订阅只挂载一次）。
    */
   const handleClipboardUpdated = (payload: ClipboardUpdatedPayload) => {
-    // 隐藏期查询已暂停，恢复 visible 后由 useClipboardItems 统一补拉。
-    if (!windowLifecycleState.visible) return;
-
     if (payload.cleanup !== void 0) {
-      closePreview("cleanup");
-      setSelectedId(null);
+      if (windowLifecycleState.visible) {
+        closePreview("cleanup");
+        setSelectedId(null);
+      }
       deferredReloadRef.current = false;
       // cleanup 是全局删除数，当前筛选总数只能由下一次精确查询校正。
       requestReloadAtTop();
@@ -256,8 +266,10 @@ const List: FC = () => {
     }
 
     if (payload.imported) {
-      closePreview("backupImport");
-      setSelectedId(null);
+      if (windowLifecycleState.visible) {
+        closePreview("backupImport");
+        setSelectedId(null);
+      }
       requestReloadAtTop();
       return;
     }
@@ -275,7 +287,9 @@ const List: FC = () => {
         return;
       }
 
-      if (!isAtTopRef.current) invalidateItems();
+      if (windowLifecycleState.visible && !isAtTopRef.current) {
+        invalidateItems();
+      }
       requestReloadAtTop(false);
       return;
     }
@@ -302,7 +316,7 @@ const List: FC = () => {
   );
 
   /**
-   * 显示时按偏好重置分组与滚动位置，查询 hook 会统一补拉隐藏期数据。
+   * 显示时按偏好重置分组与滚动位置；隐藏期由剪贴板事件更新列表缓存。
    */
   const handleWindowShown = () => {
     pendingKeyboardTargetRef.current = null;
@@ -352,11 +366,62 @@ const List: FC = () => {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在窗口恢复 visible 时应用打开偏好，使用当前 render 的处理函数
   useEffect(() => {
+    const wasVisible = previousVisibilityRef.current;
+    previousVisibilityRef.current = lifecycle.visible;
     pendingKeyboardTargetRef.current = null;
-    if (!lifecycle.visible) return;
+    if (!lifecycle.visible) {
+      if (!deferredReloadRef.current) return;
+
+      const refreshTotal = deferredRefreshTotalRef.current;
+      deferredReloadRef.current = false;
+      deferredRefreshTotalRef.current = false;
+      reloadCurrentRangeRef.current(refreshTotal);
+      return;
+    }
 
     handleWindowShown();
+    if (
+      !wasVisible &&
+      !fetching &&
+      !hasPendingRefresh &&
+      (hasFetchFailure || !cacheValid || !totalValid) &&
+      !deferredReloadRef.current
+    ) {
+      observedNonRetryFailureVersionRef.current = nonRetryFailureVersion;
+      reloadCurrentRangeRef.current();
+    }
   }, [lifecycle.visible]);
+
+  // 普通查询失败触发一轮失败范围重试；重试失败不会递归，后续普通失败仍可再次重试。
+  useEffect(() => {
+    if (!lifecycle.visible || deferredReloadRef.current || fetching) return;
+
+    if (hasPendingRefresh) {
+      observedNonRetryFailureVersionRef.current = nonRetryFailureVersion;
+      reloadCurrentRange();
+      return;
+    }
+
+    if (!hasFetchFailure) {
+      observedNonRetryFailureVersionRef.current = nonRetryFailureVersion;
+      return;
+    }
+
+    if (nonRetryFailureVersion <= observedNonRetryFailureVersionRef.current) {
+      return;
+    }
+
+    observedNonRetryFailureVersionRef.current = nonRetryFailureVersion;
+    retryFailedRanges();
+  }, [
+    fetching,
+    hasFetchFailure,
+    hasPendingRefresh,
+    lifecycle.visible,
+    nonRetryFailureVersion,
+    reloadCurrentRange,
+    retryFailedRanges,
+  ]);
 
   // 分页提交后消费最新目标；查询与窗口重置效果会先清理无效目标。
   useEffect(() => {
@@ -806,12 +871,19 @@ const List: FC = () => {
   };
 
   /**
-   * 自动刷新请求只在顶部执行；离开顶部时保留 pending，等待回顶后消费。
+   * 显示时仅在顶部自动刷新；隐藏期间直接刷新当前范围作为下次显示用缓存。
    */
   function requestReloadAtTop(refreshTotal = true) {
     pendingKeyboardTargetRef.current = null;
 
-    if (!windowLifecycleState.visible || !isAtTopRef.current) {
+    if (!windowLifecycleState.visible) {
+      deferredReloadRef.current = false;
+      deferredRefreshTotalRef.current = false;
+      reloadCurrentRange(refreshTotal);
+      return;
+    }
+
+    if (!isAtTopRef.current) {
       if (refreshTotal) invalidateItems();
       deferredReloadRef.current = true;
       deferredRefreshTotalRef.current ||= refreshTotal;

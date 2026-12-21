@@ -196,18 +196,6 @@ pub struct ClipboardGroup {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum ClipboardItemSort {
-    #[serde(rename = "createdAtDesc")]
-    CreatedAt,
-    #[default]
-    #[serde(rename = "updatedAtDesc")]
-    UpdatedAt,
-    #[serde(rename = "useCountDesc")]
-    UseCount,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipboardItemQuery {
@@ -219,7 +207,6 @@ pub struct ClipboardItemQuery {
     /// 显式设置时覆盖 `kind` / `favorite`；为 None 时走显式字段（保留给单测）。
     pub group: Option<ClipboardGroupFilter>,
     pub keyword: Option<String>,
-    pub sort: ClipboardItemSort,
     pub limit: i64,
     pub offset: i64,
     /// 是否返回过滤后的精确总数；旧调用未传时保持原有精确计数行为。
@@ -246,7 +233,6 @@ impl Default for ClipboardItemQuery {
             pinned: None,
             group: None,
             keyword: None,
-            sort: ClipboardItemSort::UpdatedAt,
             limit: 20,
             offset: 0,
             include_total: true,

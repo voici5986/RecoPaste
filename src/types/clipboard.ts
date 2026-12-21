@@ -94,9 +94,6 @@ export interface FileEntry {
   iconPath?: string;
 }
 
-export type ClipboardItemSort =
-  "createdAtDesc" | "updatedAtDesc" | "useCountDesc";
-
 export type ClipboardGroup = "all" | "text" | "image" | "files" | "favorite";
 
 export type ClipboardRange = "all" | "favorite";
@@ -129,7 +126,6 @@ export interface ClipboardItemQuery {
   /** 列表顶部 Tab；Rust 侧翻译成 kind / favorite，前端不再手动映射。 */
   group?: ClipboardGroup;
   keyword?: string;
-  sort?: ClipboardItemSort;
   limit?: number;
   offset?: number;
   /** 是否返回精确 total；缺省时由 Rust 为旧调用兼容按 true 处理。 */

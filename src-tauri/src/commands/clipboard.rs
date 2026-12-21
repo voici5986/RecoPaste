@@ -431,7 +431,7 @@ fn hide_clipboard_window_after_copy(app: &AppHandle) {
     }
 }
 
-/// 列表查询命令（薄封装）：参数缺省时走 Rust 端默认（limit=20, offset=0, updatedAtDesc）；
+/// 列表查询命令（薄封装）：参数缺省时走 Rust 端默认（limit=20, offset=0，按最近更新时间倒序）；
 /// `keyword` 非空时由 `query_items` 内部自动委派 FTS5。
 /// 返回 [`ClipboardItemPage`]：顶页项 + 同过滤下的总数 + `hasMore`，
 /// 供前端一次 IPC 同时拿到「列表 / Footer 总数 / 是否还有下一页」。
