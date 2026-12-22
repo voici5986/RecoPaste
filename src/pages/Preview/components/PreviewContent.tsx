@@ -12,7 +12,15 @@ import VirtuosoScroller, {
   type VirtuosoScrollerChildrenProps,
 } from "@/components/VirtuosoScroller";
 import { cn } from "@/utils/cn";
-import { PREVIEW_TEXT_SOFT_WRAP_CHARS } from "../constants";
+import {
+  PREVIEW_PANEL_BORDER_TOTAL,
+  PREVIEW_PANEL_HEADER_HEIGHT,
+  PREVIEW_PANEL_MAX_HEIGHT,
+  PREVIEW_TEXT_FONT_SIZE,
+  PREVIEW_TEXT_LINE_HEIGHT,
+  PREVIEW_TEXT_VERTICAL_PADDING,
+} from "../constants";
+import { buildTextPreviewRows } from "../textRows";
 
 export interface PreviewContentProps {
   payload: ClipboardPreviewPayload | null;
@@ -24,6 +32,14 @@ export interface PreviewHeaderProps {
 
 interface PayloadViewerProps {
   payload: ClipboardPreviewPayload;
+}
+
+interface TextRowProps {
+  row: string;
+}
+
+interface TextMeasureProps {
+  text: string;
 }
 
 interface FilePreviewRowProps {
@@ -139,15 +155,52 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
   }
 
   function renderTextRow(index: number) {
-    const row = rows[index] ?? "";
-
-    return (
-      <div className="min-h-5.5 px-4 font-mono text-xs leading-5.5 whitespace-pre">
-        {row.length === 0 ? " " : row}
-      </div>
-    );
+    return <TextRow row={rows[index] ?? ""} />;
   }
 };
+
+const TextRow: FC<TextRowProps> = (props) => {
+  const { row } = props;
+  return (
+    <div
+      className="preview-text min-h-6 px-4"
+      style={{
+        fontSize: PREVIEW_TEXT_FONT_SIZE,
+        lineHeight: `${PREVIEW_TEXT_LINE_HEIGHT}px`,
+      }}
+    >
+      {row.length === 0 ? " " : row}
+    </div>
+  );
+};
+
+const MEASURE_ROW_LIMIT = Math.ceil(
+  (PREVIEW_PANEL_MAX_HEIGHT -
+    PREVIEW_PANEL_BORDER_TOTAL -
+    PREVIEW_PANEL_HEADER_HEIGHT -
+    PREVIEW_TEXT_VERTICAL_PADDING) /
+    PREVIEW_TEXT_LINE_HEIGHT,
+);
+
+/**
+ * 复用可见行的排版。每行至少占一个行高，达到面板上限后无需测量剩余文本。
+ */
+const TextMeasure: FC<TextMeasureProps> = (props) => {
+  const { text } = props;
+  const rows = buildTextPreviewRows(text, MEASURE_ROW_LIMIT);
+  return (
+    <div>
+      <PreviewTextPadding />
+      {rows.map((row, index) => {
+        // biome-ignore lint/suspicious/noArrayIndexKey: 静态测量行没有交互状态
+        return <TextRow key={index} row={row} />;
+      })}
+      <PreviewTextPadding />
+    </div>
+  );
+};
+
+export const PreviewTextMeasure = memo(TextMeasure);
 
 /**
  * 图片预览：使用原图路径渲染，缺失时降级为空状态。
@@ -241,7 +294,7 @@ const FilesViewer: FC<PayloadViewerProps> = (props) => {
 
   function renderFilesFooter() {
     return (
-      <div className="text-ant-secondary px-4 py-2 text-xs">
+      <div className="text-ant-secondary flex h-10 items-center px-4 text-xs">
         {t("file.shownCount", {
           shown: payload.files.length,
           total: payload.totalFiles,
@@ -255,7 +308,12 @@ const FilesViewer: FC<PayloadViewerProps> = (props) => {
  * 虚拟文本列表上下留白。
  */
 function PreviewTextPadding() {
-  return <div className="h-4" />;
+  return (
+    <div
+      data-preview-text-padding=""
+      style={{ height: PREVIEW_TEXT_VERTICAL_PADDING / 2 }}
+    />
+  );
 }
 
 /**
@@ -276,10 +334,9 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
 
   return (
     <div
-      className={cn(
-        "rounded-1.5 flex min-h-10 items-center gap-2 px-2 py-1.5",
-        { "opacity-50": !file.exists },
-      )}
+      className={cn("rounded-1.5 flex min-h-10 items-center gap-2 px-2 py-1", {
+        "opacity-50": !file.exists,
+      })}
       title={file.path}
     >
       {file.iconPath ? (
@@ -308,30 +365,6 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
     </div>
   );
 };
-
-/**
- * 将长文本拆成虚拟行，超长单行按固定字符数软切块。
- */
-function buildTextPreviewRows(text: string) {
-  const rows: string[] = [];
-
-  for (const line of text.split("\n")) {
-    if (line.length === 0) {
-      rows.push("");
-      continue;
-    }
-
-    for (
-      let start = 0;
-      start < line.length;
-      start += PREVIEW_TEXT_SOFT_WRAP_CHARS
-    ) {
-      rows.push(line.slice(start, start + PREVIEW_TEXT_SOFT_WRAP_CHARS));
-    }
-  }
-
-  return rows;
-}
 
 /**
  * 生成 Content Viewer 标题。

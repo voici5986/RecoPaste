@@ -87,15 +87,19 @@ vi.mock("@/utils/log", () => {
 });
 
 vi.mock("@/pages/Preview/components/PreviewContent", () => {
-  const PreviewContent: FC<{ payload: ClipboardPreviewPayload | null }> = (
-    props,
-  ) => {
+  const PreviewContent: FC<{
+    payload: ClipboardPreviewPayload | null;
+  }> = (props) => {
     const { payload } = props;
 
     return createElement("div", null, payload?.text ?? "loading");
   };
 
-  return { PreviewContent, PreviewHeader: () => null };
+  return {
+    PreviewContent,
+    PreviewHeader: () => null,
+    PreviewTextMeasure: () => null,
+  };
 });
 
 vi.mock("@/pages/Preview/components/PreviewContentTransition", () => {
@@ -110,7 +114,10 @@ vi.mock("@/pages/Preview/components/PreviewContentTransition", () => {
 
 vi.mock("@/pages/Preview/measurement", () => {
   return {
-    useMeasuredPanelSize: () => ({ height: 160, width: 320 }),
+    useMeasuredPanelSize: () => ({
+      ref: () => {},
+      size: { height: 160, width: 320 },
+    }),
   };
 });
 
@@ -446,4 +453,16 @@ test("收到 WINDOW_BEFORE_DESTROY 后丢弃旧 initial state 请求", async () 
 
   expect(container.querySelector('[data-preview-state="open"]')).toBeNull();
   expect(container.textContent).toBe("");
+});
+
+test("空文本在隐藏测量层和可见面板都渲染空状态", async () => {
+  getClipboardPreviewPayload.mockResolvedValue({ ...previewPayload, text: "" });
+  await emitPreviewUpdated(previewState);
+  expect(
+    container.querySelector('[aria-hidden="true"].invisible')
+      ?.firstElementChild,
+  ).toBeTruthy();
+  expect(
+    container.querySelector('[data-preview-state="open"]')?.textContent,
+  ).toBe("");
 });

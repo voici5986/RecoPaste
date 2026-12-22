@@ -11,7 +11,11 @@ import { useTauriListen } from "@/hooks/useTauriListen";
 import type { WindowBeforeDestroyPayload } from "@/types/events";
 import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
-import { PreviewContent, PreviewHeader } from "./components/PreviewContent";
+import {
+  PreviewContent,
+  PreviewHeader,
+  PreviewTextMeasure,
+} from "./components/PreviewContent";
 import PreviewContentTransition from "./components/PreviewContentTransition";
 import {
   PREVIEW_CONNECTOR_VARIANTS,
@@ -56,7 +60,6 @@ const Preview: FC = () => {
   const [previewState, setPreviewState] =
     useState<ClipboardPreviewState | null>(null);
   const [payloadResetToken, setPayloadResetToken] = useState(0);
-  const panelMeasureRef = useRef<HTMLDivElement>(null);
   const previewStateEventVersionRef = useRef(0);
   const previewListenerEventsRef = useRef(new Set<string>());
   const initialStateRequestStartedRef = useRef(false);
@@ -66,7 +69,8 @@ const Preview: FC = () => {
     visibleState,
     payloadResetToken,
   );
-  const measuredPanelSize = useMeasuredPanelSize(panelMeasureRef);
+  const { ref: panelMeasureRef, size: measuredPanelSize } =
+    useMeasuredPanelSize(payload, visibleState?.layout.panelRect.width ?? 0);
   const active = previewState !== null;
   const effectivePanelSize = visibleState
     ? resolveEffectivePanelSize(visibleState.layout, measuredPanelSize, payload)
@@ -184,22 +188,26 @@ const Preview: FC = () => {
 
       <div
         aria-hidden="true"
-        className="rounded-2 border-ant-border bg-ant-container pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-72 flex-col overflow-visible border shadow-lg"
+        className="rounded-2 border-ant-border bg-ant-container pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-0 flex-col overflow-visible border shadow-lg"
         ref={panelMeasureRef}
         style={panelMeasureStyle}
       >
         <PreviewHeader payload={payload} />
 
-        {shouldRenderMeasuredContent(payload) && (
-          <div className="min-h-0">
-            <PreviewContent payload={payload} />
-          </div>
+        {payload?.kind === "text" && payload.text ? (
+          <PreviewTextMeasure text={payload.text} />
+        ) : (
+          shouldRenderMeasuredContent(payload) && (
+            <div className="min-h-0">
+              <PreviewContent payload={payload} />
+            </div>
+          )
         )}
       </div>
 
       <motion.div
         animate={active ? "open" : "closed"}
-        className="rounded-2 border-ant-border bg-ant-container absolute z-5 flex max-h-120 max-w-120 min-w-72 flex-col overflow-hidden border shadow-lg"
+        className="rounded-2 border-ant-border bg-ant-container absolute z-5 flex max-h-120 max-w-120 min-w-0 flex-col overflow-hidden border shadow-lg"
         initial="closed"
         style={motionLayout.panelStyle}
         transition={PREVIEW_PANEL_TRANSITION}
@@ -230,9 +238,16 @@ const Preview: FC = () => {
 function shouldRenderMeasuredContent(
   payload: ReturnType<typeof usePreviewPayload>["payload"],
 ) {
-  if (!payload) return true;
+  if (!payload || payload.kind === "text") return true;
+  if (payload.kind === "files") return payload.files.length === 0;
 
-  return payload.kind === "image";
+  return (
+    payload.kind === "image" &&
+    (!payload.imageWidth ||
+      !payload.imageHeight ||
+      !payload.imagePath ||
+      !payload.imageExists)
+  );
 }
 
 export default Preview;
