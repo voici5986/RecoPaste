@@ -362,7 +362,7 @@ pub struct CleanupOutcome {
     pub image_files: Vec<String>,
 }
 
-/// 历史清理：按「时间下限」和「最大条数」删除条目；置顶 / 收藏项一律保留。
+/// 历史清理：按「最近使用时间下限」和「最大条数」删除条目；置顶 / 收藏项一律保留。
 /// 返回删除行数与被删图片的文件名。`older_than = None` 跳过时长清理；`max_count = None` 或 `Some(0)` 跳过条数清理。
 pub async fn cleanup_history(
     pool: &SqlitePool,
@@ -374,7 +374,7 @@ pub async fn cleanup_history(
     if let Some(cutoff) = older_than {
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items \
-             WHERE is_pinned = 0 AND is_favorite = 0 AND created_at < ? \
+             WHERE is_pinned = 0 AND is_favorite = 0 AND updated_at < ? \
              RETURNING kind, content",
         )
         .bind(cutoff)
@@ -385,13 +385,13 @@ pub async fn cleanup_history(
     }
 
     if let Some(max) = max_count.filter(|n| *n > 0) {
-        // 仅在非置顶 / 非收藏集合内按 created_at DESC 保留前 max 条，多余的删除。
+        // 仅在非置顶 / 非收藏集合内按最近使用时间保留前 max 条，多余的删除。
         // SQLite 中 `LIMIT -1 OFFSET n` 表示「跳过前 n 条，剩下全要」。
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items WHERE id IN ( \
                  SELECT id FROM clipboard_items \
                  WHERE is_pinned = 0 AND is_favorite = 0 \
-                 ORDER BY created_at DESC \
+                 ORDER BY updated_at DESC, created_at DESC \
                  LIMIT -1 OFFSET ? \
              ) \
              RETURNING kind, content",
@@ -672,6 +672,21 @@ mod tests {
         assert_eq!(found.use_count, 1);
 
         assert!(find_item_by_id(&pool, "missing").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn migrations_remove_unused_use_count_order_index() {
+        let pool = memory_pool().await;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'index' AND name IN \
+             ('idx_clipboard_items_use_count_order', 'idx_clipboard_items_created_order')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]
@@ -1444,11 +1459,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cleanup_history_drops_old_items_keeping_pinned_and_favorite() {
+    async fn cleanup_history_uses_last_reused_time_and_keeps_pinned_and_favorite() {
         let pool = memory_pool().await;
         let mk = |id: &str, ts: i64, fav: bool, pin: bool| {
             let mut it = sample_item(id);
-            it.created_at = DateTime::from_timestamp(ts, 0).unwrap();
+            let used_at = DateTime::from_timestamp(ts, 0).unwrap();
+            it.created_at = used_at;
+            it.updated_at = used_at;
             it.is_favorite = fav;
             it.is_pinned = pin;
             it
@@ -1457,7 +1474,15 @@ mod tests {
         let old_fav = mk("old-fav", 1_000, true, false);
         let old_pin = mk("old-pin", 1_000, false, true);
         let recent = mk("recent", 9_000, false, false);
-        for item in [&old_plain, &old_fav, &old_pin, &recent] {
+        let mut recently_reused_old = mk("recently-reused-old", 1_000, false, false);
+        recently_reused_old.updated_at = DateTime::from_timestamp(8_000, 0).unwrap();
+        for item in [
+            &old_plain,
+            &old_fav,
+            &old_pin,
+            &recent,
+            &recently_reused_old,
+        ] {
             insert_item(&pool, item).await.unwrap();
         }
 
@@ -1469,26 +1494,37 @@ mod tests {
         let all = query_items(&pool, &ClipboardItemQuery::default())
             .await
             .unwrap();
-        // 置顶项恒前置；保留集合：old-pin、old-fav、recent。
-        assert_eq!(ids(&all), ["old-pin", "recent", "old-fav"]);
+        // 置顶项恒前置；保留最近复用项、收藏和置顶项。
+        assert_eq!(
+            ids(&all),
+            ["old-pin", "recent", "recently-reused-old", "old-fav"]
+        );
     }
 
     #[tokio::test]
     async fn cleanup_history_enforces_max_count_keeping_pinned_and_favorite() {
         let pool = memory_pool().await;
-        // 五条普通项 + 一条收藏 + 一条置顶；max_count = 2 时仅保留两条最新的普通项。
+        // 五条普通项 + 一条收藏 + 一条置顶；p0 很早创建但最近复用，max_count 应保留它。
         for n in 0..5i64 {
             let mut it = sample_item(&format!("p{n}"));
-            it.created_at = DateTime::from_timestamp(1_000 + n, 0).unwrap();
+            let captured_at = DateTime::from_timestamp(1_000 + n, 0).unwrap();
+            it.created_at = captured_at;
+            it.updated_at = if n == 0 {
+                DateTime::from_timestamp(2_000, 0).unwrap()
+            } else {
+                captured_at
+            };
             insert_item(&pool, &it).await.unwrap();
         }
         let mut fav = sample_item("fav");
         fav.is_favorite = true;
         fav.created_at = DateTime::from_timestamp(500, 0).unwrap();
+        fav.updated_at = fav.created_at;
         insert_item(&pool, &fav).await.unwrap();
         let mut pin = sample_item("pin");
         pin.is_pinned = true;
         pin.created_at = DateTime::from_timestamp(400, 0).unwrap();
+        pin.updated_at = pin.created_at;
         insert_item(&pool, &pin).await.unwrap();
 
         let outcome = cleanup_history(&pool, None, Some(2)).await.unwrap();
@@ -1498,7 +1534,7 @@ mod tests {
         let all = query_items(&pool, &ClipboardItemQuery::default())
             .await
             .unwrap();
-        assert_eq!(ids(&all), ["pin", "p4", "p3", "fav"]);
+        assert_eq!(ids(&all), ["pin", "p0", "p4", "fav"]);
     }
 
     #[tokio::test]
@@ -1525,8 +1561,10 @@ mod tests {
         img.content = "cafe1234.png".to_owned();
         img.content_hash = content_hash(ClipboardKind::Image, "cafe1234.png");
         img.created_at = DateTime::from_timestamp(1_000, 0).unwrap();
+        img.updated_at = img.created_at;
         let mut txt = sample_item("txt");
         txt.created_at = DateTime::from_timestamp(1_000, 0).unwrap();
+        txt.updated_at = txt.created_at;
         insert_item(&pool, &img).await.unwrap();
         insert_item(&pool, &txt).await.unwrap();
 
