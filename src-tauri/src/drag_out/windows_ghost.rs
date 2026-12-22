@@ -41,6 +41,10 @@ struct ForwardingDropTarget {
     hwnd: HWND,
 }
 
+// COM 回调只在拥有窗口的主线程触发；windows-core 0.101 要求 implement 类型满足 Send + Sync。
+unsafe impl Send for ForwardingDropTarget {}
+unsafe impl Sync for ForwardingDropTarget {}
+
 #[allow(non_snake_case)]
 impl IDropTarget_Impl for ForwardingDropTarget_Impl {
     fn DragEnter(
