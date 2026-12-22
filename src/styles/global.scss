@@ -1,5 +1,6 @@
 html {
   --uno: scheme-light select-none overscroll-none antialiased;
+  font-family: var(--app-font-family);
 
   &.dark {
     --uno: scheme-dark;

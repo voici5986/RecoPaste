@@ -124,6 +124,12 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
           );
         })}
       </div>
+
+      {section.id === "about" ? (
+        <div className="border-ant-split text-ant-secondary border-t px-4 py-3 text-xs leading-5">
+          {t("schema.fonts.misansAttribution")}
+        </div>
+      ) : null}
     </motion.section>
   );
 };

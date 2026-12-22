@@ -51,6 +51,9 @@
       "rtf": "RTF 内容",
       "text": "纯文本"
     },
+    "fonts": {
+      "misansAttribution": "本应用内嵌 Maple Mono、MiSans、Noto Sans 和 Sarabun 字体。MiSans VF（v4.009）版权归北京小米移动软件有限公司所有；字体文件保持原样。许可文件随应用提供。"
+    },
     "numberSuffixes": {
       "files": "个",
       "gb": "GB",

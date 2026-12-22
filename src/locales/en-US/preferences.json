@@ -51,6 +51,9 @@
       "rtf": "RTF Content",
       "text": "Plain Text"
     },
+    "fonts": {
+      "misansAttribution": "This app embeds Maple Mono, MiSans, Noto Sans, and Sarabun. MiSans VF (v4.009) is copyright Beijing Xiaomi Mobile Software Co., Ltd. and distributed unmodified. License files are included with the app."
+    },
     "numberSuffixes": {
       "files": "files",
       "gb": "GB",

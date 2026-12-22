@@ -1,0 +1,17 @@
+MiSans VF v4.009
+
+Copyright © 2020–2025 Beijing Xiaomi Mobile Software Co., Ltd.
+
+This font is embedded in RecoPaste without modification. RecoPaste displays
+MiSans attribution in Settings → App Info.
+
+Official source and license agreement:
+https://hyperos.mi.com/font/zh/download/
+The complete agreement is bundled as MiSans-license.pdf.
+
+The license permits distribution of applications using MiSans with attribution.
+It restricts adaptation, secondary development and standalone redistribution.
+The font is not covered by the repository's Apache-2.0 license.
+
+Official FAQ:
+https://hyperos.mi.com/font/zh/faq/
