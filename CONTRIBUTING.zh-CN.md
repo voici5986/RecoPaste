@@ -55,7 +55,7 @@ RecoPaste 采用 Rust-First 的 Tauri 架构：
 - Windows。
 - Node.js 22.22.2+（22.x）、24.15+（24.x）或 26 及以上版本。
 - pnpm 12 或更高版本。
-- `rust-toolchain.toml` 指定的 Rust 工具链（`1.96.0`，包含 `rustfmt` 和 `clippy`）。
+- `rust-toolchain.toml` 指定的 Rust 工具链（`1.100.1`，包含 `rustfmt` 和 `clippy`）。
 - Tauri v2 所需的系统原生依赖。请参考
   [Tauri prerequisites](https://tauri.app/start/prerequisites/) 中对应系统的说明。
 

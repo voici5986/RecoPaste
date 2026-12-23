@@ -65,7 +65,7 @@ and `window://visibility`.
 - Windows.
 - Node.js 22.22.2+ (22.x), 24.15+ (24.x), or 26+.
 - pnpm 12 or newer.
-- Rust toolchain from `rust-toolchain.toml` (`1.96.0`, with `rustfmt` and
+- Rust toolchain from `rust-toolchain.toml` (`1.100.1`, with `rustfmt` and
   `clippy`).
 - Native dependencies required by Tauri v2. See the
   [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your

@@ -4,7 +4,6 @@ version = "0.1.0"
 description = "A local-first clipboard manager for Windows."
 authors = ["voici5986", "ayangweb"]
 license = "Apache-2.0"
-homepage = "https://github.com/voici5986/RecoPaste"
 repository = "https://github.com/voici5986/RecoPaste"
 readme = "../README.md"
 publish = false
