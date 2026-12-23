@@ -37,9 +37,9 @@ RecoPaste 帮你留住复制过的内容，方便之后查找和复用。它支�
 
 ## 从 EcoPaste 迁移
 
-RecoPaste 基于 [EcoPaste](https://github.com/ayangweb/EcoPaste) 独立维护。你可以在 RecoPaste 偏好设置中导入 EcoPaste 的 `.ecopastebak` 备份：选择“合并”以保留当前历史，或选择“覆盖”以替换当前历史。导入时会保留 RecoPaste 本机的自启动、管理员权限、快捷键和引导设置。
+RecoPaste 是基于 [EcoPaste](https://github.com/ayangweb/EcoPaste) 衍生并独立维护的项目，面向 Windows 场景采用独立的产品路线，并继续使用 Rust 优先的 Tauri v2 架构。你可以在 RecoPaste 偏好设置中导入 EcoPaste 的 `.ecopastebak` 备份：选择“合并”以保留当前历史，或选择“覆盖”以替换当前历史。导入时会保留 RecoPaste 本机的自启动、管理员权限、快捷键和引导设置。
 
-RecoPaste 使用独立的数据目录，不会扫描 EcoPaste 数据库。如果两款应用同时运行，它们都可能采集同一份剪贴板内容。RecoPaste 独立发布，不使用 EcoPaste 的更新服务。
+RecoPaste 使用独立的数据目录和发布流程，不会扫描 EcoPaste 数据库，也不使用 EcoPaste 的更新服务。如果两款应用同时运行，它们都可能采集同一份剪贴板内容。
 
 ## 从源码构建
 

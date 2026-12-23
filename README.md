@@ -37,9 +37,9 @@ The default shortcuts are `Alt+Shift+C` to open clipboard history and `Alt+Shift
 
 ## Move from EcoPaste
 
-RecoPaste is an independently maintained fork of [EcoPaste](https://github.com/ayangweb/EcoPaste). You can import an EcoPaste `.ecopastebak` backup from RecoPaste preferences. Choose **Merge** to keep existing history or **Overwrite** to replace it. Import preserves RecoPaste's local startup, administrator, shortcut, and onboarding settings.
+RecoPaste is an independently maintained project derived from [EcoPaste](https://github.com/ayangweb/EcoPaste). It follows a separate Windows-focused roadmap and continues development with a Rust-first Tauri v2 architecture. You can import an EcoPaste `.ecopastebak` backup from RecoPaste preferences. Choose **Merge** to keep existing history or **Overwrite** to replace it. Import preserves RecoPaste's local startup, administrator, shortcut, and onboarding settings.
 
-RecoPaste uses its own data directory and does not scan EcoPaste databases. If both apps are running, each may capture the same clipboard activity. RecoPaste has its own release and does not use EcoPaste's update service.
+RecoPaste uses its own data directory and release process. It does not scan EcoPaste databases or use EcoPaste's update service. If both apps are running, each may capture the same clipboard activity.
 
 ## Build from source
 
