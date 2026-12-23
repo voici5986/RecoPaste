@@ -20,6 +20,19 @@
     "filesLoaded": "{{count}} items loaded",
     "unknownSize": "Unknown size"
   },
+  "textMode": {
+    "auto": "Auto detect",
+    "code": "Code highlighting",
+    "markdown": "Markdown rendering",
+    "plainText": "Plain text",
+    "short": {
+      "auto": "Auto",
+      "code": "Code",
+      "markdown": "MD",
+      "plainText": "Text"
+    }
+  },
+  "textPreviewLabel": "Formatted text preview",
   "title": {
     "files": "{{count}} items",
     "image": "Image preview",

@@ -26,6 +26,11 @@ import type {
   BackupReceivedPayload,
   WindowLifecyclePhase,
 } from "@/types/events";
+import type {
+  SavedClip,
+  SavedClipInput,
+  UseSavedClipInput,
+} from "@/types/savedClip";
 import type { Settings, SettingsPatch } from "@/types/settings";
 import { getMessageApi, getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
@@ -192,6 +197,7 @@ export interface ExportHistoryBackupResult {
   textCount: number;
   imageCount: number;
   filesCount: number;
+  savedClipCount: number;
   resourceBytes: number;
   exportedAt: string;
   mode: BackupExportMode;
@@ -215,6 +221,8 @@ export interface ImportHistoryBackupResult {
   strategy: BackupImportStrategy;
   importedItems: number;
   skippedItems: number;
+  importedSavedClips: number;
+  skippedSavedClips: number;
   importedResources: number;
   importedSettings: boolean;
   requiresRestart: boolean;
@@ -502,6 +510,7 @@ export const exportHistoryBackup = async (
   getMessageApi().success(
     i18n.t("commands:messages.backupExported", {
       count: result.itemCount,
+      savedClips: result.savedClipCount,
       size: formatCommandBytes(result.totalBytes),
     }),
   );
@@ -535,6 +544,13 @@ export const takePendingBackup = async () => {
 
     return null;
   }
+};
+
+export const takePendingQuickPaste = () => {
+  return call<boolean>(
+    TAURI_COMMAND.TAKE_PENDING_QUICK_PASTE,
+    "commands:labels.takePendingQuickPaste",
+  );
 };
 
 /**
@@ -587,6 +603,8 @@ export const importHistoryBackup = async (
       : "commands:messages.backupImported",
     {
       imported: result.importedItems,
+      savedClips: result.importedSavedClips,
+      savedClipsSkipped: result.skippedSavedClips,
       skipped: result.skippedItems,
     },
   );
@@ -672,6 +690,65 @@ export const listClipboardItems = (query: ClipboardItemQuery) => {
     "commands:labels.loadClipboardList",
     { query },
   );
+};
+
+export const listSavedClips = (keyword?: string) => {
+  return call<SavedClip[]>(
+    TAURI_COMMAND.LIST_SAVED_CLIPS,
+    "commands:labels.loadSavedClips",
+    {
+      keyword: keyword || void 0,
+    },
+  );
+};
+
+export const createSavedClip = async (input: SavedClipInput) => {
+  const clip = await call<SavedClip>(
+    TAURI_COMMAND.CREATE_SAVED_CLIP,
+    "commands:labels.saveSavedClip",
+    {
+      input,
+    },
+  );
+
+  if (clip.isSensitive) {
+    getMessageApi().warning(i18n.t("commands:messages.savedClipSensitive"));
+  }
+
+  return clip;
+};
+
+export const updateSavedClip = async (id: string, input: SavedClipInput) => {
+  const clip = await call<SavedClip>(
+    TAURI_COMMAND.UPDATE_SAVED_CLIP,
+    "commands:labels.updateSavedClip",
+    { id, input },
+  );
+
+  if (clip.isSensitive) {
+    getMessageApi().warning(i18n.t("commands:messages.savedClipSensitive"));
+  }
+
+  return clip;
+};
+
+export const deleteSavedClip = (id: string) => {
+  return call<boolean>(
+    TAURI_COMMAND.DELETE_SAVED_CLIP,
+    "commands:labels.deleteSavedClip",
+    {
+      id,
+    },
+  );
+};
+
+export const runSavedClip = (input: UseSavedClipInput) => {
+  const label =
+    input.action === "paste"
+      ? "commands:labels.pasteSavedClip"
+      : "commands:labels.copySavedClip";
+
+  return call<void>(TAURI_COMMAND.USE_SAVED_CLIP, label, { input });
 };
 
 /**
@@ -847,15 +924,33 @@ export const writeToClipboard = async (id: string, plain: boolean) => {
 };
 
 /**
+ * 结果尚未就绪时固定当前粘贴目标。捕获失败即取消这次等待，不允许回退到最新前台。
+ */
+export const reservePasteTarget = async () => {
+  try {
+    return await call<number>(
+      TAURI_COMMAND.RESERVE_PASTE_TARGET,
+      "commands:labels.paste",
+    );
+  } catch {
+    return null;
+  }
+};
+
+/**
  * 「写回剪贴板 + 隐藏剪贴板窗口 + 模拟系统粘贴」的组合命令。
  * `plain` 为显式纯文本 / 路径粘贴动作；默认粘贴格式由 Rust 按设置与记录类型决定。
  * 回车 / 数字快捷键 / 右键菜单全部走这里。
  */
-export const pasteClipboardItem = (id: string, plain: boolean) => {
+export const pasteClipboardItem = (
+  id: string,
+  plain: boolean,
+  targetSequence?: number,
+) => {
   return call<void>(
     TAURI_COMMAND.PASTE_CLIPBOARD_ITEM,
     "commands:labels.paste",
-    { id, plain },
+    { id, plain, targetSequence },
   );
 };
 
@@ -1198,6 +1293,21 @@ export const updateClipboardPreviewPosition = (
   return invoke<boolean>(TAURI_COMMAND.UPDATE_CLIPBOARD_PREVIEW_POSITION, {
     anchor,
     itemId,
+    requestId,
+    sessionId,
+  });
+};
+
+/**
+ * 用测量后的面板高度更新原生点击区域，过期请求由 Rust 丢弃。
+ */
+export const setClipboardPreviewPanelHeight = (
+  requestId: number,
+  sessionId: number,
+  height: number,
+) => {
+  return invoke<void>(TAURI_COMMAND.SET_CLIPBOARD_PREVIEW_PANEL_HEIGHT, {
+    height,
     requestId,
     sessionId,
   });

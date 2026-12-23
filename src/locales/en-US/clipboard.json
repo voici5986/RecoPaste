@@ -81,6 +81,38 @@
     "star": "Favorite",
     "starActive": "Unfavorite"
   },
+  "savedClips": {
+    "cancel": "Cancel",
+    "close": "Close saved clips",
+    "content": "Content",
+    "copy": "Copy to clipboard",
+    "create": "New clip",
+    "createTitle": "New saved clip",
+    "delete": "Delete",
+    "deleteDescription": "Delete “{{name}}”?",
+    "deleteTitle": "Delete saved clip",
+    "edit": "Edit",
+    "editTitle": "Edit saved clip",
+    "empty": "No saved clips yet. Save reusable text, code, or templates here.",
+    "format": "Format",
+    "formats": {
+      "code": "Code",
+      "markdown": "Markdown",
+      "plainText": "Plain text"
+    },
+    "language": "Code language (optional)",
+    "name": "Name",
+    "nameTooLong": "Name must be 80 characters or fewer",
+    "noSearchResults": "No saved clips match this search",
+    "open": "Saved clips and templates",
+    "paste": "Paste into the active app",
+    "searchPlaceholder": "Search saved clips...",
+    "sensitive": "Sensitive",
+    "sensitivePreview": "Sensitive content preview is hidden",
+    "templateHelp": "Use {{name}} for a field; {{date}} and {{time}} are filled automatically.",
+    "templateTitle": "Fill template: {{name}}",
+    "title": "Saved clips"
+  },
   "shortcuts": {
     "closePreviewFilterWindow": "Close preview / filters / window",
     "copySelected": "Copy selected item",

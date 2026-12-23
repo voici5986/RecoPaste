@@ -81,6 +81,38 @@
     "star": "收藏",
     "starActive": "取消收藏"
   },
+  "savedClips": {
+    "cancel": "取消",
+    "close": "关闭收藏片段",
+    "content": "内容",
+    "copy": "复制到剪贴板",
+    "create": "新建片段",
+    "createTitle": "新建收藏片段",
+    "delete": "删除",
+    "deleteDescription": "确定删除「{{name}}」？",
+    "deleteTitle": "删除收藏片段",
+    "edit": "编辑",
+    "editTitle": "编辑收藏片段",
+    "empty": "还没有收藏片段。可以保存常用文本、代码或模板。",
+    "format": "格式",
+    "formats": {
+      "code": "代码",
+      "markdown": "Markdown",
+      "plainText": "纯文本"
+    },
+    "language": "代码语言（可选）",
+    "name": "名称",
+    "nameTooLong": "名称不能超过 80 个字符",
+    "noSearchResults": "没有匹配的收藏片段",
+    "open": "收藏片段和模板",
+    "paste": "粘贴到当前应用",
+    "searchPlaceholder": "搜索收藏片段...",
+    "sensitive": "敏感内容",
+    "sensitivePreview": "敏感内容已隐藏预览",
+    "templateHelp": "模板变量格式：{{name}}；也可以使用 {{date}} 和 {{time}}。",
+    "templateTitle": "填写模板：{{name}}",
+    "title": "收藏片段"
+  },
   "shortcuts": {
     "closePreviewFilterWindow": "关闭预览 / 筛选 / 窗口",
     "copySelected": "复制选中项",
