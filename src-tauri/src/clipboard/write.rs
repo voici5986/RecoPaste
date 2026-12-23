@@ -49,16 +49,7 @@ fn write_text(
     item: &ClipboardItem,
     plain: bool,
 ) -> Result<()> {
-    // 纯文本模式下，OS 提供的 plain 表示优先；缺失时退回 content（plain 文本场景下 content 即纯文本）。
-    let (content, sub_kind) = if plain {
-        let text = item
-            .search_text
-            .clone()
-            .unwrap_or_else(|| item.content.clone());
-        (text, None)
-    } else {
-        (item.content.clone(), item.sub_kind)
-    };
+    let (content, sub_kind) = text_to_write(item, plain);
 
     guard.suppress(content_hash(ClipboardKind::Text, &content));
 
@@ -92,6 +83,19 @@ fn write_text(
         _ => ctx.set_text(content).map_err(clip_err)?,
     }
     Ok(())
+}
+
+/// 选择写回的原表示或纯文本回退，不规范化内容中的空白。
+fn text_to_write(item: &ClipboardItem, plain: bool) -> (String, Option<ClipboardSubKind>) {
+    if plain {
+        let text = item
+            .search_text
+            .clone()
+            .unwrap_or_else(|| item.content.clone());
+        return (text, None);
+    }
+
+    (item.content.clone(), item.sub_kind)
 }
 
 fn write_image(
@@ -165,6 +169,31 @@ mod tests {
         assert_eq!(files_as_text(&encoded).unwrap(), paths.join("\n"));
     }
 
+    #[test]
+    fn text_write_selection_preserves_whitespace_in_plain_and_rich_modes() {
+        let original = " \ttext\r\n ";
+        let plain_item = text_item(original, None, Some(original));
+        let (plain_content, plain_kind) = text_to_write(&plain_item, true);
+        assert_eq!(plain_content, original);
+        assert_eq!(plain_kind, None);
+        assert_eq!(
+            content_hash(ClipboardKind::Text, &plain_content),
+            plain_item.content_hash
+        );
+
+        let html_item = text_item(
+            "<b>formatted</b>",
+            Some(ClipboardSubKind::Html),
+            Some(original),
+        );
+        let (html_content, html_kind) = text_to_write(&html_item, false);
+        assert_eq!(html_content, "<b>formatted</b>");
+        assert_eq!(html_kind, Some(ClipboardSubKind::Html));
+        let (html_plain_content, html_plain_kind) = text_to_write(&html_item, true);
+        assert_eq!(html_plain_content, original);
+        assert_eq!(html_plain_kind, None);
+    }
+
     fn text_item(
         content: &str,
         sub: Option<ClipboardSubKind>,
@@ -218,7 +247,8 @@ mod tests {
         let (_dir, store) = temp_store();
         let guard = WritebackGuard::new();
 
-        let item = text_item("hello write", None, None);
+        let original = " \twrite\r\n ";
+        let item = text_item(original, None, None);
         write_to_clipboard(&store, &guard, &item, false).unwrap();
 
         let reader = ClipboardReader::new().unwrap();
@@ -227,7 +257,7 @@ mod tests {
             .unwrap()
             .expect("should read");
         let read_item = build_item(&store, &payload).unwrap().unwrap();
-        assert_eq!(read_item.content, "hello write");
+        assert_eq!(read_item.content, original);
         assert!(guard.should_skip(&read_item.content_hash));
     }
 
@@ -242,7 +272,7 @@ mod tests {
         let item = text_item(
             "<b>Hello</b> World",
             Some(ClipboardSubKind::Html),
-            Some("Hello World"),
+            Some(" \tHello World\r\n "),
         );
         write_to_clipboard(&store, &guard, &item, true).unwrap();
 
@@ -254,7 +284,7 @@ mod tests {
         let read_item = build_item(&store, &payload).unwrap().unwrap();
         assert_eq!(read_item.kind, ClipboardKind::Text);
         assert_eq!(read_item.sub_kind, None);
-        assert_eq!(read_item.content, "Hello World");
+        assert_eq!(read_item.content, " \tHello World\r\n ");
     }
 
     // 图片往返：写盘上的 PNG → 写剪贴板 → 读回 → 落盘的文件名应一致（去重哈希命中）。
