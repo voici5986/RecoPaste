@@ -24,6 +24,11 @@ pub async fn toggle_window(app: AppHandle, label: String) -> Result<()> {
     window::toggle_window(&app, &label)
 }
 
+#[tauri::command]
+pub async fn take_pending_quick_paste() -> bool {
+    window::take_pending_quick_paste()
+}
+
 /// 前端 WebView 完成基础初始化后回报 ready，由生命周期管理器把窗口推进到 `Ready` 阶段。
 /// label 由前端取自身窗口传入，避免硬编码。
 #[tauri::command]
@@ -111,8 +116,9 @@ pub async fn set_clipboard_window_auto_hide_suspended(suspended: bool) {
     window::set_clipboard_window_auto_hide_suspended(suspended);
 }
 
+/// 同步派发到窗口线程，与粘贴恢复焦点的主线程操作保持顺序。
 #[tauri::command]
-pub async fn set_clipboard_window_editing(app: AppHandle, editing: bool) -> Result<()> {
+pub fn set_clipboard_window_editing(app: AppHandle, editing: bool) -> Result<()> {
     window::set_clipboard_window_editing(&app, editing)
 }
 
@@ -148,6 +154,16 @@ pub async fn update_clipboard_preview_position(
     window::preview::update_clipboard_preview_position(
         &app, item_id, request_id, session_id, anchor,
     )
+}
+
+#[tauri::command]
+pub fn set_clipboard_preview_panel_height(
+    app: AppHandle,
+    request_id: u64,
+    session_id: u64,
+    height: f64,
+) {
+    window::preview::set_panel_height(&app, request_id, session_id, height);
 }
 
 #[tauri::command]

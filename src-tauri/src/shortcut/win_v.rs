@@ -21,7 +21,7 @@ use winapi::um::winuser::{
     WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
+use crate::window;
 
 /// V 键的虚拟键码，winapi 未直接导出。
 const VK_V: u32 = 0x56;
@@ -225,7 +225,7 @@ fn schedule_toggle() {
 
     let handle = app.clone();
     if let Err(err) = app.run_on_main_thread(move || {
-        if let Err(err) = window::toggle_window(&handle, CLIPBOARD_WINDOW_LABEL) {
+        if let Err(err) = window::toggle_clipboard_window_for_quick_paste(&handle) {
             log::warn!("toggle clipboard window via win+v failed: {err}");
         }
     }) {

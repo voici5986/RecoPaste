@@ -43,6 +43,14 @@ pub fn write_to_clipboard(
     Ok(())
 }
 
+/// Writes a rendered saved clip as plain text and suppresses the watcher echo.
+pub fn write_text_content(guard: &WritebackGuard, content: &str) -> Result<()> {
+    let ctx = ClipboardContext::new().map_err(clip_err)?;
+    guard.suppress(content_hash(ClipboardKind::Text, content));
+    ctx.set_text(content.to_owned()).map_err(clip_err)?;
+    Ok(())
+}
+
 fn write_text(
     ctx: &ClipboardContext,
     guard: &WritebackGuard,

@@ -11,6 +11,28 @@ pub enum ClipboardKind {
     Files,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[sqlx(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
+pub enum SavedClipFormat {
+    PlainText,
+    Markdown,
+    Code,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedClip {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    pub format: SavedClipFormat,
+    pub language: Option<String>,
+    pub is_sensitive: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]

@@ -7,4 +7,17 @@
 
 mod windows;
 
-pub use windows::simulate_paste;
+use crate::core::Result;
+use crate::window::{self, windows::PasteTarget, CLIPBOARD_WINDOW_LABEL};
+use tauri::AppHandle;
+
+/// 等待原生窗口切换完成，核对前台仍是粘贴目标后再发键。固定窗口只归还焦点。
+pub(crate) async fn paste_to_target(app: &AppHandle, target: PasteTarget) -> Result<()> {
+    if !window::is_clipboard_window_pinned() {
+        window::hide_window(app, CLIPBOARD_WINDOW_LABEL)?;
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    target.verify(app)?;
+    windows::simulate_paste()
+}

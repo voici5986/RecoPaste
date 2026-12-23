@@ -16,6 +16,7 @@ mod keystroke;
 mod menu;
 #[cfg(target_os = "windows")]
 mod mouse;
+mod saved_clips;
 mod settings;
 mod shortcut;
 mod storage;
@@ -98,6 +99,11 @@ pub fn run() {
             commands::restart_as_admin,
             commands::read_clipboard,
             commands::list_clipboard_items,
+            commands::list_saved_clips,
+            commands::create_saved_clip,
+            commands::update_saved_clip,
+            commands::delete_saved_clip,
+            commands::use_saved_clip,
             commands::open_external_url,
             commands::list_clipboard_groups,
             commands::create_clipboard_group,
@@ -117,6 +123,7 @@ pub fn run() {
             commands::save_clipboard_image_to_file,
             commands::get_file_icon_path,
             commands::write_to_clipboard,
+            commands::reserve_paste_target,
             commands::paste_clipboard_item,
             commands::start_drag_clipboard_item,
             commands::toggle_clipboard_item_favorite,
@@ -135,6 +142,7 @@ pub fn run() {
             commands::get_context_menu_payload,
             commands::get_context_submenu_payload,
             commands::toggle_window,
+            commands::take_pending_quick_paste,
             commands::notify_window_ready,
             commands::set_window_dirty,
             commands::acquire_window_keepalive,
@@ -153,6 +161,7 @@ pub fn run() {
             commands::is_clipboard_or_preview_foreground,
             commands::show_clipboard_preview,
             commands::update_clipboard_preview_position,
+            commands::set_clipboard_preview_panel_height,
             commands::close_clipboard_preview,
             commands::get_clipboard_preview_state,
             commands::get_settings,
@@ -278,6 +287,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == window::CLIPBOARD_PREVIEW_WINDOW_LABEL
+                && matches!(event, WindowEvent::Focused(true))
+            {
+                window::preview::restore_after_click(window);
+            }
+
             if window.label() == window::CLIPBOARD_WINDOW_LABEL
                 && matches!(
                     event,

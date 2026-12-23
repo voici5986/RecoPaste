@@ -38,7 +38,7 @@ const MAGIC: &[u8; 12] = b"ECOPASTEBAK1";
 const ZIP_MAGIC: &[u8; 2] = b"PK";
 const HEADER_LEN_BYTES: usize = 4;
 const MIN_SUPPORTED_FORMAT_VERSION: u16 = 1;
-const FORMAT_VERSION: u16 = 2;
+const FORMAT_VERSION: u16 = 3;
 const ARGON2_MEMORY_KIB: u32 = 64 * 1024;
 const ARGON2_TIME_COST: u32 = 3;
 const ARGON2_PARALLELISM: u32 = 1;
@@ -133,6 +133,7 @@ pub struct ExportHistoryBackupResult {
     pub text_count: i64,
     pub image_count: i64,
     pub files_count: i64,
+    pub saved_clip_count: i64,
     pub resource_bytes: u64,
     pub exported_at: DateTime<Utc>,
     pub mode: BackupExportMode,
@@ -144,6 +145,8 @@ pub struct ImportHistoryBackupResult {
     pub strategy: BackupImportStrategy,
     pub imported_items: u64,
     pub skipped_items: u64,
+    pub imported_saved_clips: u64,
+    pub skipped_saved_clips: u64,
     pub imported_resources: u64,
     pub imported_settings: bool,
     pub requires_restart: bool,
@@ -210,6 +213,7 @@ struct BackupManifest {
     text_count: i64,
     image_count: i64,
     files_count: i64,
+    saved_clip_count: i64,
     resource_bytes: u64,
 }
 
@@ -226,6 +230,7 @@ struct BackupCounts {
     text_count: i64,
     image_count: i64,
     files_count: i64,
+    saved_clip_count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +317,7 @@ pub async fn export_history_backup(
         text_count: counts.text_count,
         image_count: counts.image_count,
         files_count: counts.files_count,
+        saved_clip_count: counts.saved_clip_count,
         resource_bytes,
         exported_at,
         mode: options.mode,
@@ -525,13 +531,38 @@ async fn load_counts(pool: &SqlitePool, include_sensitive: bool) -> Result<Backu
     let text_count = count_items(pool, Some("text"), include_sensitive).await?;
     let image_count = count_items(pool, Some("image"), include_sensitive).await?;
     let files_count = count_items(pool, Some("files"), include_sensitive).await?;
+    let saved_clip_count = count_saved_clips(pool, include_sensitive).await?;
 
     Ok(BackupCounts {
         item_count,
         text_count,
         image_count,
         files_count,
+        saved_clip_count,
     })
+}
+
+async fn count_saved_clips(pool: &SqlitePool, include_sensitive: bool) -> Result<i64> {
+    if !has_saved_clips_table(pool).await? {
+        return Ok(0);
+    }
+
+    sqlx::query_scalar("SELECT COUNT(*) FROM saved_clips WHERE ? OR is_sensitive = 0")
+        .bind(include_sensitive)
+        .fetch_one(pool)
+        .await
+        .context("failed to count saved clips in backup")
+        .map_err(Into::into)
+}
+
+async fn has_saved_clips_table(pool: &SqlitePool) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saved_clips')",
+    )
+    .fetch_one(pool)
+    .await
+    .context("failed to inspect saved clip table in backup")
+    .map_err(Into::into)
 }
 
 async fn count_items(
@@ -605,6 +636,12 @@ async fn filter_sensitive_items_from_database(path: &Path) -> Result<()> {
         .execute(&pool)
         .await
         .context("failed to filter sensitive history from plain backup")?;
+    if has_saved_clips_table(&pool).await? {
+        sqlx::query("DELETE FROM saved_clips WHERE is_sensitive = 1")
+            .execute(&pool)
+            .await
+            .context("failed to filter sensitive saved clips from plain backup")?;
+    }
     // FTS5 delete markers hide matches but leave trigrams in live index segments.
     sqlx::query("INSERT INTO clipboard_items_fts(clipboard_items_fts) VALUES ('rebuild')")
         .execute(&pool)
@@ -916,6 +953,7 @@ fn build_manifest(
         text_count: counts.text_count,
         image_count: counts.image_count,
         files_count: counts.files_count,
+        saved_clip_count: counts.saved_clip_count,
         resource_bytes,
     })
 }
@@ -1793,12 +1831,15 @@ async fn merge_import(
     };
     ingest_guard.resume_ingest();
     emit_clipboard_imported(app);
+    emit_saved_clips_updated(app);
     emit_settings_updated(app, &next);
 
     Ok(ImportHistoryBackupResult {
         strategy: BackupImportStrategy::Merge,
         imported_items: outcome.imported_items,
         skipped_items: outcome.skipped_items,
+        imported_saved_clips: outcome.imported_saved_clips,
+        skipped_saved_clips: outcome.skipped_saved_clips,
         imported_resources: imported_resource_count,
         imported_settings: true,
         requires_restart: import_requires_restart(&previous_settings, &next),
@@ -1827,6 +1868,9 @@ async fn overwrite_import(
     }
 
     let db_src = root.join(DB_ARCHIVE_DIR).join(DB_FILENAME);
+    let backup_pool = open_backup_db(&db_src).await?;
+    let imported_saved_clips = count_saved_clips(&backup_pool, true).await? as u64;
+    backup_pool.close().await;
     let db_dst = crate::db::db_path(app)?;
     let staged_db = stage_file(&db_src, &db_dst)?;
     clear_snapshot_import_intents(staged_db.path()).await?;
@@ -2092,12 +2136,15 @@ async fn overwrite_import(
     }
 
     emit_clipboard_imported(app);
+    emit_saved_clips_updated(app);
     emit_settings_updated(app, &next);
 
     Ok(ImportHistoryBackupResult {
         strategy: BackupImportStrategy::Overwrite,
         imported_items: 0,
         skipped_items: 0,
+        imported_saved_clips,
+        skipped_saved_clips: 0,
         imported_resources: 0,
         imported_settings: true,
         requires_restart: import_requires_restart(&previous_settings, &next),
@@ -2107,6 +2154,8 @@ async fn overwrite_import(
 struct MergeOutcome {
     imported_items: u64,
     skipped_items: u64,
+    imported_saved_clips: u64,
+    skipped_saved_clips: u64,
 }
 
 async fn open_backup_db(path: &Path) -> Result<SqlitePool> {
@@ -2137,6 +2186,7 @@ async fn merge_history(
     merge_apps(&mut tx, backup).await?;
     merge_file_type_icons(&mut tx, backup).await?;
     let outcome = merge_items(&mut tx, backup).await?;
+    let (imported_saved_clips, skipped_saved_clips) = merge_saved_clips(&mut tx, backup).await?;
     if let Some(settings_json) = imported_settings {
         let now = Utc::now();
         sqlx::query(
@@ -2154,7 +2204,12 @@ async fn merge_history(
     }
     tx.commit().await.context("failed to commit import")?;
 
-    Ok(outcome)
+    Ok(MergeOutcome {
+        imported_items: outcome.imported_items,
+        skipped_items: outcome.skipped_items,
+        imported_saved_clips,
+        skipped_saved_clips,
+    })
 }
 
 /// Applies an imported settings intent committed with a merge transaction, then clears it.
@@ -2368,7 +2423,56 @@ async fn merge_items(
     Ok(MergeOutcome {
         imported_items,
         skipped_items,
+        imported_saved_clips: 0,
+        skipped_saved_clips: 0,
     })
+}
+
+/// Merges user-authored clips from current RecoPaste backup databases.
+async fn merge_saved_clips(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    backup: &SqlitePool,
+) -> Result<(u64, u64)> {
+    if !has_saved_clips_table(backup).await? {
+        return Ok((0, 0));
+    }
+
+    let rows = sqlx::query_as::<_, crate::db::models::SavedClip>(
+        "SELECT id, name, content, format, language, is_sensitive, created_at, updated_at \
+         FROM saved_clips ORDER BY created_at ASC, id ASC",
+    )
+    .fetch_all(backup)
+    .await
+    .context("failed to read saved clips from backup")?;
+
+    let mut imported = 0;
+    let mut skipped = 0;
+    for clip in rows {
+        let result = sqlx::query(
+            "INSERT INTO saved_clips \
+             (id, name, content, format, language, is_sensitive, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+        )
+        .bind(clip.id)
+        .bind(clip.name)
+        .bind(clip.content)
+        .bind(clip.format)
+        .bind(clip.language)
+        .bind(clip.is_sensitive)
+        .bind(clip.created_at)
+        .bind(clip.updated_at)
+        .execute(&mut **tx)
+        .await
+        .context("failed to import saved clip")?;
+
+        if result.rows_affected() == 0 {
+            skipped += 1;
+        } else {
+            imported += 1;
+        }
+    }
+
+    Ok((imported, skipped))
 }
 
 #[derive(sqlx::FromRow)]
@@ -3227,6 +3331,12 @@ fn emit_clipboard_imported(app: &AppHandle) {
     }
 }
 
+fn emit_saved_clips_updated(app: &AppHandle) {
+    if let Err(err) = app.emit(crate::core::events::SAVED_CLIPS_UPDATED_EVENT, ()) {
+        log::warn!("emit saved clips updated after backup import failed: {err}");
+    }
+}
+
 fn emit_settings_updated(app: &AppHandle, settings: &crate::settings::Settings) {
     if let Err(err) = app.emit(SETTINGS_UPDATED_EVENT, settings) {
         log::warn!("emit settings import update failed: {err}");
@@ -3348,8 +3458,8 @@ mod tests {
     }
 
     #[test]
-    fn backup_format_versions_accept_v1_and_v2_and_reject_unsupported_versions() {
-        assert_eq!(FORMAT_VERSION, 2);
+    fn backup_format_versions_accept_v1_through_v3_and_reject_unsupported_versions() {
+        assert_eq!(FORMAT_VERSION, 3);
 
         for version in MIN_SUPPORTED_FORMAT_VERSION..=FORMAT_VERSION {
             let manifest = serde_json::json!({ "formatVersion": version });
@@ -4360,6 +4470,7 @@ mod tests {
             text_count: 1,
             image_count: 0,
             files_count: 0,
+            saved_clip_count: 0,
             resource_bytes: 5,
         };
         let excluded_sensitive_image_files = HashSet::from([sensitive_name]);
@@ -4558,6 +4669,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn merge_saved_clips_imports_new_ids_and_skips_existing_ids() {
+        let current = crate::db::test_support::memory_pool().await;
+        let backup = crate::db::test_support::memory_pool().await;
+        let now = Utc::now();
+        for (pool, id, name, content, sensitive) in [
+            (&current, "same", "Current", "current text", false),
+            (&backup, "same", "Backup", "backup text", false),
+            (&backup, "new", "Sensitive", "private text", true),
+        ] {
+            sqlx::query(
+                "INSERT INTO saved_clips \
+                 (id, name, content, format, language, is_sensitive, created_at, updated_at) \
+                 VALUES (?, ?, ?, 'plaintext', NULL, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(name)
+            .bind(content)
+            .bind(sensitive)
+            .bind(now)
+            .bind(now)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        let mut tx = current.begin().await.unwrap();
+        let outcome = merge_saved_clips(&mut tx, &backup).await.unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(outcome, (1, 1));
+        let existing_name: String =
+            sqlx::query_scalar("SELECT name FROM saved_clips WHERE id = 'same'")
+                .fetch_one(&current)
+                .await
+                .unwrap();
+        let imported_sensitive: bool =
+            sqlx::query_scalar("SELECT is_sensitive FROM saved_clips WHERE id = 'new'")
+                .fetch_one(&current)
+                .await
+                .unwrap();
+        assert_eq!(existing_name, "Current");
+        assert!(imported_sensitive);
+    }
+
+    #[tokio::test]
     async fn staged_copy_discards_recovery_intents_without_changing_source() {
         let temp = tempdir().unwrap();
         let path = temp.path().join(DB_FILENAME);
@@ -4644,6 +4800,25 @@ mod tests {
             .await
             .unwrap();
         }
+        for (id, content, sensitive) in [
+            ("saved-regular", "ordinary template", false),
+            ("saved-secret", SENSITIVE_MARKER, true),
+        ] {
+            sqlx::query(
+                "INSERT INTO saved_clips \
+                 (id, name, content, format, language, is_sensitive, created_at, updated_at) \
+                 VALUES (?, ?, ?, 'plaintext', NULL, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(id)
+            .bind(content)
+            .bind(sensitive)
+            .bind(Utc::now())
+            .bind(Utc::now())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
         pool.close().await;
 
         let excluded_images = load_sensitive_image_names(&path).await.unwrap();
@@ -4674,6 +4849,11 @@ mod tests {
                 .unwrap();
         assert_eq!(total, 1);
         assert_eq!(sensitive, 0);
+        let saved_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM saved_clips")
+            .fetch_one(&filtered)
+            .await
+            .unwrap();
+        assert_eq!(saved_count, 1);
         let matches: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM clipboard_items_fts WHERE clipboard_items_fts MATCH 'regular'",
         )
