@@ -1,6 +1,7 @@
 import { Spin } from "antd";
 import { motion } from "motion/react";
 import { type FC, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useSnapshot } from "valtio";
 import {
   type ClipboardPreviewState,
   getClipboardPreviewState,
@@ -9,6 +10,7 @@ import {
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useTauriListen } from "@/hooks/useTauriListen";
+import { settingsState } from "@/stores/settings";
 import type { WindowBeforeDestroyPayload } from "@/types/events";
 import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
@@ -59,10 +61,14 @@ const EMPTY_CONNECTOR = {
  * 透明 overlay 支持延迟预热和空闲销毁，按条目版本缓存内容并保留退出动画的最后一帧。
  */
 const Preview: FC = () => {
+  const settings = useSnapshot(settingsState);
+  const defaultTextMode: TextPreviewSelection =
+    settings.clipboard?.preview?.textMode === "auto" ? "auto" : "plainText";
   const [previewState, setPreviewState] =
     useState<ClipboardPreviewState | null>(null);
   const [payloadResetToken, setPayloadResetToken] = useState(0);
-  const [textMode, setTextMode] = useState<TextPreviewSelection>("plainText");
+  const [textMode, setTextMode] =
+    useState<TextPreviewSelection>(defaultTextMode);
   const [modeMinHeight, setModeMinHeight] = useState(0);
   const previewedItemIdRef = useRef<string | null>(null);
   const previewStateEventVersionRef = useRef(0);
@@ -117,12 +123,14 @@ const Preview: FC = () => {
 
   useLayoutEffect(() => {
     const itemId = previewState?.itemId ?? null;
+
+    // 默认模式只在新条目开始预览时应用，当前条目的手动选择保持到条目切换。
     if (itemId === previewedItemIdRef.current) return;
 
     previewedItemIdRef.current = itemId;
     setModeMinHeight(0);
-    setTextMode("plainText");
-  }, [previewState?.itemId]);
+    setTextMode(defaultTextMode);
+  }, [defaultTextMode, previewState?.itemId]);
 
   /**
    * 同一条目切换视图时保留已展开的高度，避免内容缩短后标题栏移出鼠标并触发悬停关闭。

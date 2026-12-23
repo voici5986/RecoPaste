@@ -21,6 +21,7 @@ const MIDDLE_CLICK_ACTION_OPTIONS = [
   { value: "singleClickCopy" },
   { value: "singleClickCopyPlain" },
 ];
+const PREVIEW_TEXT_MODE_OPTIONS = [{ value: "auto" }, { value: "plainText" }];
 export const preferenceTabs: PreferenceTab[] = [
   {
     icon: "i-lucide:clipboard-plus",
@@ -468,6 +469,18 @@ export const preferenceTabs: PreferenceTab[] = [
       {
         id: "preview",
         settings: [
+          {
+            control: {
+              options: PREVIEW_TEXT_MODE_OPTIONS,
+              type: "segmented",
+            },
+            id: "preview.textMode",
+            keywords: ["preview", "text", "automatic", "plain", "markdown"],
+            path: ["clipboard", "preview", "textMode"],
+            value: (settings) => {
+              return settings.clipboard.preview.textMode;
+            },
+          },
           {
             control: { type: "switch" },
             id: "preview.hover",

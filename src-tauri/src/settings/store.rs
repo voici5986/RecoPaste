@@ -631,6 +631,10 @@ mod tests {
         assert!(!parsed.clipboard.content.delete_pinned_items);
         assert!(parsed.clipboard.content.delete_pinned_confirm);
         assert!(!parsed.clipboard.content.update_on_reuse);
+        assert_eq!(
+            parsed.clipboard.preview.text_mode,
+            crate::settings::PreviewTextMode::PlainText
+        );
         assert_eq!(parsed.clipboard.history.cleanup_interval_hours, 0);
         assert!(parsed.clipboard.window.scroll_to_top_on_open);
         assert_eq!(
@@ -666,6 +670,48 @@ mod tests {
         let parsed: Settings = serde_json::from_str(saved).unwrap();
 
         assert_eq!(parsed.clipboard.capture.max_image_mb, 100);
+    }
+
+    #[test]
+    fn preview_text_mode_accepts_auto_and_plain_text_values() {
+        let auto: Settings = serde_json::from_value(serde_json::json!({
+            "clipboard": { "preview": { "textMode": "auto" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            auto.clipboard.preview.text_mode,
+            crate::settings::PreviewTextMode::Auto
+        );
+
+        let plain: Settings = serde_json::from_value(serde_json::json!({
+            "clipboard": { "preview": { "textMode": "plainText" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            plain.clipboard.preview.text_mode,
+            crate::settings::PreviewTextMode::PlainText
+        );
+    }
+
+    #[test]
+    fn preview_text_mode_patch_round_trips_through_storage() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+
+        let updated = store
+            .update(serde_json::json!({
+                "clipboard": { "preview": { "textMode": "auto" } }
+            }))
+            .unwrap();
+
+        assert_eq!(
+            updated.clipboard.preview.text_mode,
+            crate::settings::PreviewTextMode::Auto
+        );
+        assert_eq!(
+            SettingsStore::parse_settings_file(&store.path()).unwrap(),
+            updated
+        );
     }
 
     #[test]

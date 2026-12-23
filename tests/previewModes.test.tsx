@@ -8,6 +8,7 @@ import type {
 import * as commands from "@/commands";
 import { TAURI_EVENT } from "@/constants/events";
 import Preview from "@/pages/Preview";
+import { settingsState } from "@/stores/settings";
 import { MAX_RENDERED_PREVIEW_CHARS } from "@/utils/textPreviewMode";
 
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
@@ -33,7 +34,10 @@ vi.mock("@/stores/settings", async () => {
   const { proxy } = await import("valtio");
   return {
     settingsState: proxy({
-      clipboard: { sensitive: { redactSecrets: false } },
+      clipboard: {
+        preview: { textMode: "plainText" },
+        sensitive: { redactSecrets: false },
+      },
     }),
   };
 });
@@ -83,6 +87,7 @@ let requestId = 0;
 
 beforeEach(async () => {
   listeners.clear();
+  settingsState.clipboard.preview.textMode = "plainText";
   container = document.createElement("div");
   root = createRoot(container);
   await act(async () => {
@@ -191,6 +196,28 @@ test("从原文点击自动、代码、Markdown 和原文，切换条目后仅�
   await selectMode("auto");
   expect(container.querySelector("[data-virtual]")?.textContent).toBe(
     "ordinary sentence",
+  );
+});
+
+test("预览初始模式跟随偏好设置", async () => {
+  await act(async () => {
+    settingsState.clipboard.preview.textMode = "auto";
+  });
+
+  await showText("# Notes\n\n**Hello**");
+  expect(container.querySelector('[aria-pressed="true"]')?.ariaLabel).toBe(
+    "textMode.auto",
+  );
+  expect(
+    container.querySelector("[aria-label=textPreviewLabel] h1")?.textContent,
+  ).toBe("Notes");
+
+  await act(async () => {
+    settingsState.clipboard.preview.textMode = "plainText";
+  });
+  await showText("const answer = 42;");
+  expect(container.querySelector('[aria-pressed="true"]')?.ariaLabel).toBe(
+    "textMode.plainText",
   );
 });
 

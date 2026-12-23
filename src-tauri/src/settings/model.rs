@@ -425,6 +425,8 @@ pub struct Preview {
     pub hover_enabled: bool,
     pub hover_delay_ms: PreviewHoverDelayMs,
     pub space_enabled: bool,
+    /// 文本预览的默认显示模式；用户仍可在预览窗口临时切换模式。
+    pub text_mode: PreviewTextMode,
 }
 
 impl Default for Preview {
@@ -433,8 +435,17 @@ impl Default for Preview {
             hover_enabled: false,
             hover_delay_ms: PreviewHoverDelayMs::Ms500,
             space_enabled: true,
+            text_mode: PreviewTextMode::PlainText,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewTextMode {
+    Auto,
+    #[default]
+    PlainText,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

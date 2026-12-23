@@ -58,6 +58,7 @@ export type WindowOpenCategorySelection =
 export type WindowOpenGroupSelection = "preserve" | "all" | `group:${string}`;
 
 export type PreviewHoverDelayMs = "ms300" | "ms500" | "ms1000";
+export type PreviewTextMode = "auto" | "plainText";
 
 export interface General {
   autoStart: boolean;
@@ -149,6 +150,7 @@ export interface Preview {
   hoverEnabled: boolean;
   hoverDelayMs: PreviewHoverDelayMs;
   spaceEnabled: boolean;
+  textMode: PreviewTextMode;
 }
 
 export interface Feedback {

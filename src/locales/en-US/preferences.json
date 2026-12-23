@@ -459,6 +459,14 @@
         "space": {
           "description": "Hold Space to preview the currently selected record.",
           "title": "Space Preview"
+        },
+        "textMode": {
+          "description": "Choose whether text previews use automatic detection or show the original text by default.",
+          "options": {
+            "auto": "Automatic",
+            "plainText": "Original"
+          },
+          "title": "Text Preview Mode"
         }
       },
       "search": {

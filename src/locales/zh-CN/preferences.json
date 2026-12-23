@@ -459,6 +459,14 @@
         "space": {
           "description": "按住空格键时预览当前选中的记录。",
           "title": "空格键预览"
+        },
+        "textMode": {
+          "description": "设置文本预览默认使用自动识别还是直接显示原文。",
+          "options": {
+            "auto": "自动",
+            "plainText": "原文"
+          },
+          "title": "文本预览模式"
         }
       },
       "search": {
