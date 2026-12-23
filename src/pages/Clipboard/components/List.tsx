@@ -14,6 +14,7 @@ import {
   listClipboardGroups,
   openClipboardItemLink,
   pasteClipboardItem,
+  reservePasteTarget,
   revealClipboardItem,
   saveClipboardImageToFile,
   toggleClipboardItemFavorite,
@@ -38,6 +39,7 @@ import { useTauriListen } from "@/hooks/useTauriListen";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { clipboardStatsState } from "@/stores/clipboardStats";
 import { clipboardViewState } from "@/stores/clipboardView";
+import { clipboardWindowState } from "@/stores/clipboardWindow";
 import { settingsState } from "@/stores/settings";
 import { windowLifecycleState } from "@/stores/windowLifecycle";
 import type {
@@ -94,8 +96,23 @@ interface ClipboardMenuActionPayload {
 }
 
 /**
+ * 所有列表粘贴入口都在此结束已由命令层提示的失败，避免事件处理产生未捕获的拒绝。
+ */
+async function pasteHistoryItem(
+  id: string,
+  plain: boolean,
+  targetSequence?: number,
+) {
+  try {
+    await pasteClipboardItem(id, plain, targetSequence);
+  } catch {
+    // 目标应用切换或关闭时保留列表，供用户重试。
+  }
+}
+
+/**
  * 剪贴板历史列表：虚拟滚动 + 分类型卡片 + 可视范围分页加载，
- * 跟随关键词（Header 已防抖）检索。
+ * 跟随关键词检索，并在快速粘贴时等待已防抖的当前结果。
  */
 const List: FC = () => {
   const { t } = useTranslation("clipboard");
@@ -103,6 +120,7 @@ const List: FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [firstVisibleIndex, setFirstVisibleIndex] = useState(0);
   const [isModifierPressed, setIsModifierPressed] = useState(false);
+  const [queryKeyword, setQueryKeyword] = useState(clipboardViewState.keyword);
   const [customGroups, setCustomGroups] = useState<ClipboardGroupRecord[]>([]);
   const [noteTarget, setNoteTarget] = useState<ClipboardItem | null>(null);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
@@ -115,6 +133,13 @@ const List: FC = () => {
     index: number;
     total: number;
   } | null>(null);
+  const pendingQuickPasteRef = useRef<{
+    queryKey: string;
+    keyword: string;
+    plain: boolean;
+    target: Promise<number | null>;
+    submitting: boolean;
+  } | null>(null);
   const reloadCurrentRangeRef = useRef<(refreshTotal?: boolean) => void>(
     () => {},
   );
@@ -125,8 +150,18 @@ const List: FC = () => {
   const previousVisibilityRef = useRef(lifecycle.visible);
 
   const snapshot = useSnapshot(clipboardViewState);
+  const { savedClipsOpen } = useSnapshot(clipboardWindowState);
   const settings = useSnapshot(settingsState);
   const { category, keyword, groupId, range } = snapshot;
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setQueryKeyword(keyword);
+    }, 120);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [keyword]);
   const autoPaste = settings.clipboard.content.autoPaste;
   const middleClick = settings.clipboard.content.middleClick;
   const display = settings.clipboard.display;
@@ -145,6 +180,7 @@ const List: FC = () => {
     getItemIndexById,
     invalidateItems,
     invalidateTotal,
+    queryReady,
     fetching,
     hasFetchFailure,
     hasPendingRefresh,
@@ -163,7 +199,7 @@ const List: FC = () => {
     {
       favorite: range === "favorite" ? true : void 0,
       groupId: groupId ?? void 0,
-      keyword,
+      keyword: queryKeyword,
       kind: category ?? void 0,
     },
     !lifecycle.visible && lifecycle.phase !== "hiddenWarm",
@@ -187,6 +223,15 @@ const List: FC = () => {
   closePreviewRef.current = closePreview;
   reloadCurrentRangeRef.current = reloadCurrentRange;
 
+  useEffect(() => {
+    if (!savedClipsOpen) return;
+
+    pendingKeyboardTargetRef.current = null;
+    pendingQuickPasteRef.current = null;
+    setIsModifierPressed(false);
+    closePreviewRef.current("savedClipsOpen");
+  }, [savedClipsOpen]);
+
   // 把 Rust 返回的同过滤下总数同步给 Footer（共享 store），避免 Footer 单独 IPC 计数。
   useEffect(() => {
     if (!loadedInitial || !totalValid) {
@@ -200,6 +245,12 @@ const List: FC = () => {
   // biome-ignore lint/correctness/useExhaustiveDependencies: snapshot 作查询变化触发器
   useEffect(() => {
     pendingKeyboardTargetRef.current = null;
+    if (
+      pendingQuickPasteRef.current?.queryKey !==
+      buildQuickPasteQueryKey({ category, groupId, keyword, range })
+    ) {
+      pendingQuickPasteRef.current = null;
+    }
     setSelectedId(null);
     clipboardStatsState.total = null;
     if (keywordRef.current !== keyword) keywordRef.current = keyword;
@@ -370,6 +421,7 @@ const List: FC = () => {
     previousVisibilityRef.current = lifecycle.visible;
     pendingKeyboardTargetRef.current = null;
     if (!lifecycle.visible) {
+      pendingQuickPasteRef.current = null;
       if (!deferredReloadRef.current) return;
 
       const refreshTotal = deferredRefreshTotalRef.current;
@@ -449,6 +501,59 @@ const List: FC = () => {
     });
     handleKeyboardPreviewMove(item);
   }, [getItem, handleKeyboardPreviewMove, total]);
+
+  useEffect(() => {
+    const pending = pendingQuickPasteRef.current;
+    if (!pending) return;
+    if (clipboardWindowState.savedClipsOpen || pending.keyword !== keyword) {
+      pendingQuickPasteRef.current = null;
+      return;
+    }
+    if (queryKeyword !== pending.keyword) return;
+    if (hasFetchFailure && !fetching && !queryReady) {
+      pendingQuickPasteRef.current = null;
+      return;
+    }
+    if (!queryReady || fetching || pending.submitting) return;
+
+    const item = pending.keyword
+      ? getItem(0)
+      : (getItem(firstVisibleIndex) ?? getItem(0));
+    if (total <= 0 || !item) {
+      pendingQuickPasteRef.current = null;
+      return;
+    }
+
+    // 捕获前台与等待搜索并行完成。等待 IPC 的间隙仍允许隐藏窗口、取消或替换这次请求。
+    pending.submitting = true;
+    const submit = async () => {
+      const sequence = await pending.target;
+      if (pendingQuickPasteRef.current !== pending) return;
+      pendingQuickPasteRef.current = null;
+      if (
+        sequence === null ||
+        !windowLifecycleState.visible ||
+        clipboardWindowState.savedClipsOpen
+      )
+        return;
+      if (pending.queryKey !== buildQuickPasteQueryKey(clipboardViewState))
+        return;
+
+      closePreview("quickPasteSearchResult");
+      await pasteHistoryItem(item.id, pending.plain, sequence);
+    };
+    void submit();
+  }, [
+    closePreview,
+    fetching,
+    hasFetchFailure,
+    getItem,
+    firstVisibleIndex,
+    keyword,
+    queryKeyword,
+    queryReady,
+    total,
+  ]);
 
   /**
    * 删除 / 收藏 / 备注命令均不广播 clipboard://updated，故就地改本地镜像，
@@ -652,12 +757,12 @@ const List: FC = () => {
     switch (action) {
       case "paste":
         closePreview("paste");
-        pasteClipboardItem(target.id, false);
+        void pasteHistoryItem(target.id, false);
         return;
       case "pasteAsPlainText":
       case "pasteAsPath":
         closePreview("pastePlain");
-        pasteClipboardItem(target.id, true);
+        void pasteHistoryItem(target.id, true);
         return;
       case "copy":
         if (previewSession?.itemId === target.id) closePreview("copy");
@@ -721,20 +826,46 @@ const List: FC = () => {
       return;
     }
 
-    if (total === 0) return;
-
     if (event.key === "Enter") {
       event.preventDefault();
 
-      const activeItem = getActiveItem();
+      const currentKeyword = clipboardViewState.keyword.trim();
+      const currentQueryKey = buildQuickPasteQueryKey({
+        category: clipboardViewState.category,
+        groupId: clipboardViewState.groupId,
+        keyword: currentKeyword,
+        range: clipboardViewState.range,
+      });
+      if (
+        currentKeyword !== keyword ||
+        currentKeyword !== queryKeyword ||
+        !queryReady ||
+        fetching
+      ) {
+        pendingQuickPasteRef.current = {
+          keyword: currentKeyword,
+          plain: eventModifierPressed,
+          queryKey: currentQueryKey,
+          submitting: false,
+          target: reservePasteTarget(),
+        };
+        return;
+      }
+
+      pendingQuickPasteRef.current = null;
+      if (total === 0) return;
+
+      const activeItem = currentKeyword ? getItem(0) : getActiveItem();
 
       if (!activeItem) return;
 
       closePreview("enterPaste");
-      pasteClipboardItem(activeItem.id, eventModifierPressed);
+      void pasteHistoryItem(activeItem.id, eventModifierPressed);
 
       return;
     }
+
+    if (total === 0) return;
 
     if (isSpaceKey(event)) {
       handlePreviewSpaceDown(event);
@@ -995,7 +1126,7 @@ const List: FC = () => {
 
     const handleQuickPaste = () => {
       closePreview("quickPaste");
-      pasteClipboardItem(item.id, false);
+      void pasteHistoryItem(item.id, false);
     };
 
     const handleOpenLink = () => {
@@ -1013,15 +1144,15 @@ const List: FC = () => {
       switch (action) {
         case "paste":
           closePreview("quickPaste");
-          await pasteClipboardItem(item.id, false);
+          await pasteHistoryItem(item.id, false);
           return;
         case "pastePlain":
           closePreview("quickPastePlain");
-          await pasteClipboardItem(item.id, true);
+          await pasteHistoryItem(item.id, true);
           return;
         case "pastePath":
           closePreview("quickPastePath");
-          await pasteClipboardItem(item.id, true);
+          await pasteHistoryItem(item.id, true);
           return;
         case "copy":
           if (previewSession?.itemId === item.id) closePreview("quickCopy");
@@ -1073,14 +1204,14 @@ const List: FC = () => {
         if (middleClick === "singleClickPaste") {
           selectItem(item.id);
           closePreview("middleClickPaste");
-          pasteClipboardItem(item.id, false);
+          void pasteHistoryItem(item.id, false);
           return;
         }
 
         if (middleClick === "singleClickPastePlain") {
           selectItem(item.id);
           closePreview("middleClickPastePlain");
-          pasteClipboardItem(item.id, true);
+          void pasteHistoryItem(item.id, true);
           return;
         }
 
@@ -1104,7 +1235,7 @@ const List: FC = () => {
 
       if (autoPaste === "singleClickPaste") {
         closePreview("singleClickPaste");
-        pasteClipboardItem(item.id, false);
+        void pasteHistoryItem(item.id, false);
         return;
       }
 
@@ -1123,7 +1254,7 @@ const List: FC = () => {
     const handleDoubleClick = () => {
       if (autoPaste === "doubleClickPaste") {
         closePreview("doubleClickPaste");
-        pasteClipboardItem(item.id, false);
+        void pasteHistoryItem(item.id, false);
         return;
       }
 
@@ -1267,6 +1398,20 @@ function shouldUseNativeCopy(event: KeyboardEvent) {
   const selection = window.getSelection();
 
   return Boolean(selection && !selection.isCollapsed);
+}
+
+function buildQuickPasteQueryKey(input: {
+  category: ClipboardKind | null;
+  groupId: string | null;
+  keyword: string;
+  range: "all" | "favorite";
+}) {
+  return JSON.stringify([
+    input.category,
+    input.groupId,
+    input.keyword,
+    input.range,
+  ]);
 }
 
 export default List;

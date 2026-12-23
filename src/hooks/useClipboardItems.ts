@@ -32,7 +32,9 @@ export const useClipboardItems = (
   query: ClipboardItemQuery,
   paused = false,
 ) => {
+  const queryKey = buildQueryKey(query);
   const queryRef = useRef(query);
+  const queryKeyRef = useRef(queryKey);
   const queryInitializedRef = useRef(false);
   const pausedRef = useRef(paused);
   const pendingResetRef = useRef(false);
@@ -66,6 +68,7 @@ export const useClipboardItems = (
   const [nonRetryFailureVersion, setNonRetryFailureVersion] = useState(0);
   const [hasFetchFailure, setHasFetchFailure] = useState(false);
   const [hasPendingRefresh, setHasPendingRefresh] = useState(false);
+  const [loadedQueryKey, setLoadedQueryKey] = useState<string | null>(null);
 
   const commitItems = useCallback((nextItems: Map<number, ClipboardItem>) => {
     itemsRef.current = nextItems;
@@ -144,6 +147,7 @@ export const useClipboardItems = (
 
       try {
         const query = queryRef.current;
+        const requestQueryKey = queryKeyRef.current;
         const isStale = () => {
           return options.token !== requestTokenRef.current || pausedRef.current;
         };
@@ -281,6 +285,9 @@ export const useClipboardItems = (
           commitTotalValid(true);
         }
         commitLoadedInitial(true);
+        if (range.start === 0 || head !== null) {
+          setLoadedQueryKey(requestQueryKey);
+        }
       } catch {
         // 命令包装层已统一 log + toast；这里只避免初始请求失败后卡在 loading。
         if (options.token === requestTokenRef.current) {
@@ -610,6 +617,7 @@ export const useClipboardItems = (
   );
 
   useEffect(() => {
+    queryKeyRef.current = queryKey;
     queryRef.current = {
       favorite: query.favorite,
       group: query.group,
@@ -618,6 +626,7 @@ export const useClipboardItems = (
       kind: query.kind,
       pinned: query.pinned,
     };
+    setLoadedQueryKey(null);
 
     if (!queryInitializedRef.current) {
       queryInitializedRef.current = true;
@@ -637,6 +646,7 @@ export const useClipboardItems = (
     query.keyword,
     query.kind,
     query.pinned,
+    queryKey,
   ]);
 
   useEffect(() => {
@@ -681,6 +691,7 @@ export const useClipboardItems = (
     loadRange,
     nonRetryFailureVersion,
     patchItemById,
+    queryReady: loadedQueryKey === queryKey,
     reload,
     reloadCurrentRange,
     removeItemById,
@@ -689,6 +700,17 @@ export const useClipboardItems = (
     totalValid,
   };
 };
+
+function buildQueryKey(query: ClipboardItemQuery) {
+  return JSON.stringify([
+    query.favorite ?? null,
+    query.group ?? null,
+    query.groupId ?? null,
+    query.keyword ?? null,
+    query.kind ?? null,
+    query.pinned ?? null,
+  ]);
+}
 
 function normalizeFetchRange(
   rawStartIndex: number,

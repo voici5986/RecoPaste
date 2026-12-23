@@ -134,6 +134,21 @@ test("初始与过滤变化精确计数，滚动范围复用总数缓存", async
   );
 });
 
+test("过滤结果未加载完成前不标记当前查询为可执行", async () => {
+  const pending = deferred<ClipboardItemPage>();
+  list.mockReturnValueOnce(pending.promise);
+
+  await render("pending search");
+
+  expect(result.queryReady).toBe(false);
+
+  await act(async () => {
+    pending.resolve(page());
+  });
+
+  expect(result.queryReady).toBe(true);
+});
+
 test("过滤变化的首页不受旧过滤总数限制", async () => {
   rows = rows.slice(0, 5);
   await act(async () => {

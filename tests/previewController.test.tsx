@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ClipboardPreviewState } from "@/commands";
 import * as commands from "@/commands";
+import { TAURI_EVENT } from "@/constants/events";
 import { HOVER_HIDE_BUFFER_MS } from "@/pages/Clipboard/hooks/previewController";
 import { useClipboardPreviewController } from "@/pages/Clipboard/hooks/useClipboardPreviewController";
 import { settingsState } from "@/stores/settings";
@@ -616,6 +617,63 @@ test("document pointerout 的 relatedTarget 为 null 时在 240ms 关闭预览",
 
   expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
   expect(controller.previewSession).toBeNull();
+});
+
+test("从卡片移入实际面板可持续交互，移出面板后才延迟收起", async () => {
+  await openHoverPreview();
+  const panel = mocks.listeners.get(TAURI_EVENT.PREVIEW_POINTER);
+  const leave = {
+    clientX: 335,
+    clientY: 120,
+  } as React.PointerEvent<HTMLDivElement>;
+  await act(async () => {
+    controller.handleItemPointerLeave(item, leave);
+    vi.advanceTimersByTime(HOVER_HIDE_BUFFER_MS - 1);
+    panel?.({ payload: { inside: true, requestId: 1, sessionId: 1 } });
+    controller.handlePreviewAreaPointerLeave(leave);
+    vi.advanceTimersByTime(2000);
+  });
+  expect(closeClipboardPreview).not.toHaveBeenCalled();
+  await act(async () => {
+    panel?.({ payload: { inside: false, requestId: 1, sessionId: 1 } });
+    vi.advanceTimersByTime(HOVER_HIDE_BUFFER_MS);
+  });
+  expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
+});
+
+test("面板进入事件早于 show 响应时，匹配到当前会话后保留预览", async () => {
+  const pending = deferred<ClipboardPreviewState | null>();
+  showClipboardPreview.mockReturnValueOnce(pending.promise);
+  await openHoverPreview();
+
+  await act(async () => {
+    controller.handleItemPointerLeave(item, {
+      clientX: 335,
+      clientY: 120,
+    } as React.PointerEvent<HTMLDivElement>);
+    const panel = mocks.listeners.get(TAURI_EVENT.PREVIEW_POINTER);
+    panel?.({ payload: { inside: true, requestId: 7, sessionId: 2 } });
+    pending.resolve(previewStateFor(item.id, 7, 2));
+    await pending.promise;
+    vi.advanceTimersByTime(HOVER_HIDE_BUFFER_MS);
+  });
+
+  expect(closeClipboardPreview).not.toHaveBeenCalled();
+});
+
+test("过期面板事件不能阻止当前预览关闭", async () => {
+  await openHoverPreview();
+  await act(async () => {
+    controller.handleItemPointerLeave(item, {
+      clientX: 335,
+      clientY: 120,
+    } as React.PointerEvent<HTMLDivElement>);
+    const panel = mocks.listeners.get(TAURI_EVENT.PREVIEW_POINTER);
+    panel?.({ payload: { inside: true, requestId: 1, sessionId: 0 } });
+    panel?.({ payload: { inside: true, requestId: 0, sessionId: 1 } });
+    vi.advanceTimersByTime(HOVER_HIDE_BUFFER_MS);
+  });
+  expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
 });
 
 test("卡片内的 document pointerout 不关闭 hover 预览", async () => {

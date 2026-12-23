@@ -32,6 +32,7 @@ vi.mock("@/commands", () => {
   return {
     getClipboardPreviewPayload: vi.fn(),
     getClipboardPreviewState: vi.fn(),
+    setClipboardPreviewPanelHeight: vi.fn(),
   };
 });
 
@@ -200,6 +201,9 @@ beforeEach(async () => {
     return initialState.promise;
   });
   getClipboardPreviewPayload.mockReset().mockResolvedValue(previewPayload);
+  vi.mocked(commands.setClipboardPreviewPanelHeight)
+    .mockReset()
+    .mockResolvedValue();
   container = document.createElement("div");
   root = createRoot(container);
 
@@ -287,6 +291,41 @@ test("同一条记录的位置更新不会重新读取预览内容", async () =>
   });
 
   expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pendingPayload.resolve(previewPayload);
+  });
+});
+
+test("上报当前请求的实测高度，移动锚点和退出动画不重复上报", async () => {
+  await emitPreviewUpdated(previewState);
+  expect(commands.setClipboardPreviewPanelHeight).toHaveBeenCalledWith(
+    2,
+    1,
+    160,
+  );
+  await emitPreviewUpdated({
+    ...previewState,
+    layout: {
+      ...previewState.layout,
+      sourceRect: { ...previewState.layout.sourceRect, top: 144 },
+    },
+  });
+  await emitPreviewUpdated(null);
+  expect(commands.setClipboardPreviewPanelHeight).toHaveBeenCalledTimes(1);
+});
+
+test("payload 加载期间先上报空状态命中高度", async () => {
+  const pendingPayload = deferred<ClipboardPreviewPayload | null>();
+  getClipboardPreviewPayload.mockReturnValue(pendingPayload.promise);
+
+  await emitPreviewUpdated(previewState);
+
+  expect(commands.setClipboardPreviewPanelHeight).toHaveBeenCalledWith(
+    2,
+    1,
+    160,
+  );
 
   await act(async () => {
     pendingPayload.resolve(previewPayload);

@@ -7,13 +7,15 @@ import { WINDOW_OPEN_SELECTION_PRESERVE } from "@/constants/windowOpenSelection"
 import List from "@/pages/Clipboard/components/List";
 import { clipboardStatsState } from "@/stores/clipboardStats";
 import { clipboardViewState } from "@/stores/clipboardView";
+import { clipboardWindowState } from "@/stores/clipboardWindow";
 import { settingsState } from "@/stores/settings";
-import type { ClipboardItem } from "@/types/clipboard";
+import type { ClipboardItem, ClipboardItemPage } from "@/types/clipboard";
 import { deferred } from "./deferred";
 
 const mocks = vi.hoisted(() => {
   return {
     atTopStateChange: null as ((atTop: boolean) => void) | null,
+    keyboardHandlers: new Map<string, (event: KeyboardEvent) => void>(),
     lifecycle: { generation: 1, phase: "visible", visible: true },
     listeners: new Map<string, (event: { payload: unknown }) => void>(),
     rangeChanged: null as
@@ -30,6 +32,7 @@ vi.mock("@/commands", () => {
     listClipboardItems: vi.fn(),
     openClipboardItemLink: vi.fn(),
     pasteClipboardItem: vi.fn(),
+    reservePasteTarget: vi.fn(),
     revealClipboardItem: vi.fn(),
     saveClipboardImageToFile: vi.fn(),
     toggleClipboardItemFavorite: vi.fn(),
@@ -72,7 +75,14 @@ vi.mock("@/components/VirtuosoScroller", () => {
 });
 
 vi.mock("@/hooks/useKeyboardEvent", () => {
-  return { useKeyboardEvent: () => {} };
+  return {
+    useKeyboardEvent: (
+      type: string,
+      handler: (event: KeyboardEvent) => void,
+    ) => {
+      mocks.keyboardHandlers.set(type, handler);
+    },
+  };
 });
 
 vi.mock("@/hooks/useTauriListen", () => {
@@ -146,8 +156,12 @@ beforeEach(async () => {
     visible: true,
   });
   mocks.listeners.clear();
+  mocks.keyboardHandlers.clear();
   mocks.rangeChanged = null;
   clipboardStatsState.total = null;
+  clipboardWindowState.savedClipsOpen = false;
+  vi.mocked(commands.pasteClipboardItem).mockClear();
+  vi.mocked(commands.reservePasteTarget).mockReset().mockResolvedValue(17);
   clipboardViewState.category = null;
   clipboardViewState.groupId = null;
   clipboardViewState.keyword = "";
@@ -196,6 +210,7 @@ afterEach(async () => {
   await act(async () => {
     root.unmount();
   });
+  vi.useRealTimers();
 });
 
 test("非顶部的普通更新保留总数，回顶后再刷新总数", async () => {
@@ -270,6 +285,126 @@ test("非顶部待刷新数据在隐藏时预热，重开不丢失", async () =>
   });
 
   expect(listClipboardItems).toHaveBeenCalledTimes(callsAfterBackgroundRefresh);
+});
+
+test("目标应用已切换时消化命令层已提示的粘贴错误，允许再次按 Enter", async () => {
+  vi.mocked(commands.pasteClipboardItem).mockRejectedValueOnce(
+    new Error("paste target changed"),
+  );
+  const keyDown = mocks.keyboardHandlers.get("keydown");
+
+  for (let index = 0; index < 2; index += 1) {
+    await act(async () => {
+      keyDown?.(new KeyboardEvent("keydown", { key: "Enter" }));
+    });
+  }
+
+  expect(commands.pasteClipboardItem).toHaveBeenCalledTimes(2);
+});
+
+test("Enter waits for the current search results and pastes the first match", async () => {
+  vi.useFakeTimers();
+  const pending = deferred<ClipboardItemPage>();
+  listClipboardItems.mockImplementation(async (query) => {
+    if (query.keyword === "needle") return pending.promise;
+
+    return {
+      hasMore: false,
+      list: rows,
+      total: rows.length,
+    };
+  });
+
+  await act(async () => {
+    clipboardViewState.keyword = "needle";
+  });
+
+  await act(async () => {
+    vi.advanceTimersByTime(120);
+  });
+
+  const keyDown = mocks.keyboardHandlers.get("keydown");
+  expect(keyDown).toBeTypeOf("function");
+  const event = new KeyboardEvent("keydown", {
+    cancelable: true,
+    key: "Enter",
+  });
+
+  await act(async () => {
+    keyDown?.(event);
+  });
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(commands.reservePasteTarget).toHaveBeenCalledTimes(1);
+  expect(commands.pasteClipboardItem).not.toHaveBeenCalled();
+
+  const matchingItem = { id: "needle-match", isPinned: false } as ClipboardItem;
+  await act(async () => {
+    pending.resolve({ hasMore: false, list: [matchingItem], total: 1 });
+    await pending.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(commands.pasteClipboardItem).toHaveBeenCalledWith(
+    matchingItem.id,
+    false,
+    17,
+  );
+});
+
+test("等待前台目标时切到收藏，迟到的回执不能再次触发历史粘贴", async () => {
+  vi.useFakeTimers();
+  const target = deferred<number>();
+  vi.mocked(commands.reservePasteTarget).mockReturnValueOnce(target.promise);
+  await act(async () => {
+    clipboardViewState.keyword = "needle";
+    mocks.keyboardHandlers.get("keydown")?.(
+      new KeyboardEvent("keydown", { key: "Enter" }),
+    );
+  });
+  expect(commands.reservePasteTarget).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    vi.advanceTimersByTime(120);
+  });
+  expect(commands.pasteClipboardItem).not.toHaveBeenCalled();
+  await act(async () => {
+    clipboardWindowState.savedClipsOpen = true;
+  });
+  await act(async () => {
+    clipboardWindowState.savedClipsOpen = false;
+    target.resolve(29);
+  });
+  expect(commands.pasteClipboardItem).not.toHaveBeenCalled();
+});
+
+test("打开收藏面板取消历史列表正在等待的 Enter 粘贴", async () => {
+  vi.useFakeTimers();
+  const pending = deferred<ClipboardItemPage>();
+  listClipboardItems.mockReturnValueOnce(pending.promise);
+  await act(async () => {
+    clipboardViewState.keyword = "needle";
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(120);
+  });
+  const event = new KeyboardEvent("keydown", {
+    cancelable: true,
+    key: "Enter",
+  });
+  await act(async () => {
+    mocks.keyboardHandlers.get("keydown")?.(event);
+  });
+  expect(event.defaultPrevented).toBe(true);
+
+  await act(async () => {
+    clipboardWindowState.savedClipsOpen = true;
+  });
+  await act(async () => {
+    clipboardWindowState.savedClipsOpen = false;
+    pending.resolve({ hasMore: false, list: rows.slice(0, 1), total: 1 });
+  });
+  expect(commands.pasteClipboardItem).not.toHaveBeenCalled();
 });
 
 test("并发分页的一处失败不会被另一处成功掩盖", async () => {
