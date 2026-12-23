@@ -21,11 +21,6 @@ const MIDDLE_CLICK_ACTION_OPTIONS = [
   { value: "singleClickCopy" },
   { value: "singleClickCopyPlain" },
 ];
-const CLIPBOARD_SORT_OPTIONS = [
-  { value: "createdAtDesc" },
-  { value: "updatedAtDesc" },
-  { value: "useCountDesc" },
-];
 export const preferenceTabs: PreferenceTab[] = [
   {
     icon: "i-lucide:clipboard-plus",
@@ -231,15 +226,6 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.search.clearOnHide;
             },
           },
-          {
-            control: { options: CLIPBOARD_SORT_OPTIONS, type: "select" },
-            id: "search.sort",
-            keywords: ["sort", "frequency", "usage", "created", "updated"],
-            path: ["clipboard", "content", "sort"],
-            value: (settings) => {
-              return settings.clipboard.content.sort;
-            },
-          },
         ],
       },
     ],
@@ -319,7 +305,7 @@ export const preferenceTabs: PreferenceTab[] = [
           {
             control: { type: "switch" },
             id: "copy.updateOnReuse",
-            keywords: ["copy", "paste", "reuse", "sort", "frequency"],
+            keywords: ["copy", "paste", "reuse", "recent", "updated"],
             path: ["clipboard", "content", "updateOnReuse"],
             value: (settings) => {
               return settings.clipboard.content.updateOnReuse;

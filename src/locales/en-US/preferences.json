@@ -51,6 +51,9 @@
       "rtf": "RTF Content",
       "text": "Plain Text"
     },
+    "fonts": {
+      "misansAttribution": "This app embeds Maple Mono, MiSans, Noto Sans, and Sarabun. MiSans VF (v4.009) is copyright Beijing Xiaomi Mobile Software Co., Ltd. and distributed unmodified. License files are included with the app."
+    },
     "numberSuffixes": {
       "files": "files",
       "gb": "GB",
@@ -118,7 +121,7 @@
         "title": "Content Preview"
       },
       "search": {
-        "title": "Search & Sort"
+        "title": "Search"
       },
       "sensitive": {
         "title": "Privacy"
@@ -466,15 +469,6 @@
         "defaultFocus": {
           "description": "Select the search box when the clipboard window opens so you can type keywords right away.",
           "title": "Focus Search on Window Open"
-        },
-        "sort": {
-          "description": "Choose the default order for history records when no search is active.",
-          "options": {
-            "createdAtDesc": "Created Time",
-            "updatedAtDesc": "Updated Time",
-            "useCountDesc": "Usage Frequency"
-          },
-          "title": "Default Sort Order"
         }
       },
       "sensitive": {

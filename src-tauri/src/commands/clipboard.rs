@@ -334,9 +334,13 @@ pub async fn write_to_clipboard(
     Ok(())
 }
 
-/// 「点击列表项 → 自动粘贴」的组合命令：写回剪贴板 + 隐藏剪贴板窗口 + 触发系统级粘贴。
-///
-/// 窗口为非激活窗口（`focusable=false`），show 时不会把前台 App 推走。
+/// 搜索结果仍在加载时，先在窗口线程固定按 Enter 时的目标。
+#[tauri::command]
+pub fn reserve_paste_target(app: AppHandle) -> Result<u64> {
+    window::reserve_paste_target(&app)
+}
+
+/// 普通列表与快捷键搜索共用的粘贴命令，先恢复目标窗口再写回内容。
 #[tauri::command]
 pub async fn paste_clipboard_item(
     app: AppHandle,
@@ -345,7 +349,9 @@ pub async fn paste_clipboard_item(
     guard: State<'_, Arc<WritebackGuard>>,
     id: String,
     plain: bool,
+    target_sequence: Option<u64>,
 ) -> Result<()> {
+    let target = window::history_paste_target(&app, target_sequence)?;
     let pool = db.pool().await;
     let item = find_item_by_id(&pool, &id)
         .await?
@@ -359,21 +365,11 @@ pub async fn paste_clipboard_item(
         settings.clipboard.content.paste_files_as_path,
     );
 
+    target.restore(&app, window::PasteSource::History).await?;
     crate::clipboard::write_to_clipboard(&store, guard.inner().as_ref(), &item, write_plain)?;
     mark_item_reused_if_enabled(&app, &pool, &id, item.kind).await?;
 
-    if !window::is_clipboard_window_pinned() {
-        if let Err(err) = window::hide_window(&app, CLIPBOARD_WINDOW_LABEL) {
-            log::warn!("hide clipboard window before paste failed: {err:?}");
-        }
-    }
-
-    // 等待窗口隐藏完成，避免模拟粘贴先于异步 hide 命中剪贴板窗口。
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    crate::keystroke::simulate_paste()?;
-
-    Ok(())
+    crate::keystroke::paste_to_target(&app, target).await
 }
 
 /// 计算复制写回是否强制走纯文本；默认复制纯文本只作用于文本记录。
@@ -426,12 +422,16 @@ fn hide_clipboard_window_after_copy(app: &AppHandle) {
         return;
     }
 
+    if let Err(err) = window::set_clipboard_window_editing(app, false) {
+        log::warn!("restore clipboard target before copy hide failed: {err:?}");
+    }
+
     if let Err(err) = window::hide_window(app, CLIPBOARD_WINDOW_LABEL) {
         log::warn!("hide clipboard window after copy failed: {err:?}");
     }
 }
 
-/// 列表查询命令（薄封装）：参数缺省时走 Rust 端默认（limit=20, offset=0, updatedAtDesc）；
+/// 列表查询命令（薄封装）：参数缺省时走 Rust 端默认（limit=20, offset=0，按最近更新时间倒序）；
 /// `keyword` 非空时由 `query_items` 内部自动委派 FTS5。
 /// 返回 [`ClipboardItemPage`]：顶页项 + 同过滤下的总数 + `hasMore`，
 /// 供前端一次 IPC 同时拿到「列表 / Footer 总数 / 是否还有下一页」。

@@ -20,6 +20,11 @@ pub fn label(key: Key) -> &'static str {
         }
         Key::DragTextEmpty => "Text content is empty",
         Key::ExternalUrlUnsupported => "Only links starting with http or https can be opened",
+        Key::PasteTargetUnavailable => "The target window closed or lost focus. Select the paste location and try again.",
+        Key::SavedClipInvalidInput => "The saved clip name or content is invalid or too long",
+        Key::SavedClipNotFound => "The saved clip could not be found",
+        Key::SavedClipTemplateOutputTooLarge => "The generated template text is too large to paste",
+        Key::SavedClipTemplateValuesRequired => "Enter a value for every template field",
         Key::SettingsAutostart => "launch at login",
         Key::SettingsTaskbarIcon => "taskbar icon",
         Key::SettingsSystemRollbackFailed => {

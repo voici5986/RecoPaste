@@ -4,9 +4,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::core::Result;
-use crate::db::models::{
-    ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardItemSort, ClipboardKind,
-};
+use crate::db::models::{ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardKind};
 
 const SELECT_ITEM: &str = "SELECT id, kind, sub_kind, group_id, source_app_id, content, \
      content_hash, search_text, summary, file_types, size, width, height, use_count, is_favorite, is_pinned, \
@@ -364,7 +362,7 @@ pub struct CleanupOutcome {
     pub image_files: Vec<String>,
 }
 
-/// 历史清理：按「时间下限」和「最大条数」删除条目；置顶 / 收藏项一律保留。
+/// 历史清理：按「最近使用时间下限」和「最大条数」删除条目；置顶 / 收藏项一律保留。
 /// 返回删除行数与被删图片的文件名。`older_than = None` 跳过时长清理；`max_count = None` 或 `Some(0)` 跳过条数清理。
 pub async fn cleanup_history(
     pool: &SqlitePool,
@@ -376,7 +374,7 @@ pub async fn cleanup_history(
     if let Some(cutoff) = older_than {
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items \
-             WHERE is_pinned = 0 AND is_favorite = 0 AND created_at < ? \
+             WHERE is_pinned = 0 AND is_favorite = 0 AND updated_at < ? \
              RETURNING kind, content",
         )
         .bind(cutoff)
@@ -387,13 +385,13 @@ pub async fn cleanup_history(
     }
 
     if let Some(max) = max_count.filter(|n| *n > 0) {
-        // 仅在非置顶 / 非收藏集合内按 created_at DESC 保留前 max 条，多余的删除。
+        // 仅在非置顶 / 非收藏集合内按最近使用时间保留前 max 条，多余的删除。
         // SQLite 中 `LIMIT -1 OFFSET n` 表示「跳过前 n 条，剩下全要」。
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items WHERE id IN ( \
                  SELECT id FROM clipboard_items \
                  WHERE is_pinned = 0 AND is_favorite = 0 \
-                 ORDER BY created_at DESC \
+                 ORDER BY updated_at DESC, created_at DESC \
                  LIMIT -1 OFFSET ? \
              ) \
              RETURNING kind, content",
@@ -519,18 +517,10 @@ async fn fetch_items(
     qb.push(" WHERE 1 = 1");
     push_filter_clauses(&mut qb, q, &keyword);
 
-    qb.push(" ORDER BY clipboard_items.is_pinned DESC, ");
-    match q.sort {
-        ClipboardItemSort::CreatedAt => {
-            qb.push("clipboard_items.created_at DESC");
-        }
-        ClipboardItemSort::UpdatedAt => {
-            qb.push("clipboard_items.updated_at DESC, clipboard_items.created_at DESC");
-        }
-        ClipboardItemSort::UseCount => {
-            qb.push("clipboard_items.use_count DESC, clipboard_items.created_at DESC");
-        }
-    }
+    qb.push(
+        " ORDER BY clipboard_items.is_pinned DESC, clipboard_items.updated_at DESC, \
+         clipboard_items.created_at DESC",
+    );
 
     let limit = q.limit.max(0);
     qb.push(" LIMIT ").push_bind(limit.saturating_add(1));
@@ -682,6 +672,21 @@ mod tests {
         assert_eq!(found.use_count, 1);
 
         assert!(find_item_by_id(&pool, "missing").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn migrations_remove_unused_use_count_order_index() {
+        let pool = memory_pool().await;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'index' AND name IN \
+             ('idx_clipboard_items_use_count_order', 'idx_clipboard_items_created_order')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]
@@ -900,14 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn query_default_sorts_by_updated_at() {
-        assert_eq!(
-            ClipboardItemQuery::default().sort,
-            ClipboardItemSort::UpdatedAt
-        );
-    }
-
-    #[test]
     fn query_missing_include_total_uses_default_true() {
         let query: ClipboardItemQuery = serde_json::from_str(r#"{"limit":7}"#).unwrap();
 
@@ -1039,7 +1036,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn query_orders_pinned_first_then_by_sort() {
+    async fn query_orders_pinned_first_then_by_updated_at() {
         let pool = memory_pool().await;
         let mut a = sample_item("a");
         a.created_at = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
@@ -1058,41 +1055,11 @@ mod tests {
             insert_item(&pool, item).await.unwrap();
         }
 
-        // 置顶项 b 恒前置；其余按时间倒序 c(20) > a(0)。
-        let by_time = query_items(
-            &pool,
-            &ClipboardItemQuery {
-                sort: ClipboardItemSort::CreatedAt,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ids(&by_time), ["b", "c", "a"]);
-
         // 置顶项 b 恒前置；其余按更新时间倒序 a(10) > c(0)。
-        let by_updated = query_items(
-            &pool,
-            &ClipboardItemQuery {
-                sort: ClipboardItemSort::UpdatedAt,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ids(&by_updated), ["b", "a", "c"]);
-
-        // 置顶项 b 恒前置；其余按使用次数倒序 a(9) > c(5)。
-        let by_use = query_items(
-            &pool,
-            &ClipboardItemQuery {
-                sort: ClipboardItemSort::UseCount,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(ids(&by_use), ["b", "a", "c"]);
+        let items = query_items(&pool, &ClipboardItemQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&items), ["b", "a", "c"]);
     }
 
     #[tokio::test]
@@ -1109,7 +1076,7 @@ mod tests {
             offset,
             ..Default::default()
         };
-        // created_at 倒序：id4, id3, id2, id1, id0
+        // updated_at 倒序：id4, id3, id2, id1, id0
         assert_eq!(
             ids(&query_items(&pool, &page(2, 0)).await.unwrap()),
             ["id4", "id3"]
@@ -1492,11 +1459,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cleanup_history_drops_old_items_keeping_pinned_and_favorite() {
+    async fn cleanup_history_uses_last_reused_time_and_keeps_pinned_and_favorite() {
         let pool = memory_pool().await;
         let mk = |id: &str, ts: i64, fav: bool, pin: bool| {
             let mut it = sample_item(id);
-            it.created_at = DateTime::from_timestamp(ts, 0).unwrap();
+            let used_at = DateTime::from_timestamp(ts, 0).unwrap();
+            it.created_at = used_at;
+            it.updated_at = used_at;
             it.is_favorite = fav;
             it.is_pinned = pin;
             it
@@ -1505,7 +1474,15 @@ mod tests {
         let old_fav = mk("old-fav", 1_000, true, false);
         let old_pin = mk("old-pin", 1_000, false, true);
         let recent = mk("recent", 9_000, false, false);
-        for item in [&old_plain, &old_fav, &old_pin, &recent] {
+        let mut recently_reused_old = mk("recently-reused-old", 1_000, false, false);
+        recently_reused_old.updated_at = DateTime::from_timestamp(8_000, 0).unwrap();
+        for item in [
+            &old_plain,
+            &old_fav,
+            &old_pin,
+            &recent,
+            &recently_reused_old,
+        ] {
             insert_item(&pool, item).await.unwrap();
         }
 
@@ -1517,26 +1494,37 @@ mod tests {
         let all = query_items(&pool, &ClipboardItemQuery::default())
             .await
             .unwrap();
-        // 置顶项恒前置；保留集合：old-pin、old-fav、recent。
-        assert_eq!(ids(&all), ["old-pin", "recent", "old-fav"]);
+        // 置顶项恒前置；保留最近复用项、收藏和置顶项。
+        assert_eq!(
+            ids(&all),
+            ["old-pin", "recent", "recently-reused-old", "old-fav"]
+        );
     }
 
     #[tokio::test]
     async fn cleanup_history_enforces_max_count_keeping_pinned_and_favorite() {
         let pool = memory_pool().await;
-        // 五条普通项 + 一条收藏 + 一条置顶；max_count = 2 时仅保留两条最新的普通项。
+        // 五条普通项 + 一条收藏 + 一条置顶；p0 很早创建但最近复用，max_count 应保留它。
         for n in 0..5i64 {
             let mut it = sample_item(&format!("p{n}"));
-            it.created_at = DateTime::from_timestamp(1_000 + n, 0).unwrap();
+            let captured_at = DateTime::from_timestamp(1_000 + n, 0).unwrap();
+            it.created_at = captured_at;
+            it.updated_at = if n == 0 {
+                DateTime::from_timestamp(2_000, 0).unwrap()
+            } else {
+                captured_at
+            };
             insert_item(&pool, &it).await.unwrap();
         }
         let mut fav = sample_item("fav");
         fav.is_favorite = true;
         fav.created_at = DateTime::from_timestamp(500, 0).unwrap();
+        fav.updated_at = fav.created_at;
         insert_item(&pool, &fav).await.unwrap();
         let mut pin = sample_item("pin");
         pin.is_pinned = true;
         pin.created_at = DateTime::from_timestamp(400, 0).unwrap();
+        pin.updated_at = pin.created_at;
         insert_item(&pool, &pin).await.unwrap();
 
         let outcome = cleanup_history(&pool, None, Some(2)).await.unwrap();
@@ -1546,7 +1534,7 @@ mod tests {
         let all = query_items(&pool, &ClipboardItemQuery::default())
             .await
             .unwrap();
-        assert_eq!(ids(&all), ["pin", "p4", "p3", "fav"]);
+        assert_eq!(ids(&all), ["pin", "p0", "p4", "fav"]);
     }
 
     #[tokio::test]
@@ -1573,8 +1561,10 @@ mod tests {
         img.content = "cafe1234.png".to_owned();
         img.content_hash = content_hash(ClipboardKind::Image, "cafe1234.png");
         img.created_at = DateTime::from_timestamp(1_000, 0).unwrap();
+        img.updated_at = img.created_at;
         let mut txt = sample_item("txt");
         txt.created_at = DateTime::from_timestamp(1_000, 0).unwrap();
+        txt.updated_at = txt.created_at;
         insert_item(&pool, &img).await.unwrap();
         insert_item(&pool, &txt).await.unwrap();
 

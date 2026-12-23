@@ -30,16 +30,18 @@ The default shortcuts are `Alt+Shift+C` to open clipboard history and `Alt+Shift
 
 - **Keep useful history:** capture plain text, HTML, RTF, images, files, and folders.
 - **Find items quickly:** search clipboard text and notes, or filter by content type and source app.
-- **Stay in control:** pin and favorite items, add notes, create groups, and choose how history is sorted and retained.
+- **Stay in control:** pin and favorite items, add notes, create groups, and choose how history is retained. Recent use moves an item to the top.
 - **Preview and reuse:** inspect text, images, and files; copy, paste, paste as plain text, open links, reveal files in Explorer, or drag items into other apps.
+- **Save reusable clips:** keep plain text, Markdown, and code snippets outside automatic history cleanup. Add template fields with `{{name}}`, plus the current date or time. Recognized sensitive clips have their previews hidden and are excluded from plain backups; the local database is not encrypted.
+- **Find and use saved clips:** search by name or content, edit, copy, or paste into the previously active app. Plain text previews default to the original text, with optional Markdown, code highlighting, and heuristic preview suggestions.
 - **Protect sensitive content:** RecoPaste skips recognized high-risk values such as private keys, service tokens, AWS credentials, and JWTs by default. This behavior can be changed in preferences.
-- **Back up your history:** export and import `.recopastebak` files, including encrypted backups.
+- **Back up history and clips:** export and import `.recopastebak` files, including encrypted backups. Plain backups exclude recognized sensitive history items and saved clips.
 
 ## Move from EcoPaste
 
-RecoPaste is an independently maintained fork of [EcoPaste](https://github.com/ayangweb/EcoPaste). You can import an EcoPaste `.ecopastebak` backup from RecoPaste preferences. Choose **Merge** to keep existing history or **Overwrite** to replace it. Import preserves RecoPaste's local startup, administrator, shortcut, and onboarding settings.
+RecoPaste is an independently maintained project derived from [EcoPaste](https://github.com/ayangweb/EcoPaste). It follows a separate Windows-focused roadmap and continues development with a Rust-first Tauri v2 architecture. You can import an EcoPaste `.ecopastebak` backup from RecoPaste preferences. Choose **Merge** to keep existing history or **Overwrite** to replace it. Import preserves RecoPaste's local startup, administrator, shortcut, and onboarding settings.
 
-RecoPaste uses its own data directory and does not scan EcoPaste databases. If both apps are running, each may capture the same clipboard activity. RecoPaste has its own release and does not use EcoPaste's update service.
+RecoPaste uses its own data directory and release process. It does not scan EcoPaste databases or use EcoPaste's update service. If both apps are running, each may capture the same clipboard activity.
 
 ## Build from source
 

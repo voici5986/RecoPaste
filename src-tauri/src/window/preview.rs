@@ -7,6 +7,14 @@
 
 #![allow(clippy::unused_unit)]
 
+#[cfg(target_os = "windows")]
+mod pointer;
+
+#[cfg(target_os = "windows")]
+pub(crate) use pointer::{
+    remember_before_click, restore_after_click, set_panel_height, track_pointer,
+};
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -27,11 +35,13 @@ use super::{get_window, lifecycle, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WIN
 use windows::Win32::Foundation::HWND;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowPos, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW,
 };
 
 const PREVIEW_PANEL_WIDTH: f64 = 480.0;
-const PREVIEW_PANEL_HEIGHT: f64 = 480.0;
+pub(super) const PREVIEW_PANEL_HEIGHT: f64 = 480.0;
+pub(super) const PREVIEW_PANEL_FALLBACK_HEIGHT: f64 = 160.0;
 const PREVIEW_PANEL_GAP: f64 = 40.0;
 const PREVIEW_PANEL_MARGIN: f64 = 32.0;
 const PREVIEW_POINTER_ANCHOR_SIZE: f64 = 1.0;
@@ -511,6 +521,7 @@ fn commit_preview_state(
 
     *guard = state.clone();
     if let Some(window) = window {
+        pointer::sync_layout(window.app_handle(), state.as_ref(), None);
         window
             .emit(PREVIEW_UPDATED_EVENT, &state)
             .map_err(|error| anyhow::anyhow!(error))?;
@@ -662,30 +673,17 @@ fn ensure_preview_window(app: &AppHandle) -> Result<WebviewWindow> {
     get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)
 }
 
-fn raise_preview_window(window: &WebviewWindow) -> Result<()> {
-    window
-        .set_always_on_top(true)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    raise_windows_preview_window(window)?;
-
-    Ok(())
-}
-
 fn prepare_preview_window_for_show(
     window: &WebviewWindow,
     work_area: &PhysicalRect<i32, u32>,
 ) -> Result<()> {
     apply_preview_window_bounds(window, work_area)?;
-    window
-        .set_ignore_cursor_events(true)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    raise_preview_window(window)
+    pointer::set_passthrough(window, true)
 }
 
 /// 平台 show 收口点；成功后推进生命周期到 `Visible`，使未触发的空闲销毁计时器过期。
 fn show_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    window.show().map_err(|e| anyhow::anyhow!(e))?;
-    queue_windows_preview_raise(window)?;
+    raise_preview_window(window)?;
 
     lifecycle::on_shown(app, CLIPBOARD_PREVIEW_WINDOW_LABEL);
 
@@ -696,17 +694,26 @@ fn show_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
 /// 对已隐藏窗口的重复 hide（如剪贴板窗口隐藏时的压制路径）也会走到这里，
 /// 由生命周期管理器对重复进入 `HiddenWarm` 去重计时。
 fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    window.hide().map_err(|e| anyhow::anyhow!(e))?;
+    set_preview_visibility(window, false)?;
 
     lifecycle::on_hidden(app, CLIPBOARD_PREVIEW_WINDOW_LABEL, "preview-hide");
 
     Ok(())
 }
 
-/// 将预览窗口重新压到 Windows topmost 栈顶，避免被同为 always-on-top 的剪贴板窗口盖住。
-fn raise_windows_preview_window(window: &WebviewWindow) -> Result<()> {
+fn raise_preview_window(window: &WebviewWindow) -> Result<()> {
+    set_preview_visibility(window, true)
+}
+
+/// 直接以 NOACTIVATE 显示并置顶。tao 对已创建窗口调用 ShowWindow(SW_SHOW) 会打断搜索编辑。
+fn set_preview_visibility(window: &WebviewWindow, visible: bool) -> Result<()> {
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
     let hwnd = HWND(raw_hwnd.0);
+    let visibility = if visible {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_HIDEWINDOW
+    };
 
     unsafe {
         SetWindowPos(
@@ -716,39 +723,10 @@ fn raise_windows_preview_window(window: &WebviewWindow) -> Result<()> {
             0,
             0,
             0,
-            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | visibility,
         )
         .map_err(|e| anyhow::anyhow!(e))?;
     }
-
-    Ok(())
-}
-
-/// 在 Tauri 已排队的 show 操作之后，再从同一主线程队列抬升预览窗口。
-fn queue_windows_preview_raise(window: &WebviewWindow) -> Result<()> {
-    let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
-    let hwnd = raw_hwnd.0 as isize;
-
-    window
-        .run_on_main_thread(move || {
-            let hwnd = HWND(hwnd as *mut _);
-            let result = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-                )
-            };
-
-            if let Err(error) = result {
-                log::error!("raise preview window after show failed: {error}");
-            }
-        })
-        .map_err(|e| anyhow::anyhow!(e))?;
 
     Ok(())
 }
@@ -1080,6 +1058,48 @@ mod tests {
                 placement: PreviewPlacement::Right,
             },
         }
+    }
+
+    #[test]
+    fn preview_hit_area_uses_measured_height_monitor_origin_and_dpi() {
+        let mut state = sample_preview_state();
+        state.layout.source_rect.top = 300.0;
+        state.scale_factor = 1.5;
+        state.work_area.x = -1800;
+        state.work_area.y = -120;
+        let mut pointer = pointer::PanelPointer::default();
+        pointer.update(Some(&state), Some(100.0));
+        // 逻辑范围 x=[160,640), y=[270,370)，左上角是物理坐标 (-1560,285)。
+        assert!(pointer.contains(-1560, 285));
+        assert!(pointer.contains(-841, 434));
+        assert!(!pointer.contains(-840, 434));
+        assert!(!pointer.contains(-841, 435));
+        assert!(!pointer.contains(-1561, 285));
+        assert!(!pointer.contains(-1560, 284));
+        state.layout.source_rect.top += 100.0;
+        pointer.update(Some(&state), None);
+        assert!(!pointer.contains(-1560, 285));
+        assert!(pointer.contains(-1560, 435));
+        state.request_id += 1;
+        pointer.update(Some(&state), None);
+        assert!(pointer.contains(-1560, 435));
+        pointer.update(Some(&state), Some(100.0));
+        pointer.update(None, None);
+        assert!(!pointer.contains(-1560, 435));
+    }
+
+    #[test]
+    fn preview_hit_area_resets_stale_height_for_new_item() {
+        let mut state = sample_preview_state();
+        state.layout.panel_rect.height = 1_000.0;
+        let mut pointer = pointer::PanelPointer::default();
+        pointer.update(Some(&state), Some(900.0));
+        assert!(pointer.contains(200, 800));
+
+        state.request_id += 1;
+        pointer.update(Some(&state), None);
+        assert!(!pointer.contains(200, 800));
+        assert!(pointer.contains(200, 100));
     }
 
     fn position_update_for(

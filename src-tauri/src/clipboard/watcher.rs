@@ -18,6 +18,8 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex as AsyncMutex, Notify, OwnedMutexGuard};
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
 
 use super::app_store::AppIconStore;
 use super::apps_registry::AppsRegistry;
@@ -38,6 +40,8 @@ pub use crate::core::events::CLIPBOARD_UPDATED_EVENT;
 /// Windows 监听使用系统事件；该间隔由 `clipboard-rs` 的 watcher API 接收。
 const CLIPBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
 const INGEST_QUEUE_CAPACITY: usize = 128;
+const DUPLICATE_CONTENT_SUPPRESSION_WINDOW: Duration = Duration::from_millis(500);
+const MAX_CLIPBOARD_MESSAGE_AGE_MS: u64 = 5 * 60 * 1000;
 
 /// Another clipboard listener can briefly hold the Windows clipboard open. Retry those read
 /// failures within a bounded window before dropping the update.
@@ -65,6 +69,30 @@ fn read_with_retry<T, E>(
 /// Blocks the dedicated watcher thread until the bounded ingest queue accepts the job.
 fn send_to_ingest_queue<T>(queue: &mpsc::Sender<T>, job: T) -> Result<(), T> {
     queue.blocking_send(job).map_err(|error| error.0)
+}
+
+/// 在入库队列边界过滤 500ms 内连续复制的相同内容。
+fn enqueue_if_not_rapid_duplicate(
+    filter: &mut ClipboardDuplicateFilter,
+    content_hash: &str,
+    message_time_ms: u64,
+    enqueue: impl FnOnce() -> Result<(), Box<IngestJob>>,
+) -> Result<bool, Box<IngestJob>> {
+    let previous_content_hash = filter.last_content_hash.clone();
+    let previous_message_time_ms = filter.last_message_time_ms;
+
+    if filter.should_suppress(content_hash, message_time_ms) {
+        return Ok(false);
+    }
+
+    match enqueue() {
+        Ok(()) => Ok(true),
+        Err(job) => {
+            filter.last_content_hash = previous_content_hash;
+            filter.last_message_time_ms = previous_message_time_ms;
+            Err(job)
+        }
+    }
 }
 
 /// 监听暂停开关。托盘菜单「停止监听」翻转，handler 早返回跳过整条入库链路。
@@ -500,6 +528,7 @@ fn spawn_watch_thread(app: AppHandle, dependencies: WatcherDependencies) {
                 pause,
                 ingest,
                 ingest_queue,
+                duplicate_filter: ClipboardDuplicateFilter::default(),
             });
 
             let shutdown = watcher.get_shutdown_channel();
@@ -623,10 +652,64 @@ struct ClipboardChangeHandler {
     pause: WatcherPause,
     ingest: IngestCoordinator,
     ingest_queue: mpsc::Sender<IngestJob>,
+    duplicate_filter: ClipboardDuplicateFilter,
+}
+
+/// 记录最后一次处理的内容指纹和 Windows 剪贴板消息时间。
+#[derive(Default)]
+struct ClipboardDuplicateFilter {
+    last_content_hash: Option<String>,
+    last_message_time_ms: Option<u64>,
+}
+
+impl ClipboardDuplicateFilter {
+    /// 抑制同内容的连续通知；不同内容或静默窗口过期后重新接受。
+    fn should_suppress(&mut self, content_hash: &str, message_time_ms: u64) -> bool {
+        let should_suppress = self.last_content_hash.as_deref() == Some(content_hash)
+            && self
+                .last_message_time_ms
+                .is_some_and(|last_message_time_ms| {
+                    message_time_ms
+                        .checked_sub(last_message_time_ms)
+                        .is_some_and(|elapsed_ms| {
+                            elapsed_ms < DUPLICATE_CONTENT_SUPPRESSION_WINDOW.as_millis() as u64
+                        })
+                });
+
+        self.last_content_hash = Some(content_hash.to_owned());
+        self.last_message_time_ms = Some(message_time_ms);
+
+        should_suppress
+    }
+}
+
+/// 根据当前系统运行时长，将 32 位消息时间戳展开为 64 位毫秒时间。
+fn expand_clipboard_message_time(message_time_ms: u32, uptime_ms: u64) -> u64 {
+    let age_ms = u64::from((uptime_ms as u32).wrapping_sub(message_time_ms));
+    uptime_ms.saturating_sub(age_ms)
+}
+
+/// Falls back to current uptime when the message timestamp is unavailable or implausibly stale.
+fn resolve_clipboard_message_time(message_time_ms: i32, uptime_ms: u64) -> u64 {
+    if message_time_ms == 0 {
+        return uptime_ms;
+    }
+
+    let expanded = expand_clipboard_message_time(message_time_ms as u32, uptime_ms);
+    if uptime_ms.saturating_sub(expanded) > MAX_CLIPBOARD_MESSAGE_AGE_MS {
+        return uptime_ms;
+    }
+
+    expanded
 }
 
 impl ClipboardHandler for ClipboardChangeHandler {
     fn on_clipboard_change(&mut self) {
+        // clipboard-rs 0.3.6 dispatches this callback synchronously on the Windows message-loop
+        // thread after GetMessageW; GetMessageTime is valid only under that contract. Revalidate
+        // this assumption when upgrading clipboard-rs.
+        let clipboard_change_at =
+            unsafe { resolve_clipboard_message_time(GetMessageTime(), GetTickCount64()) };
         // 用户从托盘关掉「监听」时直接早退，不读取、不入库、不 emit。
         if self.pause.is_paused() {
             return;
@@ -707,21 +790,33 @@ impl ClipboardHandler for ClipboardChangeHandler {
             return;
         }
 
-        let source_app =
-            source.map(|src| materialize_source(&self.app_icon_store, Some(&self.registry), src));
-        if let Some(src) = &source_app {
-            item.source_app_id = Some(src.id.clone());
-        }
+        let content_hash = item.content_hash.clone();
+        match enqueue_if_not_rapid_duplicate(
+            &mut self.duplicate_filter,
+            &content_hash,
+            clipboard_change_at,
+            || {
+                let source_app = source
+                    .map(|src| materialize_source(&self.app_icon_store, Some(&self.registry), src));
+                if let Some(src) = &source_app {
+                    item.source_app_id = Some(src.id.clone());
+                }
 
-        // 回调运行在专用 std 线程上，可同步等待有界队列腾出容量，不丢已读取的更新。
-        let job = IngestJob {
-            item,
-            source_app,
-            _permit: permit,
-        };
-        if let Err(job) = send_to_ingest_queue(&self.ingest_queue, job) {
-            log::error!("clipboard watcher: ingest receiver closed; dropping unqueued update");
-            cleanup_unpersisted_image_from_watcher(&self.app, &self.store, &job.item);
+                // 回调运行在专用 std 线程上，可同步等待有界队列腾出容量，不丢已读取的更新。
+                let job = IngestJob {
+                    item,
+                    source_app,
+                    _permit: permit,
+                };
+                send_to_ingest_queue(&self.ingest_queue, job).map_err(Box::new)
+            },
+        ) {
+            Ok(true) => {}
+            Ok(false) => {}
+            Err(job) => {
+                log::error!("clipboard watcher: ingest receiver closed; dropping unqueued update");
+                cleanup_unpersisted_image_from_watcher(&self.app, &self.store, &job.item);
+            }
         }
     }
 }
@@ -739,6 +834,182 @@ mod tests {
     use crate::db::test_support::memory_pool;
 
     const ZERO_DELAY_RETRIES: [Duration; 3] = [Duration::ZERO; 3];
+
+    #[test]
+    fn rapid_identical_copies_are_suppressed_until_quiet_window_expires() {
+        let mut filter = ClipboardDuplicateFilter::default();
+        let start = 1_000;
+
+        assert!(!filter.should_suppress("same", start));
+        assert!(filter.should_suppress("same", start + 100));
+        assert!(filter.should_suppress("same", start + 400));
+        assert!(filter.should_suppress("same", start + 899));
+        assert!(!filter.should_suppress("same", start + 1399));
+    }
+
+    #[test]
+    fn different_content_resets_consecutive_duplicate_filter() {
+        let mut filter = ClipboardDuplicateFilter::default();
+        let start = 1_000;
+
+        assert!(!filter.should_suppress("first", start));
+        assert!(filter.should_suppress("first", start + 100));
+        assert!(!filter.should_suppress("second", start + 200));
+        assert!(!filter.should_suppress("first", start + 300));
+        assert!(filter.should_suppress("first", start + 400));
+    }
+
+    #[test]
+    fn same_content_at_quiet_window_boundary_is_accepted() {
+        let mut filter = ClipboardDuplicateFilter::default();
+        let start = 1_000;
+
+        assert!(!filter.should_suppress("same", start));
+        assert!(!filter.should_suppress(
+            "same",
+            start + DUPLICATE_CONTENT_SUPPRESSION_WINDOW.as_millis() as u64,
+        ));
+    }
+
+    #[test]
+    fn message_time_wrap_does_not_break_duplicate_suppression() {
+        let mut filter = ClipboardDuplicateFilter::default();
+
+        let first_message_time = u64::from(u32::MAX) - 100;
+        assert!(!filter.should_suppress("same", first_message_time));
+        assert!(filter.should_suppress("same", first_message_time + 201));
+        assert!(
+            !filter.should_suppress("same", first_message_time + u64::from(u32::MAX) + 1 + 201,)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_enqueue_does_not_poison_duplicate_filter() {
+        let (_dir, store) = temp_image_store();
+        let payload = ClipboardPayload::Text(crate::clipboard::payload::TextPayload {
+            text: "enqueue retry test".to_owned(),
+            html: None,
+            rtf: None,
+        });
+        let item = build_item(&store, &payload).unwrap().unwrap();
+        let ingest = IngestCoordinator::default();
+        let mut filter = ClipboardDuplicateFilter::default();
+        let first_job = IngestJob {
+            item: item.clone(),
+            source_app: None,
+            _permit: ingest.try_start().unwrap(),
+        };
+
+        let failed = enqueue_if_not_rapid_duplicate(&mut filter, &item.content_hash, 1_000, || {
+            Err(Box::new(first_job))
+        });
+        assert!(failed.is_err());
+
+        let retried = std::cell::Cell::new(false);
+        let duplicate_job = IngestJob {
+            item: item.clone(),
+            source_app: None,
+            _permit: ingest.try_start().unwrap(),
+        };
+        let failed_again =
+            enqueue_if_not_rapid_duplicate(&mut filter, &item.content_hash, 1_100, || {
+                retried.set(true);
+                Err(Box::new(duplicate_job))
+            });
+
+        assert!(retried.get());
+        assert!(failed_again.is_err());
+    }
+
+    #[test]
+    fn expands_wrapped_message_time_against_system_uptime() {
+        let uptime_ms = u64::from(u32::MAX) + 1 + 250;
+        let message_time_ms = 100;
+
+        assert_eq!(
+            expand_clipboard_message_time(message_time_ms, uptime_ms),
+            u64::from(u32::MAX) + 1 + 100,
+        );
+    }
+
+    #[test]
+    fn invalid_or_stale_message_time_falls_back_to_current_uptime() {
+        let uptime_ms = 10_000_000;
+
+        assert_eq!(resolve_clipboard_message_time(0, uptime_ms), uptime_ms);
+        assert_eq!(resolve_clipboard_message_time(1, uptime_ms), uptime_ms,);
+    }
+
+    #[tokio::test]
+    async fn rapid_duplicate_is_not_enqueued_for_ingest() {
+        let pool = memory_pool().await;
+        let (_dir, store) = temp_image_store();
+        let payload = ClipboardPayload::Text(crate::clipboard::payload::TextPayload {
+            text: "rapid duplicate test".to_owned(),
+            html: None,
+            rtf: None,
+        });
+        let first = build_item(&store, &payload).unwrap().unwrap();
+        let duplicate = ClipboardItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            ..first.clone()
+        };
+        let start = 1_000;
+        let ingest = IngestCoordinator::default();
+        let (queue, mut jobs) = mpsc::channel(2);
+        let first_job = IngestJob {
+            item: first.clone(),
+            source_app: None,
+            _permit: ingest.try_start().unwrap(),
+        };
+        let duplicate_job = IngestJob {
+            item: duplicate,
+            source_app: None,
+            _permit: ingest.try_start().unwrap(),
+        };
+        let queue_for_thread = queue.clone();
+        let (first_queued, duplicate_queued) = std::thread::spawn(move || {
+            let mut filter = ClipboardDuplicateFilter::default();
+            let first_hash = first_job.item.content_hash.clone();
+            let first_queue = queue_for_thread.clone();
+            let first_queued =
+                enqueue_if_not_rapid_duplicate(&mut filter, &first_hash, start, || {
+                    send_to_ingest_queue(&first_queue, first_job).map_err(Box::new)
+                });
+            let duplicate_hash = duplicate_job.item.content_hash.clone();
+            let duplicate_queued =
+                enqueue_if_not_rapid_duplicate(&mut filter, &duplicate_hash, start + 100, || {
+                    send_to_ingest_queue(&queue_for_thread, duplicate_job).map_err(Box::new)
+                });
+
+            (first_queued, duplicate_queued)
+        })
+        .join()
+        .unwrap();
+
+        assert!(matches!(first_queued, Ok(true)));
+        assert!(matches!(duplicate_queued, Ok(false)));
+        let first_job = jobs.try_recv().unwrap();
+        assert!(matches!(
+            jobs.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        crate::db::items::upsert_item(&pool, &first_job.item)
+            .await
+            .unwrap();
+        assert_eq!(ingest.state.active.load(Ordering::SeqCst), 1);
+        drop(first_job);
+        ingest.drain().await;
+
+        let stored = find_item_by_id(&pool, &first.id).await.unwrap().unwrap();
+        let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clipboard_items")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(row_count, 1);
+        assert_eq!(stored.use_count, 1);
+    }
 
     #[test]
     fn clipboard_read_retry_returns_immediate_success() {

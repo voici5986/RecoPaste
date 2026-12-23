@@ -4,8 +4,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::db::models::ClipboardItemSort;
-
 pub const WINDOW_OPEN_SELECTION_PRESERVE: &str = "preserve";
 pub const WINDOW_OPEN_SELECTION_ALL: &str = "all";
 pub const WINDOW_OPEN_GROUP_PREFIX: &str = "group:";
@@ -303,8 +301,6 @@ pub struct Content {
     pub auto_favorite: bool,
     /// 从历史中复制 / 粘贴时，是否刷新使用次数与 `updated_at`。
     pub update_on_reuse: bool,
-    /// 历史列表默认排序，和 `ClipboardItemQuery.sort` 使用同一套契约字面量。
-    pub sort: ClipboardItemSort,
     /// 列表项悬停操作按钮（仅保存已启用项，顺序按 `item_action_order` 过滤）。
     pub item_actions: Vec<ItemAction>,
     /// 列表项悬停操作按钮的完整排序，包含未启用项，供偏好弹框下次打开时恢复位置。
@@ -329,7 +325,6 @@ impl Default for Content {
             delete_favorite_items_only_in_favorite_group: true,
             auto_favorite: false,
             update_on_reuse: false,
-            sort: ClipboardItemSort::UpdatedAt,
             item_actions: vec![
                 ItemAction::Copy,
                 ItemAction::Star,

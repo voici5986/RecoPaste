@@ -1,5 +1,6 @@
 import { useEventListener, useLatest } from "ahooks";
 import { TAURI_EVENT } from "@/constants/events";
+import { clipboardWindowState } from "@/stores/clipboardWindow";
 import type { KeyboardNavEventPayload } from "@/types/events";
 import { isWinClipboardWindow } from "@/utils/is";
 import { useTauriListen } from "./useTauriListen";
@@ -33,6 +34,8 @@ export const useKeyboardEvent = (
   const handlerRef = useLatest(handler);
 
   const handleBrowserEvent = (event: KeyboardEvent) => {
+    if (isHistoryKeyboardBlocked(type, event.key)) return;
+
     if (isWindowsClipboardWindow) {
       const editableTarget = findEditableElement(event.target);
       if (editableTarget) {
@@ -49,6 +52,7 @@ export const useKeyboardEvent = (
 
   useTauriListen<KeyboardNavEventPayload>(TAURI_EVENT.KEYBOARD_NAV, (event) => {
     if (!isWindowsClipboardWindow) return;
+    if (isHistoryKeyboardBlocked(type, event.payload.key)) return;
     if (shouldUseNativeEditableKeyboard(document.activeElement)) return;
 
     const { type: payloadType, ...rest } = event.payload;
@@ -60,6 +64,16 @@ export const useKeyboardEvent = (
     );
   });
 };
+
+/**
+ * 面板打开时阻止底层快捷键接管 WebView 和原生导航事件，放行 Ctrl 松开以清除提示。
+ */
+function isHistoryKeyboardBlocked(type: KeyboardEventType, key: string) {
+  return (
+    clipboardWindowState.savedClipsOpen &&
+    !(type === "keyup" && key === "Control")
+  );
+}
 
 function findEditableElement(target: EventTarget | null): HTMLElement | null {
   if (!(target instanceof Element)) return null;

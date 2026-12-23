@@ -32,6 +32,7 @@ pub use icon::{get_icon_cache_key, icon_png, DIR_CACHE_KEY};
 pub use ingest::build_item;
 pub use ingest::build_item_with_settings;
 pub use read::ClipboardReader;
+pub(crate) use secrets::contains_secret;
 pub use sound::play_copy_sound;
 pub use source::detect_frontmost;
 pub use storage::ImageStore;
@@ -39,7 +40,7 @@ pub use watcher::{
     init, materialize_source, persist_and_notify, IngestCoordinator, IngestMaintenanceGuard,
     WatcherPause,
 };
-pub use write::write_to_clipboard;
+pub use write::{write_text_content, write_to_clipboard};
 
 pub(crate) const MAX_IMAGE_ALLOC: usize = 256 * 1024 * 1024;
 pub(crate) const MAX_IMAGE_DECODED_BYTES: u64 = 1024 * 1024 * 1024;

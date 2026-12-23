@@ -9,7 +9,7 @@ use winapi::um::processthreadsapi::GetCurrentThreadId;
 use winapi::um::winuser::{
     CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
     UnhookWindowsHookEx, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_LBUTTONDOWN,
-    WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
 };
 
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
@@ -114,7 +114,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
     let msg = wparam as UINT;
     let is_button_down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
-    if !is_button_down {
+    if !is_button_down && msg != WM_MOUSEMOVE {
         return CallNextHookEx(null_mut(), code, wparam, lparam);
     }
 
@@ -122,6 +122,16 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     let cursor = data.pt;
 
     if let Some(app) = APP_HANDLE.get() {
+        let in_preview = window::preview::track_pointer(app, cursor.x, cursor.y);
+        if !is_button_down {
+            return CallNextHookEx(null_mut(), code, wparam, lparam);
+        }
+        if in_preview {
+            window::preview::remember_before_click();
+        } else {
+            window::windows::observe_foreground_before_click();
+        }
+
         // 右键菜单优先：菜单可见时，光标在菜单矩形外 → 关菜单（剪贴板窗口不连带关，
         // 避免「打开菜单后误点窗内空白处」直接收掉整个面板）。
         let menu_handled = if crate::menu::context_window::is_visible(app) {
@@ -134,6 +144,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         };
 
         if !menu_handled
+            && !in_preview
             && window::should_auto_hide_clipboard_window()
             && cursor_outside_clipboard_window(app, cursor)
         {

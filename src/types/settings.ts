@@ -1,8 +1,4 @@
-import type {
-  ClipboardCategory,
-  ClipboardItemSort,
-  ClipboardRange,
-} from "./clipboard";
+import type { ClipboardCategory, ClipboardRange } from "./clipboard";
 
 /**
  * 设置数据契约，镜像 `src-tauri/src/settings/model.rs::Settings`。
@@ -97,7 +93,6 @@ export interface Content {
   deleteFavoriteItemsOnlyInFavoriteGroup: boolean;
   autoFavorite: boolean;
   updateOnReuse: boolean;
-  sort: ClipboardItemSort;
   itemActions: ItemAction[];
   itemActionOrder: ItemAction[];
 }

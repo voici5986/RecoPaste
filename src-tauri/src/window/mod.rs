@@ -6,13 +6,18 @@ mod state;
 pub mod windows;
 
 pub use state::WindowStateStore;
+pub(crate) use windows::{
+    capture_paste_target, history_paste_target, reserve_paste_target, PasteSource,
+};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window};
 
-use crate::core::events::{PREFERENCE_HIGHLIGHT_SETTING_EVENT, WINDOW_VISIBILITY_EVENT};
+use crate::core::events::{
+    PREFERENCE_HIGHLIGHT_SETTING_EVENT, QUICK_PASTE_OPEN_EVENT, WINDOW_VISIBILITY_EVENT,
+};
 use crate::core::Result;
 use crate::settings::{SettingsStore, WindowPosition};
 
@@ -40,6 +45,7 @@ struct PreferenceHighlightPayload {
 static CLIPBOARD_WINDOW_PINNED: AtomicBool = AtomicBool::new(false);
 /// 剪贴板窗口自动隐藏的临时暂停状态，用于系统文件选择等会短暂转移焦点的原生交互。
 static CLIPBOARD_WINDOW_AUTO_HIDE_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static PENDING_QUICK_PASTE: AtomicBool = AtomicBool::new(false);
 
 /// 返回用户是否显式固定剪贴板窗口；复制后隐藏等路径仍需读取这个用户态开关。
 pub fn is_clipboard_window_pinned() -> bool {
@@ -92,6 +98,18 @@ pub(super) fn get_window(app_handle: &AppHandle, label: &str) -> Result<WebviewW
 }
 
 pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
+    show_window_with_mode(app_handle, label, false)
+}
+
+pub fn show_clipboard_window_for_quick_paste(app_handle: &AppHandle) -> Result<()> {
+    show_window_with_mode(app_handle, CLIPBOARD_WINDOW_LABEL, true)
+}
+
+pub fn take_pending_quick_paste() -> bool {
+    PENDING_QUICK_PASTE.swap(false, Ordering::AcqRel)
+}
+
+fn show_window_with_mode(app_handle: &AppHandle, label: &str, quick_paste: bool) -> Result<()> {
     // 销毁后重建：`DestroyWhenIdle` 窗口空闲超时后 WebView 已被销毁，打开时按 descriptor
     // 的 build fn 重新建窗。重建后窗口为 `visible: false`，下方走与既有一致的恢复 + show 流程。
     if app_handle.get_webview_window(label).is_none() {
@@ -129,7 +147,11 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         }
     }
 
-    let result = windows::show_window(app_handle, label);
+    let result = if quick_paste {
+        windows::show_clipboard_window_for_quick_paste(app_handle)
+    } else {
+        windows::show_window(app_handle, label)
+    };
     if result.is_ok() {
         if label == CLIPBOARD_WINDOW_LABEL {
             preview::resume_after_clipboard_show();
@@ -137,11 +159,20 @@ pub fn show_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         }
         emit_visibility(app_handle, label, true);
         lifecycle::on_shown(app_handle, label);
+        if quick_paste {
+            PENDING_QUICK_PASTE.store(true, Ordering::Release);
+            if let Err(err) = app_handle.emit(QUICK_PASTE_OPEN_EVENT, ()) {
+                log::warn!("emit {QUICK_PASTE_OPEN_EVENT} failed: {err:?}");
+            }
+        }
     }
     result
 }
 
 pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
+    if label == CLIPBOARD_WINDOW_LABEL {
+        PENDING_QUICK_PASTE.store(false, Ordering::Release);
+    }
     // 隐藏前保存任意窗口的实时几何：移动与缩放都在这里落盘，下次显示/启动可恢复。
     if let Err(err) = state::save_window_state(app_handle, label) {
         log::warn!(
@@ -172,6 +203,18 @@ pub fn toggle_window(app_handle: &AppHandle, label: &str) -> Result<()> {
         hide_window(app_handle, label)
     } else {
         show_window(app_handle, label)
+    }
+}
+
+pub fn toggle_clipboard_window_for_quick_paste(app_handle: &AppHandle) -> Result<()> {
+    let visible = app_handle
+        .get_webview_window(CLIPBOARD_WINDOW_LABEL)
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false);
+    if visible {
+        hide_window(app_handle, CLIPBOARD_WINDOW_LABEL)
+    } else {
+        show_clipboard_window_for_quick_paste(app_handle)
     }
 }
 
@@ -226,6 +269,20 @@ pub fn save_all_window_states(app_handle: &AppHandle) {
 /// 管理器 `destroy`，故无需在 close 路径区分销毁分支。
 pub fn intercept_close_request(window: &Window) -> bool {
     if window.label() == ONBOARDING_WINDOW_LABEL {
+        return true;
+    }
+
+    if window.label() == CLIPBOARD_WINDOW_LABEL {
+        if let Err(err) = hide_window(window.app_handle(), CLIPBOARD_WINDOW_LABEL) {
+            log::error!("hide clipboard window on close failed: {err:?}");
+        }
+        return true;
+    }
+
+    if window.label() == CLIPBOARD_PREVIEW_WINDOW_LABEL {
+        if let Err(err) = preview::close_clipboard_preview_now(window.app_handle()) {
+            log::error!("hide clipboard preview on close failed: {err:?}");
+        }
         return true;
     }
 

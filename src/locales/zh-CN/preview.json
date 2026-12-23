@@ -20,6 +20,19 @@
     "filesLoaded": "{{count}} 项已加载",
     "unknownSize": "未知尺寸"
   },
+  "textMode": {
+    "auto": "自动识别",
+    "code": "代码高亮",
+    "markdown": "Markdown 渲染",
+    "plainText": "纯文本",
+    "short": {
+      "auto": "自动",
+      "code": "代码",
+      "markdown": "MD",
+      "plainText": "原文"
+    }
+  },
+  "textPreviewLabel": "格式化文本预览",
   "title": {
     "files": "{{count}} 个项目",
     "image": "图片预览",

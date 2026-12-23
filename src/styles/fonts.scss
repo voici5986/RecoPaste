@@ -1,0 +1,65 @@
+@font-face {
+  font-display: swap;
+  font-family: "RecoPaste Maple";
+  font-style: normal;
+  font-weight: 100 800;
+  src: url("/fonts/maple/MapleMonoNL-VF.ttf") format("truetype");
+}
+
+@font-face {
+  font-display: swap;
+  font-family: "RecoPaste MiSans";
+  font-style: normal;
+  font-weight: 150 700;
+  src: url("/fonts/misans/MiSansVF.ttf") format("truetype");
+  unicode-range:
+    U+00A0,
+    U+2E80-2EFF,
+    U+2F00-2FDF,
+    U+3000-303F,
+    U+3040-30FF,
+    U+3100-312F,
+    U+31A0-31BF,
+    U+31C0-31EF,
+    U+3200-33FF,
+    U+3400-4DBF,
+    U+4E00-9FFF,
+    U+2000-206F,
+    U+F900-FAFF,
+    U+FE30-FE4F,
+    U+FF00-FFEF,
+    U+20000-2EBEF;
+}
+
+@font-face {
+  font-display: swap;
+  font-family: "RecoPaste Noto Sans";
+  font-style: normal;
+  font-weight: 100 900;
+  src: url("/fonts/noto/NotoSans-VF.ttf") format("truetype");
+}
+
+@font-face {
+  font-display: swap;
+  font-family: "RecoPaste Sarabun";
+  font-style: normal;
+  font-weight: 400;
+  src: url("/fonts/sarabun/Sarabun-Regular.ttf") format("truetype");
+  unicode-range: U+0E00-0E7F;
+}
+
+:root {
+  --app-font-family: "RecoPaste MiSans", "RecoPaste Maple", "RecoPaste Sarabun", "RecoPaste Noto Sans", "Segoe UI", "Microsoft YaHei UI", "Leelawadee UI", "Nirmala UI", "Segoe UI Symbol", "Segoe UI Emoji", sans-serif;
+}
+
+.preview-text {
+  font-family: var(--app-font-family);
+  font-weight: 400;
+  font-feature-settings:
+    "liga" 0,
+    "clig" 0,
+    "calt" 0;
+  font-synthesis: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

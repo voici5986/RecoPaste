@@ -5,4 +5,5 @@ import { proxy } from "valtio";
  */
 export const clipboardWindowState = proxy({
   pinned: false,
+  savedClipsOpen: false,
 });

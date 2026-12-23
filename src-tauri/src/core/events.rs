@@ -13,10 +13,14 @@ pub const CONTEXT_MENU_SHOW_EVENT: &str = "context-menu://show";
 pub const CONTEXT_SUBMENU_SHOW_EVENT: &str = "context-submenu://show";
 #[cfg(target_os = "windows")]
 pub const KEYBOARD_NAV_EVENT: &str = "keyboard://nav";
+#[cfg(target_os = "windows")]
+pub const QUICK_PASTE_OPEN_EVENT: &str = "keyboard://quick-paste";
 /// 偏好页收到后切到目标设置项所在分类并滚动高亮。
 pub const PREFERENCE_HIGHLIGHT_SETTING_EVENT: &str = "preference://highlight-setting";
+pub const PREVIEW_POINTER_EVENT: &str = "preview://pointer";
 pub const PREVIEW_UPDATED_EVENT: &str = "preview://updated";
 pub const SETTINGS_UPDATED_EVENT: &str = "settings://updated";
+pub const SAVED_CLIPS_UPDATED_EVENT: &str = "saved-clips://updated";
 pub const SHORTCUT_CONFLICT_EVENT: &str = "shortcut://conflict";
 pub const WINDOW_BEFORE_DESTROY_EVENT: &str = "window://before-destroy";
 /// 完整生命周期阶段，与只表达布尔可见性的 visibility 事件并存。

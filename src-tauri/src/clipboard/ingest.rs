@@ -23,15 +23,49 @@ use crate::settings::{Capture, CaptureKind, Sensitive};
 /// 列表渲染用摘要的最大字符数（按 Unicode 标量计，不是字节）。
 /// 超过此长度的文本会被截断，前端列表只渲染摘要，预览/写回时再读完整 `content`。
 pub const SUMMARY_MAX_CHARS: usize = 256;
+pub(crate) const VISIBLE_WHITESPACE_MAX_CHARS: usize = 256;
 
-/// 从纯文本生成列表摘要：trim 后按 [`SUMMARY_MAX_CHARS`] 字符截断。
-/// 输入空串返回 `None`。HTML/RTF 也用这个，输入是 OS 同时提供的纯文本，不解析富文本。
+/// 从纯文本生成列表摘要。普通文本去掉边缘空白；纯空白文本转成可见符号。
+/// 两种摘要都按 [`SUMMARY_MAX_CHARS`] 字符截断，空串返回 `None`。
 fn make_summary(plain: &str) -> Option<String> {
-    let trimmed = plain.trim();
-    if trimmed.is_empty() {
+    if plain.is_empty() {
         return None;
     }
+
+    if plain.chars().all(char::is_whitespace) {
+        return Some(visible_whitespace_symbols(plain, SUMMARY_MAX_CHARS));
+    }
+
+    let trimmed = plain.trim();
     Some(trimmed.chars().take(SUMMARY_MAX_CHARS).collect())
+}
+
+/// 把纯空白转换为可见符号，供列表摘要和预览展示，不用于保存原文或写回剪贴板。
+pub(crate) fn visible_whitespace_symbols(text: &str, max_chars: usize) -> String {
+    let max_chars = max_chars.min(VISIBLE_WHITESPACE_MAX_CHARS);
+    if max_chars == 0 {
+        return String::new();
+    }
+
+    let mut chars = text.chars();
+    let mut symbols = String::with_capacity(text.len().min(max_chars));
+    for character in chars.by_ref().take(max_chars) {
+        symbols.push(match character {
+            ' ' => '␠',
+            '\t' => '⇥',
+            '\r' => '␍',
+            '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}' => '↵',
+            '\u{00a0}' => '⍽',
+            _ => '␣',
+        });
+    }
+
+    if chars.next().is_some() {
+        symbols.pop();
+        symbols.push('…');
+    }
+
+    symbols
 }
 
 /// 当前平台标记。非 Windows target 在 crate 入口处被拒绝编译。
@@ -65,14 +99,14 @@ fn files_to_content(files: &[String]) -> String {
 /// - plain：被顺序选中时，`content` = 纯文本，`sub_kind` = url/email/color/path 识别，
 ///   `search_text` 与 content 同串（统一由 FTS 索引 search_text）。
 ///
-/// 一律以 trim 后的纯文本作为「是否有可展示内容」的判据：纯文本为空就直接 `None`，
-/// 不管 HTML/RTF 源是否存在（只有样式/空白节点的源对用户没意义，列表也渲染不出来）。
+/// 仅空串视为没有纯文本；非空原文完整进入内容、搜索文本和字节数计算。
+/// HTML/RTF 仍要求 OS 同时提供非空纯文本回退，避免只有富文本源的记录无法正确展示。
 fn draft_from_text(text: &TextPayload, capture: &Capture, plain_only: bool) -> Option<Draft> {
     if !capture.text && !capture.html && !capture.rtf {
         return None;
     }
 
-    let plain = text.text.trim();
+    let plain = text.text.as_str();
     if plain.is_empty() {
         return None;
     }
@@ -153,7 +187,7 @@ fn draft_plain_text(plain: &str, plain_search: Option<String>, summary: Option<S
 }
 
 fn non_empty(value: &Option<String>) -> Option<&String> {
-    value.as_ref().filter(|s| !s.trim().is_empty())
+    value.as_ref().filter(|s| !s.is_empty())
 }
 
 /// 文本 size 统一按最终入库内容的 UTF-8 字节数计算。
@@ -381,6 +415,37 @@ mod tests {
     }
 
     #[test]
+    fn non_empty_rich_text_source_and_whitespace_plain_fallback_are_preserved() {
+        let (_d, s) = store();
+        let plain = " \t\r\n";
+        let html = " \t\r\n";
+        let item = build_item(&s, &text_payload(plain, Some(html), None))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(item.sub_kind, Some(ClipboardSubKind::Html));
+        assert_eq!(item.content, html);
+        assert_eq!(item.search_text.as_deref(), Some(plain));
+        assert_eq!(item.summary.as_deref(), Some("␠⇥␍↵"));
+    }
+
+    #[test]
+    fn non_empty_rtf_source_and_whitespace_plain_fallback_are_preserved() {
+        let (_d, s) = store();
+        let plain = " \t\r\n";
+        let rtf = " \t\r\n";
+        let item = build_item(&s, &text_payload(plain, None, Some(rtf)))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(item.sub_kind, Some(ClipboardSubKind::Rtf));
+        assert_eq!(item.content, rtf);
+        assert_eq!(item.search_text.as_deref(), Some(plain));
+        assert_eq!(item.content_hash, content_hash(ClipboardKind::Text, rtf));
+        assert_eq!(item.size, Some(rtf.len() as i64));
+    }
+
+    #[test]
     fn plain_only_stores_html_payload_as_plain_text() {
         let (_d, s) = store();
         let item = build_item_with_settings(
@@ -406,6 +471,87 @@ mod tests {
         let (_d, s) = store();
         let item = build_item(&s, &text_payload("", Some("<p>only html</p>"), None)).unwrap();
         assert!(item.is_none());
+    }
+
+    #[test]
+    fn plain_text_preserves_whitespace_for_storage_search_hash_and_size() {
+        let (_d, s) = store();
+        let original = " \t你好\r\n\u{2003} ";
+        let item = build_item(&s, &text_payload(original, None, None))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(item.content, original);
+        assert_eq!(item.search_text.as_deref(), Some(original));
+        assert_eq!(
+            item.content_hash,
+            content_hash(ClipboardKind::Text, original)
+        );
+        assert_eq!(item.size, Some(original.len() as i64));
+    }
+
+    #[test]
+    fn whitespace_only_text_gets_a_bounded_visible_summary() {
+        let (_d, s) = store();
+        let item = build_item(&s, &text_payload(" \t\r\n\u{2003}", None, None))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(item.content, " \t\r\n\u{2003}");
+        assert_eq!(item.summary.as_deref(), Some("␠⇥␍↵␣"));
+
+        let long_whitespace = " ".repeat(SUMMARY_MAX_CHARS + 20);
+        let item = build_item(&s, &text_payload(&long_whitespace, None, None))
+            .unwrap()
+            .unwrap();
+        let summary = item.summary.unwrap();
+        assert_eq!(summary.chars().count(), SUMMARY_MAX_CHARS);
+        assert!(summary.ends_with('…'));
+    }
+
+    #[test]
+    fn visible_whitespace_symbols_handles_truncation_boundaries() {
+        assert_eq!(visible_whitespace_symbols("  ", 0), "");
+        assert_eq!(visible_whitespace_symbols(" ", 1), "␠");
+        assert_eq!(visible_whitespace_symbols("  ", 1), "…");
+        assert_eq!(visible_whitespace_symbols("  ", 2), "␠␠");
+        assert_eq!(visible_whitespace_symbols("  ", 3), "␠␠");
+
+        let long_whitespace = " ".repeat(VISIBLE_WHITESPACE_MAX_CHARS + 1);
+        let visible = visible_whitespace_symbols(&long_whitespace, usize::MAX);
+        assert_eq!(visible.chars().count(), VISIBLE_WHITESPACE_MAX_CHARS);
+        assert!(visible.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn whitespace_text_roundtrips_and_distinct_whitespace_does_not_deduplicate() {
+        let pool = crate::db::test_support::memory_pool().await;
+        let (_d, s) = store();
+        let first_text = " \t\r\n\u{2003}";
+        let second_text = "\t \r\n\u{2003}";
+        let first = build_item(&s, &text_payload(first_text, None, None))
+            .unwrap()
+            .unwrap();
+        let second = build_item(&s, &text_payload(second_text, None, None))
+            .unwrap()
+            .unwrap();
+
+        assert_ne!(first.content_hash, second.content_hash);
+        crate::db::items::upsert_item(&pool, &first).await.unwrap();
+        crate::db::items::upsert_item(&pool, &second).await.unwrap();
+
+        let stored = crate::db::items::find_item_by_content_hash(&pool, &first.content_hash)
+            .await
+            .unwrap()
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clipboard_items")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(stored.content, first_text);
+        assert_eq!(stored.search_text.as_deref(), Some(first_text));
+        assert_eq!(count, 2);
     }
 
     #[test]
@@ -874,11 +1020,17 @@ mod tests {
     }
 
     #[test]
-    fn blank_text_yields_none() {
+    fn empty_text_yields_none_but_whitespace_text_is_kept() {
         let (_d, s) = store();
-        assert!(build_item(&s, &text_payload("  \n\t", None, None))
+        assert!(build_item(&s, &text_payload("", None, None))
             .unwrap()
             .is_none());
+
+        let whitespace = "  \n\t";
+        let item = build_item(&s, &text_payload(whitespace, None, None))
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.content, whitespace);
     }
 
     // ---- 测试辅助 ----

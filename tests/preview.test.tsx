@@ -32,6 +32,7 @@ vi.mock("@/commands", () => {
   return {
     getClipboardPreviewPayload: vi.fn(),
     getClipboardPreviewState: vi.fn(),
+    setClipboardPreviewPanelHeight: vi.fn(),
   };
 });
 
@@ -87,15 +88,19 @@ vi.mock("@/utils/log", () => {
 });
 
 vi.mock("@/pages/Preview/components/PreviewContent", () => {
-  const PreviewContent: FC<{ payload: ClipboardPreviewPayload | null }> = (
-    props,
-  ) => {
+  const PreviewContent: FC<{
+    payload: ClipboardPreviewPayload | null;
+  }> = (props) => {
     const { payload } = props;
 
     return createElement("div", null, payload?.text ?? "loading");
   };
 
-  return { PreviewContent, PreviewHeader: () => null };
+  return {
+    PreviewContent,
+    PreviewHeader: () => null,
+    PreviewTextMeasure: () => null,
+  };
 });
 
 vi.mock("@/pages/Preview/components/PreviewContentTransition", () => {
@@ -110,7 +115,10 @@ vi.mock("@/pages/Preview/components/PreviewContentTransition", () => {
 
 vi.mock("@/pages/Preview/measurement", () => {
   return {
-    useMeasuredPanelSize: () => ({ height: 160, width: 320 }),
+    useMeasuredPanelSize: () => ({
+      ref: () => {},
+      size: { height: 160, width: 320 },
+    }),
   };
 });
 
@@ -193,6 +201,9 @@ beforeEach(async () => {
     return initialState.promise;
   });
   getClipboardPreviewPayload.mockReset().mockResolvedValue(previewPayload);
+  vi.mocked(commands.setClipboardPreviewPanelHeight)
+    .mockReset()
+    .mockResolvedValue();
   container = document.createElement("div");
   root = createRoot(container);
 
@@ -280,6 +291,41 @@ test("同一条记录的位置更新不会重新读取预览内容", async () =>
   });
 
   expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pendingPayload.resolve(previewPayload);
+  });
+});
+
+test("上报当前请求的实测高度，移动锚点和退出动画不重复上报", async () => {
+  await emitPreviewUpdated(previewState);
+  expect(commands.setClipboardPreviewPanelHeight).toHaveBeenCalledWith(
+    2,
+    1,
+    160,
+  );
+  await emitPreviewUpdated({
+    ...previewState,
+    layout: {
+      ...previewState.layout,
+      sourceRect: { ...previewState.layout.sourceRect, top: 144 },
+    },
+  });
+  await emitPreviewUpdated(null);
+  expect(commands.setClipboardPreviewPanelHeight).toHaveBeenCalledTimes(1);
+});
+
+test("payload 加载期间先上报空状态命中高度", async () => {
+  const pendingPayload = deferred<ClipboardPreviewPayload | null>();
+  getClipboardPreviewPayload.mockReturnValue(pendingPayload.promise);
+
+  await emitPreviewUpdated(previewState);
+
+  expect(commands.setClipboardPreviewPanelHeight).toHaveBeenCalledWith(
+    2,
+    1,
+    160,
+  );
 
   await act(async () => {
     pendingPayload.resolve(previewPayload);
@@ -446,4 +492,16 @@ test("收到 WINDOW_BEFORE_DESTROY 后丢弃旧 initial state 请求", async () 
 
   expect(container.querySelector('[data-preview-state="open"]')).toBeNull();
   expect(container.textContent).toBe("");
+});
+
+test("空文本在隐藏测量层和可见面板都渲染空状态", async () => {
+  getClipboardPreviewPayload.mockResolvedValue({ ...previewPayload, text: "" });
+  await emitPreviewUpdated(previewState);
+  expect(
+    container.querySelector('[aria-hidden="true"].invisible')
+      ?.firstElementChild,
+  ).toBeTruthy();
+  expect(
+    container.querySelector('[data-preview-state="open"]')?.textContent,
+  ).toBe("");
 });

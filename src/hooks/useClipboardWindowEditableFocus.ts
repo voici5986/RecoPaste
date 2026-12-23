@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { setClipboardWindowEditing } from "@/commands";
+import { clipboardWindowState } from "@/stores/clipboardWindow";
 import { isWinClipboardWindow } from "@/utils/is";
 
 const EDITABLE_BLUR_RESTORE_DELAY_MS = 80;
@@ -14,10 +15,19 @@ export const prepareClipboardWindowEditableFocus = async () => {
  * Windows 剪贴板窗口输入控件激活期间临时允许窗口聚焦，编辑结束后恢复不可聚焦。
  */
 export const useClipboardWindowEditableFocus = () => {
+  const editingRef = useRef(false);
+
+  /**
+   * 直接卸载聚焦的面板可能没有 focusout，需要同步清除本地状态和原生编辑状态。
+   */
+  const finishEditing = useCallback(() => {
+    editingRef.current = false;
+    void setClipboardWindowEditing(false);
+  }, []);
+
   useEffect(() => {
     if (!isWinClipboardWindow()) return;
 
-    let editing = false;
     let restoreTimer = 0;
 
     const clearRestoreTimer = () => {
@@ -28,9 +38,13 @@ export const useClipboardWindowEditableFocus = () => {
     };
 
     const setEditing = async (nextEditing: boolean) => {
-      if (editing === nextEditing) return;
+      if (
+        editingRef.current === nextEditing &&
+        (!nextEditing || document.hasFocus())
+      )
+        return;
 
-      editing = nextEditing;
+      editingRef.current = nextEditing;
       await setClipboardWindowEditing(nextEditing);
     };
 
@@ -47,6 +61,13 @@ export const useClipboardWindowEditableFocus = () => {
 
     const handlePointerDown = (event: PointerEvent) => {
       const target = findEditableElement(event.target);
+      if (
+        clipboardWindowState.savedClipsOpen &&
+        !target &&
+        !document.hasFocus()
+      ) {
+        void setEditing(true);
+      }
       if (!target) return;
 
       void activateEditableTarget(target);
@@ -65,6 +86,7 @@ export const useClipboardWindowEditableFocus = () => {
 
       restoreTimer = window.setTimeout(() => {
         restoreTimer = 0;
+        if (clipboardWindowState.savedClipsOpen) return;
         if (findEditableElement(document.activeElement)) return;
 
         void setEditing(false);
@@ -91,9 +113,11 @@ export const useClipboardWindowEditableFocus = () => {
       window.removeEventListener("focusout", scheduleRestore, true);
       window.removeEventListener("blur", scheduleRestore);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
-      void setClipboardWindowEditing(false);
+      finishEditing();
     };
-  }, []);
+  }, [finishEditing]);
+
+  return finishEditing;
 };
 
 function findEditableElement(target: EventTarget | null): HTMLElement | null {

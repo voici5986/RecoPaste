@@ -17,12 +17,12 @@ let root: ReturnType<typeof createRoot>;
 let result: ReturnType<typeof useClipboardItems>;
 let rows: ClipboardItem[];
 
-function Probe(props: { paused: boolean; keyword: string }) {
+function Probe(props: { keyword: string; paused: boolean }) {
   result = useClipboardItems({ keyword: props.keyword }, props.paused);
   return null;
 }
 
-async function render(paused = false, keyword = "") {
+async function render(keyword = "", paused = false) {
   await act(async () => {
     root.render(createElement(Probe, { keyword, paused }));
   });
@@ -56,15 +56,62 @@ afterEach(async () => {
   });
 });
 
-test("隐藏期清空后恢复为空列表", async () => {
-  await render(true);
+test("当前范围刷新后可更新为空列表", async () => {
   rows = [];
-  result.reload();
-  expect(list).toHaveBeenCalledTimes(1);
-  await render();
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
+
   expect(result.total).toBe(0);
   expect(result.getItem(0)).toBeNull();
   expect(result.loadingMore).toBe(false);
+});
+
+test("paused 时不查询且恢复后只补查一次", async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  list.mockClear();
+  root = createRoot(document.createElement("div"));
+
+  await render("", true);
+  expect(list).not.toHaveBeenCalled();
+
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
+  expect(list).not.toHaveBeenCalled();
+
+  await render();
+  expect(list).not.toHaveBeenCalled();
+  expect(result.hasPendingRefresh).toBe(true);
+
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(result.total).toBe(300);
+});
+
+test("当前范围刷新完成前保留缓存，成功后替换为最新内容", async () => {
+  const latest = deferred<ClipboardItemPage>();
+  rows[0] = { ...rows[0], id: "latest" };
+  list.mockReturnValueOnce(latest.promise);
+
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
+
+  expect(result.getItem(0)?.id).toBe("0");
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: true, offset: 0 }),
+  );
+
+  await act(async () => {
+    latest.resolve(page(0, 60));
+  });
+
+  expect(result.getItem(0)?.id).toBe("latest");
 });
 
 test("初始与过滤变化精确计数，滚动范围复用总数缓存", async () => {
@@ -81,22 +128,38 @@ test("初始与过滤变化精确计数，滚动范围复用总数缓存", async
   );
   expect(result.total).toBe(300);
 
-  await render(false, "new filter");
+  await render("new filter");
   expect(list).toHaveBeenLastCalledWith(
     expect.objectContaining({ includeTotal: true, keyword: "new filter" }),
   );
 });
 
+test("过滤结果未加载完成前不标记当前查询为可执行", async () => {
+  const pending = deferred<ClipboardItemPage>();
+  list.mockReturnValueOnce(pending.promise);
+
+  await render("pending search");
+
+  expect(result.queryReady).toBe(false);
+
+  await act(async () => {
+    pending.resolve(page());
+  });
+
+  expect(result.queryReady).toBe(true);
+});
+
 test("过滤变化的首页不受旧过滤总数限制", async () => {
   rows = rows.slice(0, 5);
-  await render(true);
-  await render();
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
   expect(result.total).toBe(5);
 
   rows = Array.from({ length: 300 }, (_, index) => {
     return { id: `next-${index}`, isPinned: false } as ClipboardItem;
   });
-  await render(false, "expanded filter");
+  await render("expanded filter");
 
   expect(list).toHaveBeenLastCalledWith(
     expect.objectContaining({ includeTotal: true, limit: 30, offset: 0 }),
@@ -119,6 +182,23 @@ test("精确总数失效后下一次范围请求会刷新总数", async () => {
 
   expect(list).toHaveBeenCalledWith(
     expect.objectContaining({ includeTotal: true, offset: 30 }),
+  );
+  expect(result.total).toBe(250);
+  expect(result.totalValid).toBe(true);
+});
+
+test("总数已失效时不刷新总数的当前范围重拉仍会精确计数", async () => {
+  rows = rows.slice(0, 250);
+  await act(async () => {
+    result.invalidateTotal();
+  });
+
+  await act(async () => {
+    result.reloadCurrentRange(false);
+  });
+
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: true, offset: 0 }),
   );
   expect(result.total).toBe(250);
   expect(result.totalValid).toBe(true);
@@ -170,23 +250,21 @@ test("导入后旧范围越界时补拉新首页", async () => {
   await act(async () => {
     result.loadRange(240, 250);
   });
-  await render(true);
   rows = rows.slice(50, 55);
-  await render();
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
   expect(result.total).toBe(5);
   expect(result.getItem(0)?.id).toBe("50");
   expect(result.getItem(240)).toBeNull();
 });
 
-test("快速显隐与隐藏期筛选变化只接受最新结果", async () => {
+test("快速过滤变化只接受最新结果", async () => {
   const old = deferred<ClipboardItemPage>();
-  await render(true);
   list.mockReturnValueOnce(old.promise);
-  await render();
-  await render(true, "a");
-  await render(true, "b");
+  await render("a");
   rows = rows.slice(10, 12);
-  await render(false, "b");
+  await render("b");
   expect(list).toHaveBeenLastCalledWith(
     expect.objectContaining({ keyword: "b" }),
   );
@@ -217,6 +295,171 @@ test("同一查询的重叠范围乱序返回不会回退总数和内容", async
   expect(result.total).toBe(299);
   expect(result.getItem(90)?.id).toBe("91");
 });
+
+test("并发分页成功不会掩盖另一个范围的失败", async () => {
+  const successfulRange = deferred<ClipboardItemPage>();
+  list
+    .mockRejectedValueOnce(new Error("range query failed"))
+    .mockReturnValueOnce(successfulRange.promise);
+
+  await act(async () => {
+    result.loadRange(60, 70);
+    result.loadRange(120, 130);
+  });
+
+  await act(async () => {
+    successfulRange.resolve(page(90, 90));
+  });
+
+  expect(result.cacheValid).toBe(true);
+  expect(result.fetchFailureVersion).toBe(1);
+  expect(result.hasFetchFailure).toBe(true);
+});
+
+test("重试失败分页会保留已成功范围并恢复失败范围", async () => {
+  const successfulRange = deferred<ClipboardItemPage>();
+  list
+    .mockRejectedValueOnce(new Error("range query failed"))
+    .mockReturnValueOnce(successfulRange.promise);
+
+  await act(async () => {
+    result.loadRange(60, 70);
+    result.loadRange(120, 130);
+  });
+  await act(async () => {
+    successfulRange.resolve(page(90, 90));
+  });
+
+  const beforeRetry = list.mock.calls.length;
+  await act(async () => {
+    result.retryFailedRanges();
+  });
+
+  expect(list.mock.calls.length).toBe(beforeRetry + 1);
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: false, limit: 90, offset: 30 }),
+  );
+  expect(result.hasFetchFailure).toBe(false);
+  expect(result.fetchFailureVersion).toBe(1);
+});
+
+test("失效并重新加载时清除过期的失败范围", async () => {
+  list.mockRejectedValueOnce(new Error("range query failed"));
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+  expect(result.hasFetchFailure).toBe(true);
+
+  const callsBeforeInvalidate = list.mock.calls.length;
+  await act(async () => {
+    result.invalidateItems();
+    result.retryFailedRanges();
+  });
+  expect(result.hasFetchFailure).toBe(false);
+  expect(list).toHaveBeenCalledTimes(callsBeforeInvalidate);
+
+  list.mockRejectedValueOnce(new Error("reload query failed"));
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  expect(result.hasFetchFailure).toBe(true);
+  expect(result.fetchFailureVersion).toBe(2);
+});
+
+test("自动重试失败不会吞掉后续独立请求失败", async () => {
+  list
+    .mockRejectedValueOnce(new Error("initial range failure"))
+    .mockRejectedValueOnce(new Error("automatic retry failure"))
+    .mockRejectedValueOnce(new Error("independent range failure"));
+
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+  expect(result.nonRetryFailureVersion).toBe(1);
+
+  await act(async () => {
+    result.retryFailedRanges();
+  });
+  expect(result.fetchFailureVersion).toBe(2);
+  expect(result.nonRetryFailureVersion).toBe(1);
+
+  await act(async () => {
+    result.loadRange(120, 130);
+  });
+  expect(result.nonRetryFailureVersion).toBe(2);
+});
+
+test.each([
+  ["按请求顺序", false],
+  ["逆请求顺序", true],
+])(
+  "缓存失效后并发重试多个失败范围不会互相覆盖（%s）",
+  async (_, reverseOrder) => {
+    list.mockClear();
+    await act(async () => {
+      result.invalidateItems();
+    });
+    list
+      .mockRejectedValueOnce(new Error("first range failure"))
+      .mockRejectedValueOnce(new Error("second range failure"));
+
+    await act(async () => {
+      result.loadRange(60, 70);
+      result.loadRange(120, 130);
+    });
+    expect(result.cacheValid).toBe(false);
+    expect(result.hasFetchFailure).toBe(true);
+
+    const firstRetry = deferred<ClipboardItemPage>();
+    const secondRetry = deferred<ClipboardItemPage>();
+    const callsBeforeRetry = list.mock.calls.length;
+    list
+      .mockReturnValueOnce(firstRetry.promise)
+      .mockReturnValueOnce(secondRetry.promise);
+    await act(async () => {
+      result.retryFailedRanges();
+    });
+    expect(list).toHaveBeenCalledTimes(callsBeforeRetry + 2);
+
+    const firstResponse = {
+      hasMore: true,
+      list: rows.slice(30, 120),
+      total: null,
+    };
+    const secondResponse = {
+      hasMore: true,
+      list: rows.slice(90, 180),
+      total: null,
+    };
+    const responses = reverseOrder
+      ? ([
+          [secondRetry, secondResponse],
+          [firstRetry, firstResponse],
+        ] as const)
+      : ([
+          [firstRetry, firstResponse],
+          [secondRetry, secondResponse],
+        ] as const);
+
+    for (const [pending, response] of responses) {
+      await act(async () => {
+        pending.resolve(response);
+      });
+    }
+
+    expect(result.hasFetchFailure).toBe(false);
+    expect(result.cacheValid).toBe(true);
+    expect(result.getItem(35)?.id).toBe("35");
+    expect(result.getItem(150)?.id).toBe("150");
+
+    const callsAfterRetries = list.mock.calls.length;
+    await act(async () => {
+      result.loadRange(60, 70);
+      result.loadRange(120, 130);
+    });
+    expect(list).toHaveBeenCalledTimes(callsAfterRetries);
+  },
+);
 
 test("连续删除使用最新索引并忽略首次回填", async () => {
   const old = deferred<ClipboardItemPage>();
@@ -303,8 +546,9 @@ test("跨页置顶在深页恢复与删除后保持完整", async () => {
   await act(async () => {
     result.loadRange(240, 250);
   });
-  await render(true);
-  await render();
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
   expect(countLeadingPinnedItems(result.getItem)).toBe(32);
   rows.splice(10, 1);
   await act(async () => {

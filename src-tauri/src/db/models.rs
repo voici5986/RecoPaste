@@ -11,6 +11,28 @@ pub enum ClipboardKind {
     Files,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[sqlx(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
+pub enum SavedClipFormat {
+    PlainText,
+    Markdown,
+    Code,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedClip {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    pub format: SavedClipFormat,
+    pub language: Option<String>,
+    pub is_sensitive: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(rename_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
@@ -47,7 +69,7 @@ pub struct ClipboardItem {
     /// 去重指纹：`blake3(kind:content)`，由 `db::items::content_hash` 计算并在入库前比对。
     pub content_hash: String,
     pub search_text: Option<String>,
-    /// 列表渲染用的纯文本摘要（最多 512 字符）。HTML/RTF 也只存纯文本截断
+    /// 列表渲染用的纯文本摘要（最多 256 字符）。HTML/RTF 也只存纯文本截断
     /// （来源是 OS 同时提供的纯文本，不解析富文本）；Image/Files 为 `None`。
     /// 完整内容仍在 `content`，预览/写回时再读。
     pub summary: Option<String>,
@@ -196,18 +218,6 @@ pub struct ClipboardGroup {
     pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum ClipboardItemSort {
-    #[serde(rename = "createdAtDesc")]
-    CreatedAt,
-    #[default]
-    #[serde(rename = "updatedAtDesc")]
-    UpdatedAt,
-    #[serde(rename = "useCountDesc")]
-    UseCount,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClipboardItemQuery {
@@ -219,7 +229,6 @@ pub struct ClipboardItemQuery {
     /// 显式设置时覆盖 `kind` / `favorite`；为 None 时走显式字段（保留给单测）。
     pub group: Option<ClipboardGroupFilter>,
     pub keyword: Option<String>,
-    pub sort: ClipboardItemSort,
     pub limit: i64,
     pub offset: i64,
     /// 是否返回过滤后的精确总数；旧调用未传时保持原有精确计数行为。
@@ -246,7 +255,6 @@ impl Default for ClipboardItemQuery {
             pinned: None,
             group: None,
             keyword: None,
-            sort: ClipboardItemSort::UpdatedAt,
             limit: 20,
             offset: 0,
             include_total: true,

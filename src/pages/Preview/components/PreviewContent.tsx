@@ -8,22 +8,52 @@ import type {
   ClipboardPreviewPayload,
 } from "@/commands";
 import AssetImage from "@/components/AssetImage";
+import RenderedTextPreview from "@/components/RenderedTextPreview";
 import VirtuosoScroller, {
   type VirtuosoScrollerChildrenProps,
 } from "@/components/VirtuosoScroller";
+import type { SavedClipFormat } from "@/types/savedClip";
 import { cn } from "@/utils/cn";
-import { PREVIEW_TEXT_SOFT_WRAP_CHARS } from "../constants";
+import {
+  detectTextPreviewMode,
+  MAX_RENDERED_PREVIEW_CHARS,
+  type TextPreviewSelection,
+} from "@/utils/textPreviewMode";
+import {
+  PREVIEW_PANEL_BORDER_TOTAL,
+  PREVIEW_PANEL_HEADER_HEIGHT,
+  PREVIEW_PANEL_MAX_HEIGHT,
+  PREVIEW_TEXT_FONT_SIZE,
+  PREVIEW_TEXT_LINE_HEIGHT,
+  PREVIEW_TEXT_VERTICAL_PADDING,
+} from "../constants";
+import { buildTextPreviewRows } from "../textRows";
 
 export interface PreviewContentProps {
   payload: ClipboardPreviewPayload | null;
+  textMode?: TextPreviewSelection;
 }
 
 export interface PreviewHeaderProps {
   payload: ClipboardPreviewPayload | null;
+  textMode?: TextPreviewSelection;
+  onTextModeChange?: (mode: TextPreviewSelection) => void;
+  showTextModeControls?: boolean;
 }
 
 interface PayloadViewerProps {
   payload: ClipboardPreviewPayload;
+  textMode?: TextPreviewSelection;
+}
+
+interface TextRowProps {
+  row: string;
+}
+
+interface TextMeasureProps {
+  text: string;
+  textMode?: TextPreviewSelection;
+  canRender?: boolean;
 }
 
 interface FilePreviewRowProps {
@@ -44,7 +74,12 @@ const FILES_VIRTUOSO_COMPONENTS = {
  * Content Viewer 顶部元信息区。
  */
 const PreviewHeaderComponent: FC<PreviewHeaderProps> = (props) => {
-  const { payload } = props;
+  const {
+    payload,
+    textMode = "auto",
+    onTextModeChange,
+    showTextModeControls = false,
+  } = props;
   const { t } = useTranslation(["preview", "clipboard"]);
   const title = payload ? previewTitle(t, payload) : t("title.loading");
   const meta = payload ? previewMeta(t, payload) : t("meta.contentViewer");
@@ -58,11 +93,20 @@ const PreviewHeaderComponent: FC<PreviewHeaderProps> = (props) => {
         <div className="text-ant-secondary truncate text-xs">{meta}</div>
       </div>
 
-      {payload && (
-        <span className="rounded-1 bg-ant-fill-secondary text-ant-secondary shrink-0 px-2 py-0.5 text-xs">
-          {typeLabel}
-        </span>
-      )}
+      <div className="flex shrink-0 items-center gap-1">
+        {showTextModeControls &&
+        payload?.kind === "text" &&
+        payload.subKind === null &&
+        payload.text &&
+        payload.text.length <= MAX_RENDERED_PREVIEW_CHARS ? (
+          <TextModeControls mode={textMode} onChange={onTextModeChange} />
+        ) : null}
+        {payload && (
+          <span className="rounded-1 bg-ant-fill-secondary text-ant-secondary px-2 py-0.5 text-xs">
+            {typeLabel}
+          </span>
+        )}
+      </div>
     </div>
   );
 };
@@ -73,7 +117,7 @@ export const PreviewHeader = memo(PreviewHeaderComponent);
  * 按 payload kind 分发到基础 viewer。
  */
 const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
-  const { payload } = props;
+  const { payload, textMode = "auto" } = props;
   const { t } = useTranslation("preview");
 
   if (!payload) {
@@ -91,21 +135,22 @@ const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
 
   if (payload.kind === "files") return <FilesViewer payload={payload} />;
 
-  return <TextViewer payload={payload} />;
+  return <TextViewer payload={payload} textMode={textMode} />;
 };
 
 export const PreviewContent = memo(PreviewContentComponent);
 
 /**
- * 文本预览：所有文本族内容都按纯文本虚拟行展示，避免长 HTML / RTF 构造大 DOM。
+ * 文本预览：普通文本用虚拟行；纯文本 Markdown/代码按大小限制进行渲染，HTML/RTF 只展示纯文本回退。
  */
 const TextViewer: FC<PayloadViewerProps> = (props) => {
-  const { payload } = props;
+  const { payload, textMode = "auto" } = props;
   const { t } = useTranslation("preview");
   const text = payload.text ?? "";
   const rows = useMemo(() => {
     return buildTextPreviewRows(text);
   }, [text]);
+  const renderedMode = resolveRenderedTextMode(text, payload.subKind, textMode);
 
   if (text.length === 0) {
     return (
@@ -114,6 +159,14 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
           description={t("empty.text")}
           image={Empty.PRESENTED_IMAGE_SIMPLE}
         />
+      </div>
+    );
+  }
+
+  if (renderedMode) {
+    return (
+      <div className="max-h-100 min-h-0 overflow-auto px-4 py-2">
+        <RenderedTextPreview format={renderedMode} text={text} />
       </div>
     );
   }
@@ -139,15 +192,120 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
   }
 
   function renderTextRow(index: number) {
-    const row = rows[index] ?? "";
+    return <TextRow row={rows[index] ?? ""} />;
+  }
+};
 
+const TextRow: FC<TextRowProps> = (props) => {
+  const { row } = props;
+  return (
+    <div
+      className="preview-text min-h-6 px-4"
+      style={{
+        fontSize: PREVIEW_TEXT_FONT_SIZE,
+        lineHeight: `${PREVIEW_TEXT_LINE_HEIGHT}px`,
+      }}
+    >
+      {row.length === 0 ? " " : row}
+    </div>
+  );
+};
+
+const MEASURE_ROW_LIMIT = Math.ceil(
+  (PREVIEW_PANEL_MAX_HEIGHT -
+    PREVIEW_PANEL_BORDER_TOTAL -
+    PREVIEW_PANEL_HEADER_HEIGHT -
+    PREVIEW_TEXT_VERTICAL_PADDING) /
+    PREVIEW_TEXT_LINE_HEIGHT,
+);
+
+/**
+ * 复用可见行的排版。每行至少占一个行高，达到面板上限后无需测量剩余文本。
+ */
+const TextMeasure: FC<TextMeasureProps> = (props) => {
+  const { text, textMode = "auto", canRender = true } = props;
+  const renderedMode = resolveRenderedTextMode(text, null, textMode);
+
+  if (canRender && renderedMode) {
     return (
-      <div className="min-h-5.5 px-4 font-mono text-xs leading-5.5 whitespace-pre">
-        {row.length === 0 ? " " : row}
+      <div className="max-h-100 overflow-hidden px-4 py-2">
+        <RenderedTextPreview format={renderedMode} text={text} />
       </div>
     );
   }
+
+  const rows = buildTextPreviewRows(text, MEASURE_ROW_LIMIT);
+  return (
+    <div>
+      <PreviewTextPadding />
+      {rows.map((row, index) => {
+        // biome-ignore lint/suspicious/noArrayIndexKey: 静态测量行没有交互状态
+        return <TextRow key={index} row={row} />;
+      })}
+      <PreviewTextPadding />
+    </div>
+  );
 };
+
+export const PreviewTextMeasure = memo(TextMeasure);
+
+interface TextModeControlsProps {
+  mode: TextPreviewSelection;
+  onChange?: (mode: TextPreviewSelection) => void;
+}
+
+const TEXT_MODE_OPTIONS: Array<{ mode: TextPreviewSelection; key: string }> = [
+  { key: "auto", mode: "auto" },
+  { key: "plainText", mode: "plainText" },
+  { key: "markdown", mode: "markdown" },
+  { key: "code", mode: "code" },
+];
+
+const TextModeControls: FC<TextModeControlsProps> = (props) => {
+  const { mode, onChange } = props;
+  const { t } = useTranslation("preview");
+
+  return (
+    <div className="border-ant-border-secondary rounded-1 flex items-center border p-0.5">
+      {TEXT_MODE_OPTIONS.map((option) => {
+        const selected = option.mode === mode;
+        const selectMode = () => {
+          onChange?.(option.mode);
+        };
+
+        return (
+          <button
+            aria-label={t(`textMode.${option.key}`)}
+            aria-pressed={selected}
+            className={cn(
+              "rounded-0.5 border-0 px-1 py-0.5 text-xs",
+              selected
+                ? "bg-ant-fill-secondary text-ant-text"
+                : "text-ant-secondary bg-transparent",
+            )}
+            key={option.mode}
+            onClick={selectMode}
+            type="button"
+          >
+            {t(`textMode.short.${option.key}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+function resolveRenderedTextMode(
+  text: string,
+  subKind: string | null,
+  selection: TextPreviewSelection,
+): Exclude<SavedClipFormat, "plainText"> | null {
+  if (text.length > MAX_RENDERED_PREVIEW_CHARS) return null;
+  if (selection === "plainText" || subKind !== null) return null;
+
+  const mode = selection === "auto" ? detectTextPreviewMode(text) : selection;
+  return mode === "plainText" ? null : mode;
+}
 
 /**
  * 图片预览：使用原图路径渲染，缺失时降级为空状态。
@@ -241,7 +399,7 @@ const FilesViewer: FC<PayloadViewerProps> = (props) => {
 
   function renderFilesFooter() {
     return (
-      <div className="text-ant-secondary px-4 py-2 text-xs">
+      <div className="text-ant-secondary flex h-10 items-center px-4 text-xs">
         {t("file.shownCount", {
           shown: payload.files.length,
           total: payload.totalFiles,
@@ -255,7 +413,12 @@ const FilesViewer: FC<PayloadViewerProps> = (props) => {
  * 虚拟文本列表上下留白。
  */
 function PreviewTextPadding() {
-  return <div className="h-4" />;
+  return (
+    <div
+      data-preview-text-padding=""
+      style={{ height: PREVIEW_TEXT_VERTICAL_PADDING / 2 }}
+    />
+  );
 }
 
 /**
@@ -276,10 +439,9 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
 
   return (
     <div
-      className={cn(
-        "rounded-1.5 flex min-h-10 items-center gap-2 px-2 py-1.5",
-        { "opacity-50": !file.exists },
-      )}
+      className={cn("rounded-1.5 flex min-h-10 items-center gap-2 px-2 py-1", {
+        "opacity-50": !file.exists,
+      })}
       title={file.path}
     >
       {file.iconPath ? (
@@ -308,30 +470,6 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
     </div>
   );
 };
-
-/**
- * 将长文本拆成虚拟行，超长单行按固定字符数软切块。
- */
-function buildTextPreviewRows(text: string) {
-  const rows: string[] = [];
-
-  for (const line of text.split("\n")) {
-    if (line.length === 0) {
-      rows.push("");
-      continue;
-    }
-
-    for (
-      let start = 0;
-      start < line.length;
-      start += PREVIEW_TEXT_SOFT_WRAP_CHARS
-    ) {
-      rows.push(line.slice(start, start + PREVIEW_TEXT_SOFT_WRAP_CHARS));
-    }
-  }
-
-  return rows;
-}
 
 /**
  * 生成 Content Viewer 标题。

@@ -8,7 +8,9 @@ import {
   showClipboardPreview,
   updateClipboardPreviewPosition,
 } from "@/commands";
+import { TAURI_EVENT } from "@/constants/events";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
+import { useTauriListen } from "@/hooks/useTauriListen";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { settingsState } from "@/stores/settings";
 import { windowLifecycleState } from "@/stores/windowLifecycle";
@@ -50,6 +52,12 @@ interface ShownPreviewIdentity {
   sessionId: number;
 }
 
+interface PreviewPointerPayload {
+  inside: boolean;
+  requestId: number;
+  sessionId: number;
+}
+
 /**
  * 管理剪贴板预览的 hover / keyboard 生命周期和窗口隐藏兜底。
  */
@@ -64,6 +72,8 @@ export function useClipboardPreviewController(
   );
   const hoverTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
+  const pointerInPanelRef = useRef(false);
+  const pendingPanelPointerRef = useRef<PreviewPointerPayload | null>(null);
   const previewSessionRef = useRef<PreviewSession | null>(null);
   const previewShownRef = useRef<ShownPreviewIdentity | null>(null);
   const previewSessionGenerationRef = useRef(0);
@@ -99,6 +109,10 @@ export function useClipboardPreviewController(
     }
 
     previewSessionRef.current = session;
+    if (session?.itemId !== previousSession?.itemId) {
+      pointerInPanelRef.current = false;
+      pendingPanelPointerRef.current = null;
+    }
     setPreviewSession(session);
   }, []);
 
@@ -223,6 +237,7 @@ export function useClipboardPreviewController(
 
     const pointerY = event.clientY;
 
+    pointerInPanelRef.current = false;
     onHoverSelect(item.id);
 
     if (previewSessionRef.current?.itemId !== item.id) {
@@ -470,6 +485,9 @@ export function useClipboardPreviewController(
         requestId: state.requestId,
         sessionId: state.sessionId,
       };
+      const pendingPointer = pendingPanelPointerRef.current;
+      pendingPanelPointerRef.current = null;
+      if (pendingPointer) applyPreviewPointer(pendingPointer);
       requestPreviewMoveFrame();
     } catch (error) {
       if (requestId === previewOpenRequestIdRef.current) {
@@ -509,13 +527,61 @@ export function useClipboardPreviewController(
     cancelHoverPreview();
     cancelHoverHide();
 
-    if (previewSessionRef.current?.trigger !== "hover") return;
+    if (
+      previewSessionRef.current?.trigger !== "hover" ||
+      pointerInPanelRef.current
+    )
+      return;
 
     hoverHideTimerRef.current = window.setTimeout(() => {
       hoverHideTimerRef.current = null;
       closeHoverPreview(reason);
     }, HOVER_HIDE_BUFFER_MS);
   };
+
+  /**
+   * 主窗口与预览是独立 WebView，面板进入事件需要抵消来源卡片的延迟隐藏。
+   */
+  const handlePreviewPointer = (event: { payload: PreviewPointerPayload }) => {
+    if (previewSessionRef.current?.trigger !== "hover") return;
+
+    // 原生窗口可能在 show 命令返回之前完成测量并上报首次命中。
+    if (!previewShownRef.current) {
+      pendingPanelPointerRef.current = event.payload;
+      return;
+    }
+
+    applyPreviewPointer(event.payload);
+  };
+
+  function applyPreviewPointer(payload: PreviewPointerPayload) {
+    const { inside, requestId, sessionId } = payload;
+    const shown = previewShownRef.current;
+    if (
+      !shown ||
+      shown.requestId !== requestId ||
+      shown.sessionId !== sessionId
+    )
+      return;
+    if (
+      previewSessionRef.current?.trigger !== "hover" ||
+      pointerInPanelRef.current === inside
+    )
+      return;
+
+    pointerInPanelRef.current = inside;
+    if (inside) {
+      cancelHoverHide();
+      return;
+    }
+
+    scheduleHoverHide("panelPointerLeave");
+  }
+
+  useTauriListen<PreviewPointerPayload>(
+    TAURI_EVENT.PREVIEW_POINTER,
+    handlePreviewPointer,
+  );
 
   /**
    * 取消等待中的 mousemove retarget 帧。

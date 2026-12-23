@@ -1,25 +1,46 @@
+import { lazy, Suspense } from "react";
+import { useSnapshot } from "valtio";
 import { useClipboardWindowEditableFocus } from "@/hooks/useClipboardWindowEditableFocus";
+import { clipboardWindowState } from "@/stores/clipboardWindow";
 import Footer from "./components/Footer";
 import Group from "./components/Group";
 import Header from "./components/Header";
 import List from "./components/List";
 
+const SavedClipsPanel = lazy(() => {
+  return import("./components/SavedClipsPanel");
+});
+
 const Clipboard = () => {
-  useClipboardWindowEditableFocus();
+  const finishEditing = useClipboardWindowEditableFocus();
+  const { savedClipsOpen } = useSnapshot(clipboardWindowState);
+
+  const closeSavedClips = () => {
+    clipboardWindowState.savedClipsOpen = false;
+    finishEditing();
+  };
 
   return (
-    <div
-      className="size-screen bg-ant-container flex flex-col overflow-hidden"
-      data-tauri-drag-region
-    >
-      <Header />
+    <>
+      <div
+        className="size-screen bg-ant-container flex flex-col overflow-hidden"
+        data-tauri-drag-region
+        inert={savedClipsOpen}
+      >
+        <Header />
 
-      <Group />
+        <Group />
 
-      <List />
+        <List />
 
-      <Footer />
-    </div>
+        <Footer />
+      </div>
+      {savedClipsOpen ? (
+        <Suspense fallback={null}>
+          <SavedClipsPanel onClose={closeSavedClips} />
+        </Suspense>
+      ) : null}
+    </>
   );
 };
 

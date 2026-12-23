@@ -189,20 +189,12 @@ fn read_optional(
 
 /// 判断文本载荷中是否实际带有指定文本族表示。
 fn text_contains_kind(text: &TextPayload, kind: CaptureKind) -> bool {
-    let has_plain = !text.text.trim().is_empty();
+    let has_plain = !text.text.is_empty();
 
     match kind {
         CaptureKind::Text => has_plain,
-        CaptureKind::Html => {
-            has_plain
-                && text
-                    .html
-                    .as_ref()
-                    .is_some_and(|html| !html.trim().is_empty())
-        }
-        CaptureKind::Rtf => {
-            has_plain && text.rtf.as_ref().is_some_and(|rtf| !rtf.trim().is_empty())
-        }
+        CaptureKind::Html => has_plain && text.html.as_ref().is_some_and(|html| !html.is_empty()),
+        CaptureKind::Rtf => has_plain && text.rtf.as_ref().is_some_and(|rtf| !rtf.is_empty()),
         CaptureKind::Files | CaptureKind::Image => false,
     }
 }
@@ -256,6 +248,29 @@ mod tests {
         assert!(!text_contains_kind(&text, CaptureKind::Html));
         assert!(!text_contains_kind(&text, CaptureKind::Rtf));
         assert!(!text_contains_kind(&text, CaptureKind::Text));
+    }
+
+    #[test]
+    fn whitespace_plain_text_is_captureable() {
+        let text = TextPayload {
+            text: " \t\r\n\u{2003}".to_owned(),
+            html: None,
+            rtf: None,
+        };
+
+        assert!(text_contains_kind(&text, CaptureKind::Text));
+    }
+
+    #[test]
+    fn whitespace_plain_fallback_allows_rich_text_capture() {
+        let text = TextPayload {
+            text: " \t\r\n".to_owned(),
+            html: Some("<p>source</p>".to_owned()),
+            rtf: Some(r"{\rtf1 source}".to_owned()),
+        };
+
+        assert!(text_contains_kind(&text, CaptureKind::Html));
+        assert!(text_contains_kind(&text, CaptureKind::Rtf));
     }
 
     #[test]

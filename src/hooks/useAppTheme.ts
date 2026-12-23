@@ -64,7 +64,10 @@ export const useAppTheme = (mode: SettingsTheme): ThemeConfig => {
   const algorithm =
     resolvedTheme === "dark" ? theme.darkAlgorithm : theme.defaultAlgorithm;
   const antdTheme = useMemo(() => {
-    return { algorithm };
+    return {
+      algorithm,
+      token: { fontFamily: "var(--app-font-family)" },
+    };
   }, [algorithm]);
 
   /**

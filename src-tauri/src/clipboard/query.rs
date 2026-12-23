@@ -667,10 +667,24 @@ pub(crate) fn preview_text(item: &ClipboardItem, redact_sensitive: bool) -> Stri
         }
         _ => &item.content,
     };
+
+    if is_whitespace_only(source) {
+        return super::ingest::visible_whitespace_symbols(
+            source,
+            super::ingest::VISIBLE_WHITESPACE_MAX_CHARS,
+        );
+    }
+
     if redact_sensitive && item.is_sensitive {
         return mask_sensitive_text(source);
     }
+
     source.to_owned()
+}
+
+/// 判断文本是否非空且完全由 Unicode 空白字符构成。
+fn is_whitespace_only(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(char::is_whitespace)
 }
 
 fn attach_display_created_at(item: &mut ClipboardItem, now: &DateTime<Local>) {
@@ -746,6 +760,64 @@ fn path_to_string(path: &Path, label: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text_item(content: &str) -> ClipboardItem {
+        let now = Utc::now();
+        ClipboardItem {
+            id: "whitespace-preview".to_owned(),
+            kind: ClipboardKind::Text,
+            sub_kind: None,
+            group_id: None,
+            source_app_id: None,
+            content: content.to_owned(),
+            content_hash: crate::db::items::content_hash(ClipboardKind::Text, content),
+            search_text: Some(content.to_owned()),
+            summary: None,
+            file_types: None,
+            size: Some(content.len() as i64),
+            width: None,
+            height: None,
+            use_count: 1,
+            is_favorite: false,
+            is_pinned: false,
+            is_sensitive: false,
+            platform: Platform::Windows,
+            note: None,
+            created_at: now,
+            updated_at: now,
+            source_app_name: None,
+            source_app_icon_file: None,
+            source_app_icon_path: None,
+            image_thumbnail_path: None,
+            file_entries: None,
+            files_preview_kind: None,
+            available_actions: Vec::new(),
+            color_preview: None,
+            display_created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn whitespace_preview_is_bounded_for_large_payloads() {
+        let source = " ".repeat(4 * 1024 * 1024);
+        let item = text_item(&source);
+
+        let preview = preview_text(&item, false);
+
+        assert_eq!(
+            preview.chars().count(),
+            super::super::ingest::VISIBLE_WHITESPACE_MAX_CHARS
+        );
+        assert!(preview.ends_with('…'));
+        assert_eq!(item.content, source);
+    }
+
+    #[test]
+    fn whitespace_preview_uses_visible_symbols_when_short() {
+        let item = text_item(" \t\n");
+
+        assert_eq!(preview_text(&item, false), "␠⇥↵");
+    }
 
     #[test]
     fn file_list_and_total_decode_versioned_and_legacy_content() {

@@ -1,5 +1,11 @@
-import type { RefObject } from "react";
-import { useEffect, useLayoutEffect, useState } from "react";
+import {
+  type RefCallback,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { ClipboardPreviewPayload } from "@/commands";
 import { PREVIEW_PANEL_FALLBACK_SIZE } from "./constants";
 
 export interface PreviewMeasuredSize {
@@ -7,21 +13,28 @@ export interface PreviewMeasuredSize {
   width: number;
 }
 
+export interface MeasuredPanelSizeState {
+  ref: RefCallback<HTMLDivElement>;
+  size: PreviewMeasuredSize;
+}
+
 /**
- * 监听隐藏测量层尺寸，并把内容自然尺寸同步给动态面板布局。
+ * 监听隐藏测量层尺寸（包括字体替换和宽度变化引起的重排），并把内容自然尺寸同步给动态面板布局。
  */
 export function useMeasuredPanelSize(
-  ref: RefObject<HTMLDivElement | null>,
-): PreviewMeasuredSize {
+  payload: ClipboardPreviewPayload | null,
+  width: number,
+): MeasuredPanelSizeState {
+  const nodeRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<PreviewMeasuredSize>(
     PREVIEW_PANEL_FALLBACK_SIZE,
   );
 
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
+  const ref = useCallback((nextNode: HTMLDivElement | null) => {
+    nodeRef.current = nextNode;
+    if (!nextNode) return;
 
-    syncMeasuredPanelSize(node, setSize);
+    const node = nextNode;
 
     const observer = new ResizeObserver(() => {
       syncMeasuredPanelSize(node, setSize);
@@ -29,18 +42,17 @@ export function useMeasuredPanelSize(
     observer.observe(node);
 
     return () => {
+      nodeRef.current = null;
       observer.disconnect();
     };
-  }, [ref]);
+  }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 内容和宽度提交后须在绘制前读取新布局。
   useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node) return;
+    if (nodeRef.current) syncMeasuredPanelSize(nodeRef.current, setSize);
+  }, [payload, width]);
 
-    syncMeasuredPanelSize(node, setSize);
-  });
-
-  return size;
+  return { ref, size };
 }
 
 /**

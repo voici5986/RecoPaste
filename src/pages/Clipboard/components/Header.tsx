@@ -1,4 +1,4 @@
-import { useDebounceFn, useMount } from "ahooks";
+import { useMount } from "ahooks";
 import type { MenuProps } from "antd";
 import type { ChangeEvent, FC } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import {
   getClipboardWindowPinned,
   setClipboardWindowPinned,
   showWindow,
+  takePendingQuickPaste,
 } from "@/commands";
 import CustomIconButton from "@/components/CustomIconButton";
 import Dropdown, {
@@ -17,7 +18,9 @@ import Dropdown, {
 } from "@/components/Dropdown";
 import KeyHint from "@/components/KeyHint";
 import Tooltip from "@/components/Tooltip";
+import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
+import { useTauriListen } from "@/hooks/useTauriListen";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { clipboardViewState } from "@/stores/clipboardView";
 import { clipboardWindowState } from "@/stores/clipboardWindow";
@@ -41,7 +44,9 @@ const Header: FC = () => {
   const [searchBlurToken, setSearchBlurToken] = useState(0);
   const [searchClearToken, setSearchClearToken] = useState(0);
   const [searchFocusToken, setSearchFocusToken] = useState(0);
+  const [quickPasteToken, setQuickPasteToken] = useState(0);
   const previousWindowVisibleRef = useRef(false);
+  const quickPasteRequestRef = useRef(0);
 
   /**
    * 统一处理偏好设置入口（按钮点击/快捷键）。
@@ -91,22 +96,17 @@ const Header: FC = () => {
   });
 
   /**
-   * 防抖写入共享 store：连续打字时仅保留最后一次值，下游 List 直接消费 store 触发查询。
-   * 搜索框自身不受 store 控制（非受控），避免 IME composition 期回灌导致重复字符。
+   * 同步更新列表查询状态，快速粘贴时 Enter 可以等待与当前输入匹配的搜索结果。
+   * 搜索框保持非受控，避免 IME composition 期回灌导致重复字符。
    */
-  const { cancel: cancelKeywordChange, run: handleKeywordChange } =
-    useDebounceFn(
-      (event: ChangeEvent<HTMLInputElement>) => {
-        clipboardViewState.keyword = event.target.value.trim();
-      },
-      { wait: 200 },
-    );
+  const handleKeywordChange = (event: ChangeEvent<HTMLInputElement>) => {
+    clipboardViewState.keyword = event.target.value.trim();
+  };
 
   /**
    * 递增 token 触发搜索框清空，同时同步查询状态回到完整列表。
    */
   const clearSearch = () => {
-    cancelKeywordChange();
     clipboardViewState.keyword = "";
 
     setSearchClearToken((current) => {
@@ -118,6 +118,7 @@ const Header: FC = () => {
    * 递增 token 让搜索框失焦，避免窗口重新打开时保留上一次 activeElement。
    */
   const blurSearch = () => {
+    quickPasteRequestRef.current += 1;
     setSearchBlurToken((current) => {
       return current + 1;
     });
@@ -132,11 +133,61 @@ const Header: FC = () => {
     });
   };
 
+  const openSavedClips = () => {
+    clipboardWindowState.savedClipsOpen = true;
+    blurSearch();
+  };
+
+  const focusQuickPaste = () => {
+    quickPasteRequestRef.current += 1;
+    clipboardWindowState.savedClipsOpen = false;
+    setQuickPasteToken((current) => {
+      return current + 1;
+    });
+  };
+
   /**
-   * 剪贴板窗口显隐变化时执行搜索框偏好：下次显示时清空关键词，显示后按设置自动聚焦。
+   * 首次监听完成后补领重建期间的快捷键。隐藏、打开收藏或收到新快捷键都会作废旧回执。
+   */
+  const consumePendingQuickPaste = async (focusIfPending: boolean) => {
+    const requestId = quickPasteRequestRef.current;
+    try {
+      const pending = await takePendingQuickPaste();
+      if (
+        pending &&
+        focusIfPending &&
+        requestId === quickPasteRequestRef.current
+      ) {
+        focusQuickPaste();
+      }
+    } catch {
+      // 命令层已提示读取失败，已收到的快捷键事件仍然生效。
+    }
+  };
+
+  const handleQuickPasteOpened = () => {
+    focusQuickPaste();
+    void consumePendingQuickPaste(false);
+  };
+
+  const handleQuickPasteListenerSettled = (event: string) => {
+    if (event === TAURI_EVENT.QUICK_PASTE_OPEN) {
+      void consumePendingQuickPaste(true);
+    }
+  };
+
+  useTauriListen(
+    TAURI_EVENT.QUICK_PASTE_OPEN,
+    handleQuickPasteOpened,
+    handleQuickPasteListenerSettled,
+  );
+
+  /**
+   * 在隐藏时完成失焦和清空，避免显示事件晚于快速粘贴时重建或移走已聚焦的输入框。
    */
   const handleWindowVisibility = (visible: boolean) => {
     if (!visible) {
+      clipboardWindowState.savedClipsOpen = false;
       blurSearch();
 
       if (settings.clipboard.search.clearOnHide) {
@@ -146,17 +197,7 @@ const Header: FC = () => {
       return;
     }
 
-    if (settings.clipboard.search.clearOnHide) {
-      clearSearch();
-    }
-
-    if (!settings.clipboard.search.defaultFocus) {
-      blurSearch();
-
-      return;
-    }
-
-    focusSearch();
+    if (settings.clipboard.search.defaultFocus) focusSearch();
   };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅在生命周期可见性变化时执行搜索框打开/隐藏偏好
@@ -198,8 +239,19 @@ const Header: FC = () => {
           focusToken={searchFocusToken}
           onChange={handleKeywordChange}
           placeholder={t("header.searchPlaceholder")}
+          quickPasteToken={quickPasteToken}
           size="small"
         />
+
+        <Tooltip title={t("savedClips.open")}>
+          <CustomIconButton
+            aria-label={t("savedClips.open")}
+            icon={<i aria-hidden="true" className="i-lucide:bookmark size-4" />}
+            onClick={openSavedClips}
+            size="small"
+            type="text"
+          />
+        </Tooltip>
 
         <Tooltip
           title={t(clipboardWindow.pinned ? "header.unpin" : "header.pin")}

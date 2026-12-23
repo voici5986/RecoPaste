@@ -5,40 +5,34 @@ import type {
   ClipboardPreviewState,
 } from "@/commands";
 import {
-  PREVIEW_EMPTY_CONTENT_HEIGHT,
   PREVIEW_FILE_MORE_FOOTER_HEIGHT,
   PREVIEW_FILE_ROW_HEIGHT,
   PREVIEW_FILE_VERTICAL_PADDING,
+  PREVIEW_PANEL_BORDER_TOTAL,
   PREVIEW_PANEL_GAP,
   PREVIEW_PANEL_HEADER_HEIGHT,
   PREVIEW_PANEL_IMAGE_PADDING_X,
   PREVIEW_PANEL_IMAGE_PADDING_Y,
   PREVIEW_PANEL_MARGIN,
   PREVIEW_PANEL_MAX_HEIGHT,
-  PREVIEW_PANEL_MAX_WIDTH,
   PREVIEW_PANEL_MIN_HEIGHT,
-  PREVIEW_PANEL_MIN_WIDTH,
-  PREVIEW_TEXT_ROW_HEIGHT,
-  PREVIEW_TEXT_SOFT_WRAP_CHARS,
-  PREVIEW_TEXT_VERTICAL_PADDING,
+  PREVIEW_PANEL_WIDTH,
 } from "./constants";
 import type { PreviewMeasuredSize } from "./measurement";
 
 /**
- * 图片 payload 已有 DB 尺寸时，直接按比例估算面板尺寸，避免等图片加载后才撑开。
+ * 非空文件列表按行计高，可用图片按原始宽高缩放，其余内容使用测量层尺寸。
  */
 export function resolveEffectivePanelSize(
   layout: ClipboardPreviewState["layout"],
   measuredSize: PreviewMeasuredSize,
   payload: ClipboardPreviewPayload | null,
 ): PreviewMeasuredSize {
-  if (!payload) return measuredSize;
-
-  if (payload.kind === "text") {
-    return resolveTextPanelSize(layout, payload.text ?? "");
+  if (!payload) {
+    return measuredSize;
   }
 
-  if (payload.kind === "files") {
+  if (payload.kind === "files" && payload.files.length > 0) {
     return resolveFilesPanelSize(
       layout,
       payload.files.length,
@@ -46,30 +40,26 @@ export function resolveEffectivePanelSize(
     );
   }
 
-  if (payload.kind !== "image") return measuredSize;
+  if (payload.kind !== "image" || !payload.imagePath || !payload.imageExists) {
+    return measuredSize;
+  }
 
   const imageSize = resolveImagePanelSize(
     layout,
     payload.imageWidth,
     payload.imageHeight,
   );
-  if (!imageSize) return measuredSize;
-
-  return imageSize;
+  return imageSize ?? measuredSize;
 }
 
 /**
- * 根据内容自然尺寸生成实际面板 rect，保留 Rust 给出的 placement 和可用最大区域。
+ * 根据内容高度生成实际面板 rect，宽度固定并保留 Rust 给出的 placement 和可用区域。
  */
 export function resolveDynamicPanelRect(
   layout: ClipboardPreviewState["layout"],
   measuredSize: PreviewMeasuredSize,
 ) {
-  const width = clamp(
-    measuredSize.width,
-    PREVIEW_PANEL_MIN_WIDTH,
-    Math.min(PREVIEW_PANEL_MAX_WIDTH, layout.panelRect.width),
-  );
+  const width = resolvePanelWidth(layout.panelRect.width);
   const height = clamp(
     measuredSize.height,
     PREVIEW_PANEL_MIN_HEIGHT,
@@ -81,17 +71,17 @@ export function resolveDynamicPanelRect(
 }
 
 /**
- * 让隐藏测量层使用和真实面板一致的宽度上限，避免文本换行数被低估。
+ * 让隐藏测量层使用和真实面板一致的固定宽度。
  */
 export function resolveMeasurePanelStyle(
   layout: ClipboardPreviewState["layout"],
 ): CSSProperties {
-  const maxWidth = Math.min(PREVIEW_PANEL_MAX_WIDTH, layout.panelRect.width);
-  const minWidth = Math.min(PREVIEW_PANEL_MIN_WIDTH, maxWidth);
+  const width = resolvePanelWidth(layout.panelRect.width);
 
   return {
-    maxWidth,
-    minWidth,
+    maxWidth: width,
+    minWidth: width,
+    width,
   };
 }
 
@@ -105,6 +95,13 @@ export function rectStyle(rect: ClipboardPreviewRect) {
     top: rect.top,
     width: rect.width,
   };
+}
+
+/**
+ * 面板宽度受可用空间和设计上限约束，最小保留一个像素。
+ */
+function resolvePanelWidth(availableWidth: number) {
+  return Math.max(1, Math.min(PREVIEW_PANEL_WIDTH, availableWidth));
 }
 
 /**
@@ -163,21 +160,19 @@ function resolveImagePanelSize(
     return null;
   }
 
-  const maxPanelWidth = Math.min(
-    PREVIEW_PANEL_MAX_WIDTH,
-    layout.panelRect.width,
-  );
+  const maxPanelWidth = resolvePanelWidth(layout.panelRect.width);
   const maxPanelHeight = Math.min(
     PREVIEW_PANEL_MAX_HEIGHT,
     layout.panelRect.height,
   );
   const maxImageWidth = Math.max(
     1,
-    maxPanelWidth - PREVIEW_PANEL_IMAGE_PADDING_X,
+    maxPanelWidth - PREVIEW_PANEL_BORDER_TOTAL - PREVIEW_PANEL_IMAGE_PADDING_X,
   );
   const maxImageHeight = Math.max(
     1,
     maxPanelHeight -
+      PREVIEW_PANEL_BORDER_TOTAL -
       PREVIEW_PANEL_HEADER_HEIGHT -
       PREVIEW_PANEL_IMAGE_PADDING_Y,
   );
@@ -190,47 +185,13 @@ function resolveImagePanelSize(
   return {
     height: clamp(
       Math.ceil(imageHeight * scale) +
+        PREVIEW_PANEL_BORDER_TOTAL +
         PREVIEW_PANEL_HEADER_HEIGHT +
         PREVIEW_PANEL_IMAGE_PADDING_Y,
       PREVIEW_PANEL_MIN_HEIGHT,
       maxPanelHeight,
     ),
-    width: clamp(
-      Math.ceil(imageWidth * scale) + PREVIEW_PANEL_IMAGE_PADDING_X,
-      PREVIEW_PANEL_MIN_WIDTH,
-      maxPanelWidth,
-    ),
-  };
-}
-
-/**
- * 文本 viewer 使用虚拟行渲染，测量层不再渲染整段内容；这里按同款软切行估算面板尺寸。
- */
-function resolveTextPanelSize(
-  layout: ClipboardPreviewState["layout"],
-  text: string,
-): PreviewMeasuredSize {
-  const maxPanelWidth = Math.min(
-    PREVIEW_PANEL_MAX_WIDTH,
-    layout.panelRect.width,
-  );
-  const maxPanelHeight = Math.min(
-    PREVIEW_PANEL_MAX_HEIGHT,
-    layout.panelRect.height,
-  );
-  const rowCount = countTextPreviewRows(text);
-  const contentHeight =
-    rowCount === 0
-      ? PREVIEW_EMPTY_CONTENT_HEIGHT
-      : rowCount * PREVIEW_TEXT_ROW_HEIGHT + PREVIEW_TEXT_VERTICAL_PADDING;
-
-  return {
-    height: clamp(
-      PREVIEW_PANEL_HEADER_HEIGHT + contentHeight,
-      PREVIEW_PANEL_MIN_HEIGHT,
-      maxPanelHeight,
-    ),
-    width: clamp(maxPanelWidth, PREVIEW_PANEL_MIN_WIDTH, maxPanelWidth),
+    width: maxPanelWidth,
   };
 }
 
@@ -242,46 +203,24 @@ function resolveFilesPanelSize(
   shownCount: number,
   totalCount: number,
 ): PreviewMeasuredSize {
-  const maxPanelWidth = Math.min(
-    PREVIEW_PANEL_MAX_WIDTH,
-    layout.panelRect.width,
-  );
+  const maxPanelWidth = resolvePanelWidth(layout.panelRect.width);
   const maxPanelHeight = Math.min(
     PREVIEW_PANEL_MAX_HEIGHT,
     layout.panelRect.height,
   );
   const contentHeight =
-    shownCount === 0
-      ? PREVIEW_EMPTY_CONTENT_HEIGHT
-      : shownCount * PREVIEW_FILE_ROW_HEIGHT +
-        PREVIEW_FILE_VERTICAL_PADDING +
-        (totalCount > shownCount ? PREVIEW_FILE_MORE_FOOTER_HEIGHT : 0);
+    shownCount * PREVIEW_FILE_ROW_HEIGHT +
+    PREVIEW_FILE_VERTICAL_PADDING +
+    (totalCount > shownCount ? PREVIEW_FILE_MORE_FOOTER_HEIGHT : 0);
 
   return {
     height: clamp(
-      PREVIEW_PANEL_HEADER_HEIGHT + contentHeight,
+      PREVIEW_PANEL_BORDER_TOTAL + PREVIEW_PANEL_HEADER_HEIGHT + contentHeight,
       PREVIEW_PANEL_MIN_HEIGHT,
       maxPanelHeight,
     ),
-    width: clamp(maxPanelWidth, PREVIEW_PANEL_MIN_WIDTH, maxPanelWidth),
+    width: maxPanelWidth,
   };
-}
-
-/**
- * 统计虚拟文本行数，和 `TextViewer` 的软切块规则保持一致。
- */
-function countTextPreviewRows(text: string) {
-  if (text.length === 0) return 0;
-
-  let rowCount = 0;
-  for (const line of text.split("\n")) {
-    rowCount += Math.max(
-      1,
-      Math.ceil(line.length / PREVIEW_TEXT_SOFT_WRAP_CHARS),
-    );
-  }
-
-  return rowCount;
 }
 
 /**

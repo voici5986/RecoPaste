@@ -1,9 +1,10 @@
 import { Spin } from "antd";
 import { motion } from "motion/react";
-import { type FC, useRef, useState } from "react";
+import { type FC, useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
   type ClipboardPreviewState,
   getClipboardPreviewState,
+  setClipboardPreviewPanelHeight,
 } from "@/commands";
 import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
@@ -11,7 +12,12 @@ import { useTauriListen } from "@/hooks/useTauriListen";
 import type { WindowBeforeDestroyPayload } from "@/types/events";
 import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
-import { PreviewContent, PreviewHeader } from "./components/PreviewContent";
+import type { TextPreviewSelection } from "@/utils/textPreviewMode";
+import {
+  PreviewContent,
+  PreviewHeader,
+  PreviewTextMeasure,
+} from "./components/PreviewContent";
 import PreviewContentTransition from "./components/PreviewContentTransition";
 import {
   PREVIEW_CONNECTOR_VARIANTS,
@@ -56,7 +62,9 @@ const Preview: FC = () => {
   const [previewState, setPreviewState] =
     useState<ClipboardPreviewState | null>(null);
   const [payloadResetToken, setPayloadResetToken] = useState(0);
-  const panelMeasureRef = useRef<HTMLDivElement>(null);
+  const [textMode, setTextMode] = useState<TextPreviewSelection>("plainText");
+  const [modeMinHeight, setModeMinHeight] = useState(0);
+  const previewedItemIdRef = useRef<string | null>(null);
   const previewStateEventVersionRef = useRef(0);
   const previewListenerEventsRef = useRef(new Set<string>());
   const initialStateRequestStartedRef = useRef(false);
@@ -66,13 +74,21 @@ const Preview: FC = () => {
     visibleState,
     payloadResetToken,
   );
-  const measuredPanelSize = useMeasuredPanelSize(panelMeasureRef);
+  const { ref: panelMeasureRef, size: measuredPanelSize } =
+    useMeasuredPanelSize(payload, visibleState?.layout.panelRect.width ?? 0);
   const active = previewState !== null;
   const effectivePanelSize = visibleState
     ? resolveEffectivePanelSize(visibleState.layout, measuredPanelSize, payload)
     : measuredPanelSize;
+  const retainedModeMinHeight =
+    previewState && previewState.itemId !== previewedItemIdRef.current
+      ? 0
+      : modeMinHeight;
   const panelRect = visibleState
-    ? resolveDynamicPanelRect(visibleState.layout, effectivePanelSize)
+    ? resolveDynamicPanelRect(visibleState.layout, {
+        ...effectivePanelSize,
+        height: Math.max(effectivePanelSize.height, retainedModeMinHeight),
+      })
     : EMPTY_RECT;
   const panelMeasureStyle = visibleState
     ? resolveMeasurePanelStyle(visibleState.layout)
@@ -81,6 +97,43 @@ const Preview: FC = () => {
     ? resolveConnector(visibleState.layout.sourceRect, panelRect)
     : EMPTY_CONNECTOR;
   const motionLayout = usePreviewMotion(active, panelRect, connector);
+  const requestId = previewState?.requestId;
+  const sessionId = previewState?.sessionId;
+  const height = panelRect.height;
+
+  useLayoutEffect(() => {
+    if (requestId === void 0 || sessionId === void 0) return;
+
+    const reportHeight = async () => {
+      try {
+        await setClipboardPreviewPanelHeight(requestId, sessionId, height);
+      } catch (error) {
+        log.warn("update preview hit area failed", error);
+      }
+    };
+
+    void reportHeight();
+  }, [requestId, sessionId, height]);
+
+  useLayoutEffect(() => {
+    const itemId = previewState?.itemId ?? null;
+    if (itemId === previewedItemIdRef.current) return;
+
+    previewedItemIdRef.current = itemId;
+    setModeMinHeight(0);
+    setTextMode("plainText");
+  }, [previewState?.itemId]);
+
+  /**
+   * 同一条目切换视图时保留已展开的高度，避免内容缩短后标题栏移出鼠标并触发悬停关闭。
+   */
+  const handleTextModeChange = useCallback(
+    (mode: TextPreviewSelection) => {
+      setModeMinHeight(height);
+      setTextMode(mode);
+    },
+    [height],
+  );
 
   const handlePreviewUpdated = (event: {
     payload: ClipboardPreviewState | null;
@@ -184,36 +237,49 @@ const Preview: FC = () => {
 
       <div
         aria-hidden="true"
-        className="rounded-2 border-ant-border bg-ant-container pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-72 flex-col overflow-visible border shadow-lg"
+        className="rounded-2 border-ant-border bg-ant-container pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-0 flex-col overflow-visible border shadow-lg"
         ref={panelMeasureRef}
         style={panelMeasureStyle}
       >
-        <PreviewHeader payload={payload} />
+        <PreviewHeader payload={payload} textMode={textMode} />
 
-        {shouldRenderMeasuredContent(payload) && (
-          <div className="min-h-0">
-            <PreviewContent payload={payload} />
-          </div>
+        {payload?.kind === "text" && payload.text ? (
+          <PreviewTextMeasure
+            canRender={payload.subKind === null}
+            text={payload.text}
+            textMode={textMode}
+          />
+        ) : (
+          shouldRenderMeasuredContent(payload) && (
+            <div className="min-h-0">
+              <PreviewContent payload={payload} textMode={textMode} />
+            </div>
+          )
         )}
       </div>
 
       <motion.div
         animate={active ? "open" : "closed"}
-        className="rounded-2 border-ant-border bg-ant-container absolute z-5 flex max-h-120 max-w-120 min-w-72 flex-col overflow-hidden border shadow-lg"
+        className="rounded-2 border-ant-border bg-ant-container absolute z-5 flex max-h-120 max-w-120 min-w-0 flex-col overflow-hidden border shadow-lg"
         initial="closed"
         style={motionLayout.panelStyle}
         transition={PREVIEW_PANEL_TRANSITION}
         variants={PREVIEW_PANEL_VARIANTS}
       >
         <PreviewContentTransition contentKey={payloadKey}>
-          <PreviewHeader payload={payload} />
+          <PreviewHeader
+            onTextModeChange={handleTextModeChange}
+            payload={payload}
+            showTextModeControls
+            textMode={textMode}
+          />
 
           <div
             className={cn("min-h-0 flex-1 overflow-hidden transition-opacity", {
               "opacity-60": isLoading && payload !== null,
             })}
           >
-            <PreviewContent payload={payload} />
+            <PreviewContent payload={payload} textMode={textMode} />
           </div>
         </PreviewContentTransition>
 
@@ -230,9 +296,16 @@ const Preview: FC = () => {
 function shouldRenderMeasuredContent(
   payload: ReturnType<typeof usePreviewPayload>["payload"],
 ) {
-  if (!payload) return true;
+  if (!payload || payload.kind === "text") return true;
+  if (payload.kind === "files") return payload.files.length === 0;
 
-  return payload.kind === "image";
+  return (
+    payload.kind === "image" &&
+    (!payload.imageWidth ||
+      !payload.imageHeight ||
+      !payload.imagePath ||
+      !payload.imageExists)
+  );
 }
 
 export default Preview;

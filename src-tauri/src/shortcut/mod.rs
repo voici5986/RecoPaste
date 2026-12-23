@@ -257,7 +257,12 @@ fn handle_event(app: &AppHandle, action: &'static str, event: ShortcutEvent) {
         "open_preference" => PREFERENCE_WINDOW_LABEL,
         _ => return,
     };
-    if let Err(err) = window::toggle_window(app, label) {
+    let result = if action == "open_clipboard" {
+        window::toggle_clipboard_window_for_quick_paste(app)
+    } else {
+        window::toggle_window(app, label)
+    };
+    if let Err(err) = result {
         log::warn!("toggle window via shortcut {action} failed: {err}");
     }
 }

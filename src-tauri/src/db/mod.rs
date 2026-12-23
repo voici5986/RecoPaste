@@ -5,6 +5,7 @@ pub mod init;
 pub mod items;
 pub mod models;
 pub mod path;
+pub mod saved_clips;
 pub mod state;
 
 pub use init::init;
