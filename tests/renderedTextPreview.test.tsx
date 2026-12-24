@@ -1,9 +1,16 @@
 import { act, createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { ClipboardPreviewPayload } from "@/commands";
 import * as commands from "@/commands";
 import RenderedTextPreview from "@/components/RenderedTextPreview";
+import {
+  PreviewContent,
+  PreviewTextMeasure,
+} from "@/pages/Preview/components/PreviewContent";
 import { MAX_RENDERED_PREVIEW_CHARS } from "@/utils/textPreviewMode";
+import * as textPreviewRenderer from "@/utils/textPreviewRenderer";
 
 vi.mock("@/commands", () => {
   return { openExternalUrl: vi.fn() };
@@ -76,4 +83,110 @@ test("renders sanitized Markdown and opens only HTTP links through the system op
   });
 
   expect(openExternalUrl).toHaveBeenCalledWith("https://example.com");
+});
+
+test("shares a Markdown render between measurement and visible preview", async () => {
+  const renderMarkdownPreview = vi.spyOn(
+    textPreviewRenderer,
+    "renderMarkdownPreview",
+  );
+  const text = "# Shared";
+  const payload: ClipboardPreviewPayload = {
+    files: [],
+    id: "preview-item",
+    imageExists: false,
+    imageHeight: null,
+    imagePath: null,
+    imageWidth: null,
+    isSensitive: false,
+    kind: "text",
+    size: null,
+    subKind: null,
+    text,
+    totalFiles: 0,
+    updatedAt: "2026-12-17T00:00:00Z",
+  };
+
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          <PreviewTextMeasure text={text} />
+          <PreviewContent payload={payload} textMode="markdown" />
+        </>,
+      );
+      await import("@/utils/textPreviewRenderer");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(renderMarkdownPreview).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll("h1")).toHaveLength(2);
+  } finally {
+    renderMarkdownPreview.mockRestore();
+  }
+});
+
+test("shares a code render only when language and text both match", async () => {
+  const renderCodePreview = vi.spyOn(textPreviewRenderer, "renderCodePreview");
+
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          <RenderedTextPreview
+            format="code"
+            language="typescript"
+            text="const value = 1;"
+          />
+          <RenderedTextPreview
+            format="code"
+            language="typescript"
+            text="const value = 1;"
+          />
+          <RenderedTextPreview
+            format="code"
+            language="javascript"
+            text="const value = 1;"
+          />
+        </>,
+      );
+      await import("@/utils/textPreviewRenderer");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(renderCodePreview).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll("code")).toHaveLength(3);
+  } finally {
+    renderCodePreview.mockRestore();
+  }
+});
+
+test("ignores a render result after its preview props change", async () => {
+  const renderCodePreview = vi.spyOn(textPreviewRenderer, "renderCodePreview");
+
+  try {
+    await act(async () => {
+      flushSync(() => {
+        root.render(<RenderedTextPreview format="code" text="old source" />);
+      });
+      flushSync(() => {
+        root.render(<RenderedTextPreview format="code" text="new source" />);
+      });
+      await import("@/utils/textPreviewRenderer");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(renderCodePreview).toHaveBeenCalledTimes(2);
+    expect(
+      renderCodePreview.mock.calls.map(([text]) => {
+        return text;
+      }),
+    ).toEqual(["old source", "new source"]);
+    expect(container.querySelector("code")?.textContent).toBe("new source");
+  } finally {
+    renderCodePreview.mockRestore();
+  }
 });

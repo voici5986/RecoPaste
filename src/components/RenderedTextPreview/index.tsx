@@ -14,6 +14,10 @@ interface RenderedTextPreviewProps {
   compact?: boolean;
 }
 
+type RenderedFormat = Exclude<SavedClipFormat, "plainText">;
+
+const pendingRenders = new Map<string, Promise<string>>();
+
 /**
  * 格式化预览只渲染经过清理的 HTML，等待渲染时保留原文。
  */
@@ -35,13 +39,7 @@ const RenderedTextPreview: FC<RenderedTextPreviewProps> = (props) => {
 
     async function loadRenderer() {
       try {
-        const renderer = await import("@/utils/textPreviewRenderer");
-        if (cancelled) return;
-
-        const html =
-          format === "markdown"
-            ? renderer.renderMarkdownPreview(text)
-            : renderer.renderCodePreview(text, language);
+        const html = await renderPreviewOnce(format, language, text);
         if (cancelled) return;
 
         setRendered({ format, html, language, text });
@@ -106,5 +104,31 @@ const RenderedTextPreview: FC<RenderedTextPreviewProps> = (props) => {
     </fieldset>
   );
 };
+
+/** Reuses an in-flight render when its format-specific inputs match. */
+async function renderPreviewOnce(
+  format: RenderedFormat,
+  language: string | null | undefined,
+  text: string,
+): Promise<string> {
+  const renderLanguage = format === "code" ? (language ?? null) : null;
+  const key = JSON.stringify([format, renderLanguage, text]);
+  const pending = pendingRenders.get(key);
+  if (pending) return pending;
+
+  const render = (async () => {
+    const renderer = await import("@/utils/textPreviewRenderer");
+    return format === "markdown"
+      ? renderer.renderMarkdownPreview(text)
+      : renderer.renderCodePreview(text, language);
+  })();
+  pendingRenders.set(key, render);
+
+  try {
+    return await render;
+  } finally {
+    if (pendingRenders.get(key) === render) pendingRenders.delete(key);
+  }
+}
 
 export default RenderedTextPreview;

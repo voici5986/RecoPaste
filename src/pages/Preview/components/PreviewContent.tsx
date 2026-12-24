@@ -27,7 +27,11 @@ import {
   PREVIEW_TEXT_LINE_HEIGHT,
   PREVIEW_TEXT_VERTICAL_PADDING,
 } from "../constants";
-import { buildTextPreviewRows } from "../textRows";
+import {
+  buildTextPreviewRowIndex,
+  buildTextPreviewRows,
+  getTextPreviewRow,
+} from "../textRows";
 
 export interface PreviewContentProps {
   payload: ClipboardPreviewPayload | null;
@@ -147,10 +151,10 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
   const { payload, textMode = "auto" } = props;
   const { t } = useTranslation("preview");
   const text = payload.text ?? "";
-  const rows = useMemo(() => {
-    return buildTextPreviewRows(text);
-  }, [text]);
   const renderedMode = resolveRenderedTextMode(text, payload.subKind, textMode);
+  const rowIndex = useMemo(() => {
+    return renderedMode ? null : buildTextPreviewRowIndex(text);
+  }, [renderedMode, text]);
 
   if (text.length === 0) {
     return (
@@ -175,6 +179,12 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
 
   function renderTextVirtuoso(props: VirtuosoScrollerChildrenProps) {
     const { scrollerRef } = props;
+    if (!rowIndex) return null;
+    const activeRowIndex = rowIndex;
+
+    function renderTextRow(index: number) {
+      return <TextRow row={getTextPreviewRow(text, activeRowIndex, index)} />;
+    }
 
     return (
       <Virtuoso
@@ -182,17 +192,13 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
         computeItemKey={computeTextRowKey}
         itemContent={renderTextRow}
         scrollerRef={scrollerRef}
-        totalCount={rows.length}
+        totalCount={activeRowIndex.starts.length}
       />
     );
   }
 
   function computeTextRowKey(index: number) {
     return index;
-  }
-
-  function renderTextRow(index: number) {
-    return <TextRow row={rows[index] ?? ""} />;
   }
 };
 
