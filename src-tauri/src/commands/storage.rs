@@ -42,7 +42,7 @@ pub async fn get_storage_location(app: AppHandle) -> Result<StorageLocation> {
 /// 统计当前 `env_dir()` 数据目录的递归总占用，并拆分常见分项供侧栏展示。
 #[tauri::command]
 pub async fn get_storage_usage(app: AppHandle) -> Result<StorageUsage> {
-    crate::storage::service::storage_usage(&app)
+    crate::storage::service::storage_usage(&app).await
 }
 
 /// 将数据目录迁移到用户选择的父目录下，并热切换当前运行时状态。
@@ -110,7 +110,7 @@ pub async fn clean_resource_cache(
     Ok(CleanCacheResult {
         removed_files: removed.files,
         removed_bytes: removed.bytes,
-        storage_usage: crate::storage::service::storage_usage(&app)?,
+        storage_usage: crate::storage::service::storage_usage(&app).await?,
     })
 }
 

@@ -35,18 +35,23 @@ pub struct ChangeStorageLocationResult {
 }
 
 /// 统计当前数据目录占用及常见分项。
-pub fn storage_usage(app: &AppHandle) -> Result<StorageUsage> {
-    let total_bytes = dir_size(&crate::core::paths::app_data_dir(app)?)?;
-    let database_bytes = database_bytes(app)?;
-    let resources_bytes = dir_size(&crate::core::paths::resources_dir(app)?)?;
-    let settings_bytes = settings_bytes(app)?;
+pub async fn storage_usage(app: &AppHandle) -> Result<StorageUsage> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = crate::core::paths::app_data_dir(&app)?;
+        let (total_bytes, resources_bytes) = dir_size_with_resources(&data_dir)?;
+        let database_bytes = database_bytes(&app)?;
+        let settings_bytes = settings_bytes(&app)?;
 
-    Ok(StorageUsage {
-        total_bytes,
-        database_bytes,
-        resources_bytes,
-        settings_bytes,
+        Ok(StorageUsage {
+            total_bytes,
+            database_bytes,
+            resources_bytes,
+            settings_bytes,
+        })
     })
+    .await
+    .context("failed to calculate storage usage")?
 }
 
 /// 将数据目录迁移到指定父目录下，并热切换当前运行时状态。
@@ -80,7 +85,7 @@ async fn switch_storage_location(
     if current == target {
         return Ok(ChangeStorageLocationResult {
             location: crate::core::paths::storage_location(&app)?,
-            storage_usage: storage_usage(&app)?,
+            storage_usage: storage_usage(&app).await?,
         });
     }
 
@@ -150,7 +155,7 @@ async fn switch_storage_location(
 
     Ok(ChangeStorageLocationResult {
         location: crate::core::paths::storage_location(&app)?,
-        storage_usage: storage_usage(&app)?,
+        storage_usage: storage_usage(&app).await?,
     })
 }
 
@@ -394,35 +399,56 @@ fn file_size(path: &Path) -> Result<u64> {
         .len())
 }
 
-/// 递归统计目录大小；目录不存在时按 0 处理。
-fn dir_size(path: &Path) -> Result<u64> {
+/// Recursively counts the data root once while also recording its resources subtree.
+fn dir_size_with_resources(path: &Path) -> Result<(u64, u64)> {
     if !path.exists() {
-        return Ok(0);
+        return Ok((0, 0));
     }
 
     let mut total = 0;
-    for entry in fs::read_dir(path)
-        .with_context(|| format!("failed to read directory at {}", safe_path_basename(path)))?
-    {
-        let entry = entry
-            .with_context(|| format!("failed to read entry under {}", safe_path_basename(path)))?;
-        let entry_path = entry.path();
-        let metadata = entry.metadata().with_context(|| {
+    let mut resources = 0;
+    let mut pending = vec![(path.to_path_buf(), false)];
+
+    while let Some((directory, in_resources)) = pending.pop() {
+        for entry in fs::read_dir(&directory).with_context(|| {
             format!(
-                "failed to read metadata at {}",
-                safe_path_basename(&entry_path)
+                "failed to read directory at {}",
+                safe_path_basename(&directory)
             )
-        })?;
+        })? {
+            let entry = entry.with_context(|| {
+                format!(
+                    "failed to read entry under {}",
+                    safe_path_basename(&directory)
+                )
+            })?;
+            let entry_path = entry.path();
+            let metadata = entry.metadata().with_context(|| {
+                format!(
+                    "failed to read metadata at {}",
+                    safe_path_basename(&entry_path)
+                )
+            })?;
 
-        if metadata.is_dir() {
-            total += dir_size(&entry_path)?;
-            continue;
+            if metadata.is_dir() {
+                let child_in_resources = in_resources
+                    || (directory == path
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case("resources"));
+                pending.push((entry_path, child_in_resources));
+                continue;
+            }
+
+            total += metadata.len();
+            if in_resources {
+                resources += metadata.len();
+            }
         }
-
-        total += metadata.len();
     }
 
-    Ok(total)
+    Ok((total, resources))
 }
 
 #[cfg(test)]
@@ -462,6 +488,52 @@ mod tests {
         assert!(reject_nested_storage_move(&current, &nested).is_err());
         assert!(reject_nested_storage_move(&nested, &current).is_err());
         assert!(reject_nested_storage_move(&current, &temp.path().join("other")).is_ok());
+    }
+
+    #[test]
+    fn directory_size_counts_total_and_resources_in_one_walk() {
+        let temp = TempDir::new();
+        fs::create_dir_all(temp.path().join("resources").join("nested")).unwrap();
+        fs::create_dir_all(temp.path().join("db")).unwrap();
+        fs::write(temp.path().join("resources").join("root.bin"), [0; 7]).unwrap();
+        fs::write(
+            temp.path()
+                .join("resources")
+                .join("nested")
+                .join("image.png"),
+            [0; 11],
+        )
+        .unwrap();
+        fs::write(temp.path().join("db").join("clipboard.db"), [0; 13]).unwrap();
+        fs::write(temp.path().join("settings.json"), [0; 5]).unwrap();
+
+        assert_eq!(dir_size_with_resources(temp.path()).unwrap(), (36, 18));
+    }
+
+    #[test]
+    fn directory_size_handles_missing_root_and_resources() {
+        let temp = TempDir::new();
+        let missing = temp.path().join("missing");
+        fs::create_dir_all(temp.path().join("db")).unwrap();
+        fs::write(temp.path().join("db").join("clipboard.db"), [0; 9]).unwrap();
+
+        assert_eq!(dir_size_with_resources(&missing).unwrap(), (0, 0));
+        assert_eq!(dir_size_with_resources(temp.path()).unwrap(), (9, 0));
+    }
+
+    #[test]
+    fn directory_size_matches_case_insensitive_top_level_resources_only() {
+        let temp = TempDir::new();
+        fs::create_dir_all(temp.path().join("Resources")).unwrap();
+        fs::create_dir_all(temp.path().join("db").join("resources")).unwrap();
+        fs::write(temp.path().join("Resources").join("image.png"), [0; 7]).unwrap();
+        fs::write(
+            temp.path().join("db").join("resources").join("other.bin"),
+            [0; 11],
+        )
+        .unwrap();
+
+        assert_eq!(dir_size_with_resources(temp.path()).unwrap(), (18, 7));
     }
 
     #[test]

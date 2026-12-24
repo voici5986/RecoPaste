@@ -120,9 +120,9 @@ pub async fn refresh_running_apps(
         .await
         .map_err(|err| AppError::Other(anyhow!("running app refresh task join failed: {err}")))?;
 
-    let _guard = registry.reserve_icons().await?;
+    let guard = registry.reserve_icons().await?;
     let pool = registry.pool().await;
-    let running = materialize_metas(&registry, metas);
+    let (running, _guard) = materialize_metas_off_thread(registry.clone(), metas, guard).await?;
     let known = apps::list_all_apps(&pool).await?;
     super::query::merge_clipboard_apps(&pool, &registry.icon_store, known, running).await
 }
@@ -213,13 +213,36 @@ fn materialize_metas(registry: &AppsRegistry, metas: Vec<ScannedAppMeta>) -> Vec
     apps_out
 }
 
+/// Materializes app metadata and extracts uncached icons off the async runtime threads.
+async fn materialize_metas_off_thread(
+    registry: AppsRegistry,
+    metas: Vec<ScannedAppMeta>,
+    guard: super::IngestMaintenanceGuard,
+) -> Result<(Vec<ClipboardApp>, super::IngestMaintenanceGuard)> {
+    run_blocking_with_guard(guard, move || materialize_metas(&registry, metas)).await
+}
+
+/// Keeps maintenance ownership in a blocking task when its async caller is cancelled.
+async fn run_blocking_with_guard<T, F>(
+    guard: super::IngestMaintenanceGuard,
+    operation: F,
+) -> Result<(T, super::IngestMaintenanceGuard)>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || (operation(), guard))
+        .await
+        .map_err(|err| AppError::Other(anyhow!("app materialization task join failed: {err}")))
+}
+
 /// 将元数据列表写入 DB 与缓存。
 async fn upsert_metas(
     registry: &AppsRegistry,
     metas: Vec<ScannedAppMeta>,
 ) -> Result<Vec<ClipboardApp>> {
-    let _guard = registry.reserve_icons().await?;
-    let apps = materialize_metas(registry, metas);
+    let guard = registry.reserve_icons().await?;
+    let (apps, _guard) = materialize_metas_off_thread(registry.clone(), metas, guard).await?;
     let pool = registry.pool().await;
 
     for app in &apps {
@@ -395,6 +418,8 @@ mod windows {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     #[test]
     fn running_app_icon_is_retained_and_missing_file_forces_rematerialization() {
@@ -422,5 +447,35 @@ mod cache_tests {
         cache.write().unwrap().get_mut("running").unwrap().icon_file = None;
         assert!(cached_icon_files(&cache).is_empty());
         assert!(cached_app_with_icon(&cache, &store, "running").is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelled_materialization_keeps_maintenance_guard_until_blocking_work_finishes() {
+        let coordinator = super::super::IngestCoordinator::default();
+        let guard = coordinator.reserve_maintenance().await.unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let materialization = tokio::spawn(async move {
+            run_blocking_with_guard(guard, move || {
+                let _ = started_tx.send(());
+                release_rx.recv().unwrap();
+            })
+            .await
+        });
+
+        started_rx.await.unwrap();
+        materialization.abort();
+        assert!(matches!(materialization.await, Err(err) if err.is_cancelled()));
+
+        let next_maintenance = coordinator.reserve_maintenance();
+        tokio::pin!(next_maintenance);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut next_maintenance)
+                .await
+                .is_err()
+        );
+
+        release_tx.send(()).unwrap();
+        assert!(next_maintenance.await.is_some());
     }
 }
