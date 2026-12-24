@@ -2621,7 +2621,19 @@ fn stage_directory(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("resources");
-    let staging = parent.join(format!(".{name}.importing-{}", uuid::Uuid::new_v4()));
+    let staging = loop {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let staging = parent.join(format!(".{name}-i{}", &suffix[..16]));
+        match fs::create_dir(&staging) {
+            Ok(()) => break staging,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(anyhow::Error::new(error)
+                    .context(format!("failed to create {}", safe_path_basename(&staging)))
+                    .into());
+            }
+        }
+    };
     let copied = match copy_dir_missing(src, &staging, language, referenced_image_files) {
         Ok(copied) => copied,
         Err(err) => {
@@ -2799,6 +2811,12 @@ fn persist_import_recovery(app: &AppHandle, journal: &ImportRecoveryJournal) -> 
 
 fn validate_recovery_record(app: &AppHandle, record: &ImportReplacementRecord) -> Result<()> {
     let target = import_target_path(app, record.target)?;
+
+    validate_recovery_record_paths(&target, record)
+}
+
+/// Ensures recovery can only replace targets and sibling staging paths owned by this import.
+fn validate_recovery_record_paths(target: &Path, record: &ImportReplacementRecord) -> Result<()> {
     let parent = target
         .parent()
         .ok_or_else(|| anyhow!("import target has no parent"))?;
@@ -2808,20 +2826,44 @@ fn validate_recovery_record(app: &AppHandle, record: &ImportReplacementRecord) -
         .unwrap_or("import");
     let backup_name = record.backup.file_name().and_then(|name| name.to_str());
     let staging_name = record.staging.file_name().and_then(|name| name.to_str());
-    let staging_prefix = if record.target == ImportTarget::Resources {
-        format!(".{file_name}.importing-")
+    let is_staging_name_valid = if record.target == ImportTarget::Resources {
+        staging_name.is_some_and(|staging| is_resource_staging_name_valid(staging, file_name))
     } else {
-        ".tmp".to_owned()
+        staging_name.is_some_and(is_file_staging_name_valid)
     };
     let valid = record.staging.parent() == Some(parent)
         && record.backup.parent() == Some(parent)
-        && staging_name.is_some_and(|staging| staging.starts_with(&staging_prefix))
+        && is_staging_name_valid
         && backup_name.is_some_and(|backup| backup.starts_with(&format!(".{file_name}.rollback-")))
         && record.is_directory == (record.target == ImportTarget::Resources);
     if !valid {
         return Err(anyhow!("unsafe path in backup overwrite recovery journal").into());
     }
     Ok(())
+}
+
+/// Accepts the current compact suffix and the UUID suffix used by older recovery journals.
+fn is_resource_staging_name_valid(staging: &str, file_name: &str) -> bool {
+    let current_prefix = format!(".{file_name}-i");
+    if let Some(suffix) = staging.strip_prefix(&current_prefix) {
+        return suffix.len() == 16 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+
+    let legacy_prefix = format!(".{file_name}.importing-");
+    let Some(suffix) = staging.strip_prefix(&legacy_prefix) else {
+        return false;
+    };
+
+    suffix.len() == 36 && uuid::Uuid::parse_str(suffix).is_ok()
+}
+
+/// Matches the six-character alphanumeric suffix used by `NamedTempFile::new_in`.
+fn is_file_staging_name_valid(staging: &str) -> bool {
+    let Some(suffix) = staging.strip_prefix(".tmp") else {
+        return false;
+    };
+
+    suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn path_exists(path: &Path) -> Result<bool> {
@@ -3370,6 +3412,106 @@ mod tests {
         assert!(is_backup_path(old));
         assert!(normalize_backup_path(old.to_owned()).is_err());
         assert!(!is_backup_path(Path::new("history.zip")));
+    }
+
+    #[test]
+    fn recovery_record_accepts_compact_resource_staging_name() {
+        let dir = tempdir().unwrap();
+        let record = resource_recovery_record(dir.path(), ".resources-i0123456789abcdef");
+
+        assert!(validate_recovery_record_paths(&dir.path().join("resources"), &record).is_ok());
+    }
+
+    #[test]
+    fn recovery_record_accepts_legacy_resource_staging_name() {
+        let dir = tempdir().unwrap();
+        let record = resource_recovery_record(
+            dir.path(),
+            ".resources.importing-01234567-89ab-cdef-0123-456789abcdef",
+        );
+
+        assert!(validate_recovery_record_paths(&dir.path().join("resources"), &record).is_ok());
+    }
+
+    #[test]
+    fn recovery_record_accepts_named_temp_file_generated_staging_name() {
+        let dir = tempdir().unwrap();
+        let staging = NamedTempFile::new_in(dir.path()).unwrap();
+        let record = ImportReplacementRecord {
+            target: ImportTarget::Database,
+            staging: staging.path().to_path_buf(),
+            backup: dir.path().join(".clipboard.db.rollback-test"),
+            had_target: true,
+            is_directory: false,
+        };
+
+        assert!(validate_recovery_record_paths(&dir.path().join("clipboard.db"), &record).is_ok());
+    }
+
+    #[test]
+    fn recovery_record_rejects_invalid_resource_staging_names() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("resources");
+        for staging_name in [
+            ".resources-icons",
+            ".resources-i0123456789abcdeg",
+            ".resources-i0123456789abcdef0",
+            ".resources.importing-not-a-uuid",
+        ] {
+            let record = resource_recovery_record(dir.path(), staging_name);
+            assert!(validate_recovery_record_paths(&target, &record).is_err());
+        }
+    }
+
+    #[test]
+    fn recovery_record_rejects_staging_and_backup_outside_target_parent() {
+        let dir = tempdir().unwrap();
+        let other = tempdir().unwrap();
+        let target = dir.path().join("resources");
+
+        let mut record = resource_recovery_record(other.path(), ".resources-i0123456789abcdef");
+        record.backup = dir.path().join(".resources.rollback-test");
+        assert!(validate_recovery_record_paths(&target, &record).is_err());
+
+        let mut record = resource_recovery_record(dir.path(), ".resources-i0123456789abcdef");
+        record.backup = other.path().join(".resources.rollback-test");
+        assert!(validate_recovery_record_paths(&target, &record).is_err());
+
+        let mut record = resource_recovery_record(dir.path(), ".resources-i0123456789abcdef");
+        record.backup = dir.path().join("resources-backup");
+        assert!(validate_recovery_record_paths(&target, &record).is_err());
+    }
+
+    #[test]
+    fn recovery_record_rejects_malformed_file_staging_names() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("clipboard.db");
+        for staging_name in [".tmp", ".tmpabcde", ".tmpabcdefg", ".tmpabcde!"] {
+            let record = file_recovery_record(dir.path(), staging_name);
+            assert!(validate_recovery_record_paths(&target, &record).is_err());
+        }
+    }
+
+    /// Creates a valid-shaped resource recovery record under the given parent directory.
+    fn resource_recovery_record(parent: &Path, staging_name: &str) -> ImportReplacementRecord {
+        ImportReplacementRecord {
+            target: ImportTarget::Resources,
+            staging: parent.join(staging_name),
+            backup: parent.join(".resources.rollback-test"),
+            had_target: true,
+            is_directory: true,
+        }
+    }
+
+    /// Creates a valid-shaped file recovery record under the given parent directory.
+    fn file_recovery_record(parent: &Path, staging_name: &str) -> ImportReplacementRecord {
+        ImportReplacementRecord {
+            target: ImportTarget::Database,
+            staging: parent.join(staging_name),
+            backup: parent.join(".clipboard.db.rollback-test"),
+            had_target: true,
+            is_directory: false,
+        }
     }
 
     #[test]
