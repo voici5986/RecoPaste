@@ -20,6 +20,7 @@ import type {
   ClipboardItemQuery,
   ClipboardKind,
   ClipboardSubKind,
+  FileEntry,
   UpdateNoteResult,
 } from "@/types/clipboard";
 import type {
@@ -263,6 +264,32 @@ const toAppError = (error: unknown): AppError => {
 };
 
 /**
+ * 每个读请求单独分配 ID，同一 AbortSignal 可同时取消多个分页和计数。
+ * 只传递 ID 到 Rust，信号和监听器留在当前窗口。
+ */
+async function invokeRead<T>(
+  command: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<T> {
+  signal.throwIfAborted();
+  const readId = crypto.randomUUID();
+  const cancel = async () => {
+    try {
+      await invoke<void>(TAURI_COMMAND.CANCEL_CLIPBOARD_READ, { readId });
+    } catch {
+      log.warn("clipboard read cancellation unavailable");
+    }
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await invoke<T>(command, { ...args, readId });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+/**
  * invoke 的通用包装：失败 → log + toast + rethrow。
  * `label` 用于 toast 文案（"xxx 失败：message"）。
  */
@@ -270,11 +297,21 @@ const call = async <T>(
   command: string,
   labelKey: string,
   args?: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<T> => {
   try {
+    if (signal) return await invokeRead<T>(command, args ?? {}, signal);
     return await invoke<T>(command, args);
   } catch (error) {
+    if (signal?.aborted) throw error;
     const appError = toAppError(error);
+
+    if (
+      appError.message === "application is shutting down" ||
+      appError.message === "read cancelled"
+    ) {
+      throw appError;
+    }
 
     log.error(`invoke ${command} failed`, appError);
     getMessageApi().error(
@@ -682,13 +719,36 @@ export const deleteUnreferencedClipboardApps = (ids: string[]) => {
 };
 
 /**
- * 列表查询；返回顶页项 + 总数 + `hasMore`，供列表分页与 Footer 共用。
+ * 列表查询；返回当前页、`hasMore` 与可选精确总数。
  */
-export const listClipboardItems = (query: ClipboardItemQuery) => {
+export const listClipboardItems = (
+  options: ClipboardItemQuery & { signal?: AbortSignal },
+) => {
+  const { signal, ...query } = options;
   return call<ClipboardItemPage>(
     TAURI_COMMAND.LIST_CLIPBOARD_ITEMS,
     "commands:labels.loadClipboardList",
     { query },
+    signal,
+  );
+};
+
+export interface ClipboardFileDetails {
+  id: string;
+  contentHash: string;
+  fileEntries: FileEntry[];
+  filesPreviewKind: "imagePreview" | "list";
+}
+
+/** 文件补全失败时保留可用的文件名列表，由视口再次进入时重试。 */
+export const resolveClipboardListFiles = (
+  ids: string[],
+  signal: AbortSignal,
+) => {
+  return invokeRead<ClipboardFileDetails[]>(
+    TAURI_COMMAND.RESOLVE_CLIPBOARD_LIST_FILES,
+    { ids },
+    signal,
   );
 };
 
@@ -757,14 +817,22 @@ export const runSavedClip = (input: UseSavedClipInput) => {
 export const getClipboardImagePath = async (
   fileName: string,
   thumbnail = true,
+  signal?: AbortSignal,
 ) => {
   try {
+    if (signal)
+      return await invokeRead<string>(
+        TAURI_COMMAND.GET_CLIPBOARD_IMAGE_PATH,
+        { fileName, thumbnail },
+        signal,
+      );
     return await invoke<string>(TAURI_COMMAND.GET_CLIPBOARD_IMAGE_PATH, {
       fileName,
       thumbnail,
     });
   } catch (error) {
-    log.error("get clipboard image path failed", toAppError(error));
+    if (!signal?.aborted)
+      log.error("get clipboard image path failed", toAppError(error));
 
     return null;
   }
@@ -1336,11 +1404,15 @@ export const getClipboardPreviewState = () => {
 /**
  * 读取预览窗口 Content Viewer 所需的归一化 payload。
  */
-export const getClipboardPreviewPayload = (itemId: string) => {
+export const getClipboardPreviewPayload = (
+  itemId: string,
+  signal: AbortSignal,
+) => {
   return call<ClipboardPreviewPayload | null>(
     TAURI_COMMAND.GET_CLIPBOARD_PREVIEW_PAYLOAD,
     "commands:labels.loadPreviewContent",
     { itemId },
+    signal,
   );
 };
 

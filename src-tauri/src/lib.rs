@@ -23,6 +23,8 @@ mod storage;
 mod tray;
 mod window;
 
+use std::time::Duration;
+
 use tauri::{Manager, WindowEvent};
 
 pub fn run() {
@@ -99,6 +101,8 @@ pub fn run() {
             commands::restart_as_admin,
             commands::read_clipboard,
             commands::list_clipboard_items,
+            commands::cancel_clipboard_read,
+            commands::resolve_clipboard_list_files,
             commands::list_saved_clips,
             commands::create_saved_clip,
             commands::update_saved_clip,
@@ -186,6 +190,7 @@ pub fn run() {
 
             backup::recover_pending_overwrite_import(&handle)?;
             handle.manage(core::supervisor::AppSupervisor::new());
+            handle.manage(core::read_request::ReadRequests::default());
 
             crate::core::paths::allow_resource_assets(&handle)?;
 
@@ -348,6 +353,9 @@ pub(crate) fn begin_app_shutdown(app_handle: &tauri::AppHandle, exit_code: i32) 
         return;
     }
 
+    app_handle
+        .state::<core::read_request::ReadRequests>()
+        .cancel_all();
     shortcut::shutdown();
 
     #[cfg(target_os = "windows")]
@@ -358,11 +366,19 @@ pub(crate) fn begin_app_shutdown(app_handle: &tauri::AppHandle, exit_code: i32) 
 
     let app_handle = app_handle.clone();
     tauri::async_runtime::spawn(async move {
-        if let Some(ingest) = ingest {
-            ingest.stop_and_drain().await;
+        let drain = async {
+            if let Some(ingest) = ingest {
+                ingest.stop_and_drain().await;
+            }
+            supervisor.drain().await;
+        };
+        if tokio::time::timeout(Duration::from_secs(30), drain)
+            .await
+            .is_err()
+        {
+            log::error!("app shutdown hard deadline reached; forcing process exit");
         }
-
-        supervisor.drain().await;
+        core::performance::flush();
         supervisor.complete_shutdown();
 
         if exit_code == tauri::RESTART_EXIT_CODE {

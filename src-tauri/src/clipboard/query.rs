@@ -1,7 +1,8 @@
 //! Clipboard query service: database reads plus the view models and resources returned over IPC.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::Context;
 use chrono::{DateTime, Datelike, Local, Utc};
@@ -9,6 +10,8 @@ use serde::Serialize;
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::clipboard::{AppIconStore, FileIconStore, ImageStore, DIR_CACHE_KEY};
+use crate::core::read_request::ReadFlag;
+use crate::core::supervisor::AppSupervisor;
 use crate::core::{AppError, Result};
 use crate::db::models::{
     ClipboardAction, ClipboardApp, ClipboardItem, ClipboardItemPage, ClipboardItemQuery,
@@ -16,6 +19,17 @@ use crate::db::models::{
 };
 
 const PREVIEW_FILE_ENTRY_LIMIT: usize = 64;
+const PERFORMANCE_INFO_THRESHOLD_MS: u128 = 100;
+/// 限制同一轮文件列表最多并行抽取的 Windows 文件图标数量，避免阻塞线程池被单页请求占满。
+const ICON_EXTRACTION_BATCH_SIZE: usize = 4;
+
+/// Resources and lifecycle coordination shared by clipboard list and preview enrichment.
+pub(crate) struct ClipboardQueryContext<'a> {
+    pub supervisor: &'a AppSupervisor,
+    pub image_store: &'a ImageStore,
+    pub app_icon_store: Option<&'a AppIconStore>,
+    pub file_icon_store: &'a FileIconStore,
+}
 
 /// 单条文件 icon 查询的结果。
 #[derive(Debug, Serialize)]
@@ -77,27 +91,57 @@ pub struct ClipboardPreviewFileEntry {
 /// 查询一页记录并组装列表 DTO 与图标路径。DB 已在 enrichment 前剔除 lookahead 行。
 pub(crate) async fn list_clipboard_items(
     pool: &SqlitePool,
-    image_store: &ImageStore,
-    app_icon_store: &AppIconStore,
-    file_icon_store: &FileIconStore,
+    context: &ClipboardQueryContext<'_>,
     query: &ClipboardItemQuery,
     file_entry_limit: usize,
     redact_sensitive: bool,
 ) -> Result<ClipboardItemPage> {
+    let query_started = Instant::now();
     let (mut items, total, has_more) = crate::db::items::query_items_page(pool, query).await?;
+    let query_elapsed_ms = query_started.elapsed().as_millis();
     let now = Local::now();
 
+    let enrichment_started = Instant::now();
     for item in &mut items {
-        attach_image_thumbnail_path(image_store, item)?;
-        attach_source_app_icon_path(app_icon_store, item);
+        attach_image_thumbnail_path(context.image_store, item)?;
+        if let Some(app_icon_store) = context.app_icon_store {
+            attach_source_app_icon_path(app_icon_store, item);
+        }
     }
-    attach_file_entries(pool, file_icon_store, &mut items, file_entry_limit).await?;
+    prepare_file_entries(&mut items, file_entry_limit)?;
 
     for item in &mut items {
         attach_color_preview(item);
         attach_display_created_at(item, &now);
         redact_sensitive_list_item(item, redact_sensitive);
         item.available_actions = compute_available_actions(item);
+    }
+
+    let enrichment_elapsed_ms = enrichment_started.elapsed().as_millis();
+    if query_elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS
+        || enrichment_elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS
+    {
+        log::info!(
+            target: "performance",
+            "clipboard list query completed: rows={}, total_requested={}, total_returned={}, has_more={}, db_ms={}, enrichment_ms={}",
+            items.len(),
+            query.include_total,
+            total.is_some(),
+            has_more,
+            query_elapsed_ms,
+            enrichment_elapsed_ms,
+        );
+    } else {
+        log::debug!(
+            target: "performance",
+            "clipboard list query completed: rows={}, total_requested={}, total_returned={}, has_more={}, db_ms={}, enrichment_ms={}",
+            items.len(),
+            query.include_total,
+            total.is_some(),
+            has_more,
+            query_elapsed_ms,
+            enrichment_elapsed_ms,
+        );
     }
 
     Ok(ClipboardItemPage {
@@ -110,18 +154,19 @@ pub(crate) async fn list_clipboard_items(
 /// 将单条列表查询转换为与分页列表一致的视图数据。
 pub(crate) async fn enrich_clipboard_item(
     pool: &SqlitePool,
-    image_store: &ImageStore,
-    app_icon_store: &AppIconStore,
-    file_icon_store: &FileIconStore,
+    context: &ClipboardQueryContext<'_>,
     item: &mut ClipboardItem,
     file_entry_limit: usize,
     redact_sensitive: bool,
 ) -> Result<()> {
-    attach_image_thumbnail_path(image_store, item)?;
-    attach_source_app_icon_path(app_icon_store, item);
+    attach_image_thumbnail_path(context.image_store, item)?;
+    if let Some(app_icon_store) = context.app_icon_store {
+        attach_source_app_icon_path(app_icon_store, item);
+    }
     attach_file_entries(
         pool,
-        file_icon_store,
+        context.supervisor,
+        context.file_icon_store,
         std::slice::from_mut(item),
         file_entry_limit,
     )
@@ -199,8 +244,7 @@ pub(crate) async fn merge_clipboard_apps(
 /// 将完整记录转换为预览窗口 DTO。
 pub(crate) async fn build_clipboard_preview_payload(
     pool: &SqlitePool,
-    image_store: &ImageStore,
-    file_icon_store: &FileIconStore,
+    context: &ClipboardQueryContext<'_>,
     item: ClipboardItem,
     redact_sensitive: bool,
 ) -> Result<ClipboardPreviewPayload> {
@@ -215,13 +259,19 @@ pub(crate) async fn build_clipboard_preview_payload(
             text = Some(preview_text(&item, redact_sensitive));
         }
         ClipboardKind::Image => {
-            let path = image_store.origin_path(&item.content)?;
+            let path = context.image_store.origin_path(&item.content)?;
             image_exists = path.exists();
             image_path = Some(path_to_string(&path, "image path")?);
         }
         ClipboardKind::Files => {
             total_files = count_file_paths(&item.content)?;
-            files = build_preview_file_entries(pool, file_icon_store, &item).await?;
+            files = build_preview_file_entries(
+                pool,
+                context.supervisor,
+                context.file_icon_store,
+                &item,
+            )
+            .await?;
         }
     }
     let preview_sub_kind = preview_sub_kind(&item, redact_sensitive);
@@ -246,6 +296,7 @@ pub(crate) async fn build_clipboard_preview_payload(
 /// 批量解析一组文件 icon。先收集同页文件的 metadata 并一次查询 cache，再按原有顺序预热 miss。
 pub(crate) async fn resolve_file_icon_path(
     pool: &SqlitePool,
+    supervisor: &AppSupervisor,
     file_icon_store: &FileIconStore,
     path: &str,
     file_types: Option<&str>,
@@ -256,7 +307,8 @@ pub(crate) async fn resolve_file_icon_path(
         file_types: file_types.map(str::to_owned),
         index,
     }];
-    let mut resolved = resolve_file_icon_paths(pool, file_icon_store, &requests).await?;
+    let mut resolved =
+        resolve_file_icon_paths(pool, supervisor, file_icon_store, &requests).await?;
     let resolved = resolved.remove(0);
     Ok(FileIconResult {
         icon_path: resolved.icon_path,
@@ -284,39 +336,122 @@ struct FileIconResolution {
     size: Option<i64>,
 }
 
+struct FileIconExtractionRequest {
+    cache_key: String,
+    path: PathBuf,
+}
+
+/// 只为存在且未命中缓存的路径生成一次图标抽取任务。
+fn build_icon_extraction_plan(
+    requests: &[FileIconRequest],
+    metadata: &[FilePathMetadata],
+    cache_keys: &[String],
+    cached_icons: &HashMap<String, String>,
+    suppressed_paths: &HashSet<String>,
+) -> Vec<FileIconExtractionRequest> {
+    let mut seen = HashSet::new();
+    let mut plan = Vec::new();
+
+    for ((request, metadata), cache_key) in requests.iter().zip(metadata).zip(cache_keys) {
+        if !metadata.exists
+            || cached_icons.contains_key(cache_key)
+            || suppressed_paths.contains(&request.path)
+        {
+            continue;
+        }
+        if !seen.insert(cache_key.clone()) {
+            continue;
+        }
+        plan.push(FileIconExtractionRequest {
+            cache_key: cache_key.clone(),
+            path: PathBuf::from(&request.path),
+        });
+    }
+
+    plan
+}
+
+/// 每个路径只检查一次，最多四个受管阻塞任务。按原始顺序还原重复路径。
+async fn read_file_metadata(
+    supervisor: &AppSupervisor,
+    requests: &[FileIconRequest],
+) -> Result<Vec<FilePathMetadata>> {
+    let started = Instant::now();
+    let paths = requests
+        .iter()
+        .map(|request| request.path.as_str())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut handles = Vec::new();
+    for chunk in paths.chunks(paths.len().div_ceil(4).max(1)) {
+        let chunk = chunk.to_vec();
+        let flag = ReadFlag::current();
+        flag.check()?;
+        let handle = supervisor
+            .spawn_blocking("file-metadata", move || {
+                chunk
+                    .into_iter()
+                    .map(|path| {
+                        flag.check()?;
+                        let metadata = Path::new(&path).metadata().ok();
+                        let info = FilePathMetadata {
+                            exists: metadata.is_some(),
+                            is_dir: metadata.as_ref().map(|value| value.is_dir()),
+                            size: metadata.map(|value| value.len() as i64),
+                        };
+                        Ok((path, info))
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .ok_or_else(|| AppError::Clipboard("application is shutting down".to_owned()))?;
+        handles.push(handle);
+    }
+    let mut results = HashMap::with_capacity(paths.len());
+    for handle in handles {
+        results.extend(handle.await.map_err(|err| {
+            AppError::Clipboard(format!("file metadata task join failed: {err}"))
+        })??);
+    }
+    let elapsed_ms = started.elapsed().as_millis();
+    log::log!(target:"performance", if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {log::Level::Info} else {log::Level::Debug}, "clipboard.file_metadata_ms paths={} unique={} elapsed_ms={}", requests.len(), paths.len(), elapsed_ms);
+    Ok(requests
+        .iter()
+        .map(|request| results[&request.path])
+        .collect())
+}
+
+/// Resolves file metadata and cached icons for each requested path, extracting icons when needed.
 async fn resolve_file_icon_paths(
     pool: &SqlitePool,
+    supervisor: &AppSupervisor,
     file_icon_store: &FileIconStore,
     requests: &[FileIconRequest],
+) -> Result<Vec<FileIconResolution>> {
+    resolve_file_icons_with(pool, supervisor, file_icon_store, requests, |path| {
+        crate::clipboard::icon_png(path, None)
+    })
+    .await
+}
+
+/// 仅在实际抽取完成时更新该路径的冷却状态，同键的其他记录只共享成功结果。
+async fn resolve_file_icons_with(
+    pool: &SqlitePool,
+    supervisor: &AppSupervisor,
+    file_icon_store: &FileIconStore,
+    requests: &[FileIconRequest],
+    extract: fn(&Path) -> Option<Vec<u8>>,
 ) -> Result<Vec<FileIconResolution>> {
     if requests.is_empty() {
         return Ok(Vec::new());
     }
 
-    let paths = requests
-        .iter()
-        .map(|request| PathBuf::from(&request.path))
-        .collect::<Vec<_>>();
-    let metadata = tauri::async_runtime::spawn_blocking(move || {
-        paths
-            .iter()
-            .map(|path| match path.metadata() {
-                Ok(metadata) => FilePathMetadata {
-                    exists: true,
-                    is_dir: Some(metadata.is_dir()),
-                    size: Some(metadata.len() as i64),
-                },
-                Err(_) => FilePathMetadata {
-                    exists: false,
-                    is_dir: None,
-                    size: None,
-                },
-            })
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|err| AppError::Clipboard(format!("file metadata task join failed: {err}")))?;
+    let started = Instant::now();
 
+    let metadata = read_file_metadata(supervisor, requests).await?;
+
+    ReadFlag::current().check()?;
     let platform = current_platform();
     let cache_keys = requests
         .iter()
@@ -331,12 +466,69 @@ async fn resolve_file_icon_paths(
         })
         .collect::<Vec<_>>();
     let mut cached_icons = query_file_icon_cache(pool, &cache_keys, platform).await?;
-    let mut resolved = Vec::with_capacity(requests.len());
+    cached_icons.retain(|_, icon_file| file_icon_store.icon_path(icon_file).is_file());
 
+    let suppressed_paths = file_icon_store
+        .suppressed_extraction_paths(requests.iter().map(|request| request.path.as_str()));
+    let extraction_plan = build_icon_extraction_plan(
+        requests,
+        &metadata,
+        &cache_keys,
+        &cached_icons,
+        &suppressed_paths,
+    );
+    let missing_files = metadata.iter().filter(|entry| !entry.exists).count();
+    let mut extracted_icons = HashMap::with_capacity(extraction_plan.len());
+    let mut extraction_failures = 0usize;
+    for batch in extraction_plan.chunks(ICON_EXTRACTION_BATCH_SIZE) {
+        ReadFlag::current().check()?;
+        let handles = batch
+            .iter()
+            .map(|request| {
+                let cache_key = request.cache_key.clone();
+                let path = request.path.clone();
+                let flag = ReadFlag::current();
+                supervisor.spawn_blocking("file-icon-extraction", move || {
+                    if flag.cancelled() {
+                        return None;
+                    }
+                    let png = extract(&path);
+                    Some((cache_key, path, png))
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| AppError::Clipboard("application is shutting down".to_owned()))?;
+
+        for handle in handles {
+            let (cache_key, path, png) = handle
+                .await
+                .map_err(|err| {
+                    AppError::Clipboard(format!("icon extract task join failed: {err}"))
+                })?
+                .ok_or_else(|| AppError::Clipboard("read cancelled".into()))?;
+            ReadFlag::current().check()?;
+            let path = path.to_string_lossy();
+            if let Some(png) = png {
+                file_icon_store.clear_extraction_failure(&path);
+                extracted_icons.insert(cache_key, png);
+            } else {
+                extraction_failures += 1;
+                file_icon_store.remember_extraction_failure(&path);
+            }
+        }
+    }
+
+    ReadFlag::current().check()?;
+    let mut resolved = Vec::with_capacity(requests.len());
+    let mut pending_icon_upserts = Vec::new();
+
+    let mut cache_hits = 0usize;
+    let mut suppressed_extractions = 0usize;
     for ((request, metadata), cache_key) in requests.iter().zip(metadata).zip(cache_keys) {
         if let Some(icon_file) = cached_icons.get(&cache_key) {
             let icon_path = file_icon_store.icon_path(icon_file);
             if icon_path.exists() {
+                cache_hits += 1;
                 resolved.push(FileIconResolution {
                     icon_path: icon_path.to_str().map(str::to_owned),
                     exists: metadata.exists,
@@ -357,14 +549,10 @@ async fn resolve_file_icon_paths(
             continue;
         }
 
-        let path_for_extract = PathBuf::from(&request.path);
-        let png_bytes = tauri::async_runtime::spawn_blocking(move || {
-            crate::clipboard::icon_png(&path_for_extract, None)
-        })
-        .await
-        .map_err(|err| AppError::Clipboard(format!("icon extract task join failed: {err}")))?;
-
-        let Some(png) = png_bytes else {
+        let Some(png) = extracted_icons.get(&cache_key) else {
+            if suppressed_paths.contains(&request.path) {
+                suppressed_extractions += 1;
+            }
             resolved.push(FileIconResolution {
                 icon_path: None,
                 exists: true,
@@ -374,8 +562,8 @@ async fn resolve_file_icon_paths(
             continue;
         };
 
-        let icon_file = file_icon_store.store(&png)?;
-        crate::db::file_icons::upsert_icon(pool, &cache_key, platform, &icon_file).await?;
+        let icon_file = file_icon_store.store(png)?;
+        pending_icon_upserts.push((cache_key.clone(), icon_file.clone()));
         let icon_path = file_icon_store.icon_path(&icon_file);
         cached_icons.insert(cache_key, icon_file);
         resolved.push(FileIconResolution {
@@ -384,6 +572,35 @@ async fn resolve_file_icon_paths(
             is_dir: metadata.is_dir,
             size: metadata.size,
         });
+    }
+
+    crate::db::file_icons::upsert_icons(pool, platform, &pending_icon_upserts).await?;
+
+    let elapsed_ms = started.elapsed().as_millis();
+    if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+        log::info!(
+            target: "performance",
+            "file icon resolution completed: requests={}, cache_hits={}, extraction_attempts={}, extraction_failures={}, suppressed_extractions={}, missing_files={}, elapsed_ms={}",
+            requests.len(),
+            cache_hits,
+            extraction_plan.len(),
+            extraction_failures,
+            suppressed_extractions,
+            missing_files,
+            elapsed_ms,
+        );
+    } else {
+        log::debug!(
+            target: "performance",
+            "file icon resolution completed: requests={}, cache_hits={}, extraction_attempts={}, extraction_failures={}, suppressed_extractions={}, missing_files={}, elapsed_ms={}",
+            requests.len(),
+            cache_hits,
+            extraction_plan.len(),
+            extraction_failures,
+            suppressed_extractions,
+            missing_files,
+            elapsed_ms,
+        );
     }
 
     Ok(resolved)
@@ -456,60 +673,97 @@ fn current_platform() -> Platform {
     Platform::Windows
 }
 
+/// 只使用数据库字段生成列表行。未检查的图片也先显示文件名，不发起资源请求。
+fn prepare_file_entries(items: &mut [ClipboardItem], limit: usize) -> Result<()> {
+    for item in items
+        .iter_mut()
+        .filter(|item| item.kind == ClipboardKind::Files)
+    {
+        let mut types = item.file_types.as_deref().unwrap_or_default().split(',');
+        let entries = file_paths(&item.content, limit)?
+            .into_iter()
+            .map(|path| {
+                let is_dir = types.next() == Some("d");
+                FileEntry {
+                    name: file_name(&path),
+                    is_dir,
+                    is_image: !is_dir && is_image_path(&path),
+                    path,
+                    exists: None,
+                    icon_path: None,
+                }
+            })
+            .collect();
+        item.file_entries = Some(entries);
+        item.files_preview_kind = Some(FilesPreviewKind::List);
+    }
+    Ok(())
+}
+
+/// 只回传文件展示字段，不覆盖计数、收藏、备注等可能已变化的列表状态。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardFileDetails {
+    id: String,
+    content_hash: String,
+    file_entries: Vec<FileEntry>,
+    files_preview_kind: FilesPreviewKind,
+}
+
+/// 按可见记录批量补全文件状态。记录在两次查询之间被删除时自然跳过。
+pub(crate) async fn resolve_list_files(
+    pool: &SqlitePool,
+    supervisor: &AppSupervisor,
+    store: &FileIconStore,
+    ids: &[String],
+    limit: usize,
+) -> Result<Vec<ClipboardFileDetails>> {
+    let mut items = crate::db::items::find_file_items_for_list(pool, ids).await?;
+    attach_file_entries(pool, supervisor, store, &mut items, limit).await?;
+    Ok(items
+        .into_iter()
+        .map(|item| ClipboardFileDetails {
+            id: item.id,
+            content_hash: item.content_hash,
+            file_entries: item.file_entries.unwrap_or_default(),
+            files_preview_kind: item.files_preview_kind.unwrap_or(FilesPreviewKind::List),
+        })
+        .collect())
+}
+
+/// 同一批文件共享元信息读取和按类型去重的图标抽取。
 async fn attach_file_entries(
     pool: &SqlitePool,
+    supervisor: &AppSupervisor,
     store: &FileIconStore,
     items: &mut [ClipboardItem],
     limit: usize,
 ) -> Result<()> {
+    prepare_file_entries(items, limit)?;
     let mut requests = Vec::new();
-    let mut item_request_ranges = Vec::with_capacity(items.len());
-
     for item in items.iter() {
-        let start = requests.len();
-        if item.kind == ClipboardKind::Files {
-            let paths = file_paths(&item.content, limit)?;
-            for (index, path) in paths.iter().enumerate() {
-                requests.push(FileIconRequest {
-                    path: path.clone(),
-                    file_types: item.file_types.clone(),
-                    index,
-                });
-            }
-        }
-        item_request_ranges.push(start..requests.len());
-    }
-
-    let resolved = resolve_file_icon_paths(pool, store, &requests).await?;
-    for (item, range) in items.iter_mut().zip(item_request_ranges) {
-        if item.kind != ClipboardKind::Files || range.is_empty() {
-            continue;
-        }
-
-        let paths = file_paths(&item.content, limit)?;
-        let types = item
-            .file_types
-            .as_deref()
-            .unwrap_or("")
-            .split(',')
-            .collect::<Vec<_>>();
-        let mut entries = Vec::with_capacity(paths.len());
-        for (offset, path) in paths.iter().enumerate() {
-            let icon = &resolved[range.start + offset];
-            let is_dir = types.get(offset).copied() == Some("d");
-            entries.push(FileEntry {
-                path: path.clone(),
-                name: file_name(path),
-                is_dir,
-                is_image: !is_dir && is_image_path(path),
-                exists: icon.exists,
-                icon_path: icon.icon_path.clone(),
+        for (index, entry) in item.file_entries.iter().flatten().enumerate() {
+            requests.push(FileIconRequest {
+                path: entry.path.clone(),
+                file_types: item.file_types.clone(),
+                index,
             });
         }
+    }
 
-        item.file_entries = Some(entries);
-        item.files_preview_kind = Some(match item.file_entries.as_deref() {
-            Some([only]) if only.is_image && only.exists => FilesPreviewKind::ImagePreview,
+    let mut resolved = resolve_file_icon_paths(pool, supervisor, store, &requests)
+        .await?
+        .into_iter();
+    for item in items {
+        let Some(entries) = &mut item.file_entries else {
+            continue;
+        };
+        for (entry, icon) in entries.iter_mut().zip(&mut resolved) {
+            entry.exists = Some(icon.exists);
+            entry.icon_path = icon.icon_path;
+        }
+        item.files_preview_kind = Some(match entries.as_slice() {
+            [only] if only.is_image && only.exists == Some(true) => FilesPreviewKind::ImagePreview,
             _ => FilesPreviewKind::List,
         });
     }
@@ -518,6 +772,7 @@ async fn attach_file_entries(
 
 async fn build_preview_file_entries(
     pool: &SqlitePool,
+    supervisor: &AppSupervisor,
     store: &FileIconStore,
     item: &ClipboardItem,
 ) -> Result<Vec<ClipboardPreviewFileEntry>> {
@@ -531,7 +786,7 @@ async fn build_preview_file_entries(
             index,
         })
         .collect::<Vec<_>>();
-    let resolved = resolve_file_icon_paths(pool, store, &requests).await?;
+    let resolved = resolve_file_icon_paths(pool, supervisor, store, &requests).await?;
     let types = item
         .file_types
         .as_deref()
@@ -905,5 +1160,158 @@ mod tests {
             file_icon_cache_key(Path::new("Makefile"), None, 0, None),
             "Makefile"
         );
+    }
+
+    #[tokio::test]
+    async fn list_files_returns_names_without_starting_disk_work() {
+        let pool = crate::db::test_support::memory_pool().await;
+        let mut item = text_item("missing.png\nother.pdf");
+        item.kind = ClipboardKind::Files;
+        crate::db::items::insert_item(&pool, &item).await.unwrap();
+        let supervisor = AppSupervisor::new();
+        supervisor.request_shutdown();
+        let icons = FileIconStore::for_test(PathBuf::new());
+        let context = ClipboardQueryContext {
+            supervisor: &supervisor,
+            image_store: &ImageStore::for_test(PathBuf::new()),
+            app_icon_store: None,
+            file_icon_store: &icons,
+        };
+        let page = list_clipboard_items(&pool, &context, &ClipboardItemQuery::default(), 1, false)
+            .await
+            .unwrap();
+        let row = &page.list[0];
+        let entries = row.file_entries.as_ref().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "missing.png");
+        assert_eq!(entries[0].exists, None);
+        assert_eq!(row.files_preview_kind, Some(FilesPreviewKind::List));
+
+        let details = resolve_list_files(
+            &pool,
+            &AppSupervisor::new(),
+            &icons,
+            &[item.id, "deleted".into()],
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].file_entries[0].exists, Some(false));
+        assert_eq!(details[0].files_preview_kind, FilesPreviewKind::List);
+    }
+
+    #[tokio::test]
+    async fn failed_icon_only_suppresses_the_attempted_path() {
+        let pool = crate::db::test_support::memory_pool().await;
+        let icons = FileIconStore::for_test(PathBuf::new());
+        let supervisor = AppSupervisor::new();
+        let requests = ["src/lib.rs", "src/main.rs"].map(|name| FileIconRequest {
+            path: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+            file_types: None,
+            index: 0,
+        });
+        let result = resolve_file_icons_with(&pool, &supervisor, &icons, &requests, |path| {
+            assert!(path.ends_with("lib.rs"));
+            None
+        })
+        .await
+        .unwrap();
+        assert!(result
+            .iter()
+            .all(|entry| entry.exists && entry.icon_path.is_none()));
+        let suppressed = || {
+            icons.suppressed_extraction_paths(requests.iter().map(|request| request.path.as_str()))
+        };
+        assert_eq!(suppressed(), HashSet::from([requests[0].path.clone()]));
+        resolve_file_icons_with(&pool, &supervisor, &icons, &requests[1..], |path| {
+            assert!(path.ends_with("main.rs"));
+            None
+        })
+        .await
+        .unwrap();
+        assert_eq!(suppressed().len(), 2);
+    }
+
+    #[test]
+    fn icon_extraction_plan_deduplicates_cached_and_missing_entries() {
+        let requests = vec![
+            FileIconRequest {
+                path: "cooling-down.pdf".to_owned(),
+                file_types: None,
+                index: 0,
+            },
+            FileIconRequest {
+                path: "first.pdf".to_owned(),
+                file_types: None,
+                index: 0,
+            },
+            FileIconRequest {
+                path: "second.pdf".to_owned(),
+                file_types: None,
+                index: 0,
+            },
+            FileIconRequest {
+                path: "third.exe".to_owned(),
+                file_types: None,
+                index: 0,
+            },
+            FileIconRequest {
+                path: "missing.pdf".to_owned(),
+                file_types: None,
+                index: 0,
+            },
+        ];
+        let metadata = vec![
+            FilePathMetadata {
+                exists: true,
+                is_dir: Some(false),
+                size: Some(1),
+            },
+            FilePathMetadata {
+                exists: true,
+                is_dir: Some(false),
+                size: Some(1),
+            },
+            FilePathMetadata {
+                exists: true,
+                is_dir: Some(false),
+                size: Some(1),
+            },
+            FilePathMetadata {
+                exists: true,
+                is_dir: Some(false),
+                size: Some(1),
+            },
+            FilePathMetadata {
+                exists: false,
+                is_dir: None,
+                size: None,
+            },
+        ];
+        let cache_keys = vec![
+            ".pdf".to_owned(),
+            ".pdf".to_owned(),
+            ".pdf".to_owned(),
+            "third.exe".to_owned(),
+            ".pdf".to_owned(),
+        ];
+        let cached_icons = HashMap::from([(String::from("third.exe"), String::from("cached.png"))]);
+        let suppressed_paths = HashSet::from(["cooling-down.pdf".to_owned()]);
+
+        let plan = build_icon_extraction_plan(
+            &requests,
+            &metadata,
+            &cache_keys,
+            &cached_icons,
+            &suppressed_paths,
+        );
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].cache_key, ".pdf");
+        assert_eq!(plan[0].path, Path::new("first.pdf"));
     }
 }

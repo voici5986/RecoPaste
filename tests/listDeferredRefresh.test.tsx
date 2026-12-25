@@ -246,7 +246,7 @@ test("非顶部的普通更新保留总数，回顶后再刷新总数", async ()
   });
 
   expect(listClipboardItems).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 0 }),
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
   );
   expect(clipboardStatsState.total).toBe(90);
 });
@@ -509,7 +509,7 @@ test("隐藏窗口收到剪贴板更新时在后台刷新深页范围", async ()
 
   expect(listClipboardItems.mock.calls.length).toBeGreaterThan(callCount);
   expect(listClipboardItems).toHaveBeenCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 30 }),
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
   );
   expect(listClipboardItems).toHaveBeenCalledWith(
     expect.objectContaining({ includeTotal: false, offset: 0 }),
@@ -558,7 +558,7 @@ test("隐藏期后台刷新失败后，重开窗口会重新查询", async () =>
     callsAfterFailure,
   );
   expect(listClipboardItems).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 0 }),
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
   );
   expect(clipboardStatsState.total).toBe(91);
 });
@@ -598,7 +598,7 @@ test("可见刷新连续失败后再次显示仍会恢复", async () => {
     root.render(createElement(List));
   });
 
-  expect(listClipboardItems.mock.calls.length).toBe(callsAfterTwoFailures + 1);
+  expect(listClipboardItems.mock.calls.length).toBe(callsAfterTwoFailures + 2);
   expect(clipboardStatsState.total).toBe(90);
 });
 
@@ -639,7 +639,7 @@ test("Dormant 恢复时挂起刷新只发起一次查询", async () => {
     root.render(createElement(List));
   });
 
-  expect(listClipboardItems).toHaveBeenCalledTimes(callsBeforeShow + 1);
+  expect(listClipboardItems).toHaveBeenCalledTimes(callsBeforeShow + 2);
 });
 
 test("Dormant 首次不查询，显示后的首次查询失败会重试", async () => {
@@ -677,13 +677,18 @@ test("Dormant 首次不查询，显示后的首次查询失败会重试", async 
     root.render(createElement(List));
   });
 
-  expect(listClipboardItems).toHaveBeenCalledTimes(callsBeforeVisible + 2);
+  expect(listClipboardItems).toHaveBeenCalledTimes(callsBeforeVisible + 3);
   expect(clipboardStatsState.total).toBe(90);
 });
 
 test("每个可见失败波次最多自动重试一次", async () => {
   const onUpdated = mocks.listeners.get(TAURI_EVENT.CLIPBOARD_UPDATED);
   expect(onUpdated).toBeTypeOf("function");
+  const getPageRequestCount = () => {
+    return listClipboardItems.mock.calls.filter(([query]) => {
+      return (query.limit ?? 0) > 0;
+    }).length;
+  };
 
   mocks.lifecycle.phase = "hiddenWarm";
   mocks.lifecycle.visible = false;
@@ -697,7 +702,7 @@ test("每个可见失败波次最多自动重试一次", async () => {
     onUpdated?.({ payload: { kind: "text" } });
   });
 
-  const callsBeforeOpen = listClipboardItems.mock.calls.length;
+  const callsBeforeOpen = getPageRequestCount();
   mocks.lifecycle.generation += 1;
   mocks.lifecycle.phase = "visible";
   mocks.lifecycle.visible = true;
@@ -705,7 +710,7 @@ test("每个可见失败波次最多自动重试一次", async () => {
     root.render(createElement(List));
   });
 
-  const callsAfterRetry = listClipboardItems.mock.calls.length;
+  const callsAfterRetry = getPageRequestCount();
   expect(callsAfterRetry).toBe(callsBeforeOpen + 2);
 
   listClipboardItems.mockRejectedValueOnce(
@@ -715,7 +720,7 @@ test("每个可见失败波次最多自动重试一次", async () => {
     onUpdated?.({ payload: { kind: "text" } });
   });
 
-  expect(listClipboardItems).toHaveBeenCalledTimes(callsAfterRetry + 2);
+  expect(getPageRequestCount()).toBe(callsAfterRetry + 2);
 });
 
 test("Dormant 阶段不查询，显示后补拉一次", async () => {
@@ -742,5 +747,5 @@ test("Dormant 阶段不查询，显示后补拉一次", async () => {
     root.render(createElement(List));
   });
 
-  expect(listClipboardItems).toHaveBeenCalledTimes(callsAfterDormant + 1);
+  expect(listClipboardItems).toHaveBeenCalledTimes(callsAfterDormant + 2);
 });

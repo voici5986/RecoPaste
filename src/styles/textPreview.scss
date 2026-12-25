@@ -88,6 +88,15 @@
     border-collapse: collapse;
   }
 
+  // Full preview content is wrapped by the shared OverlayScrollbars viewport.
+  // Keep compact saved-clip cards self-contained with their existing native scroll.
+  &:not(.rendered-text-preview-compact) {
+    pre,
+    table {
+      overflow: visible;
+    }
+  }
+
   th,
   td {
     padding: 0.25rem 0.5rem;

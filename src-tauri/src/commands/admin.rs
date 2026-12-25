@@ -7,6 +7,7 @@ use crate::settings::{Settings, SettingsStore};
 
 #[tauri::command]
 pub async fn get_run_as_admin_status(app: AppHandle) -> Result<AdminLaunchStatus> {
+    let _task = super::track_operation(&app, "get-run-as-admin-status")?;
     let configured = app.state::<SettingsStore>().snapshot().general.run_as_admin;
 
     Ok(admin::status(configured))
@@ -30,7 +31,9 @@ pub async fn set_run_as_admin(app: AppHandle, enabled: bool) -> Result<Settings>
 
 #[tauri::command]
 pub async fn restart_as_admin(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "restart-as-admin")?;
     admin::launch_elevated_current_process()?;
+    drop(_task);
     app.exit(0);
 
     Ok(())

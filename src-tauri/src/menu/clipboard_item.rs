@@ -157,6 +157,7 @@ pub async fn popup_clipboard_item_menu(
     db: State<'_, DatabaseState>,
     input: PopupClipboardItemMenuInput,
 ) -> Result<()> {
+    let _task = crate::commands::track_operation(&app, "popup-clipboard-item-menu")?;
     let pool = db.pool().await;
     let groups = crate::db::groups::list_groups(&pool)
         .await?

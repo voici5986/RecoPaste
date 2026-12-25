@@ -2,10 +2,12 @@ use anyhow::Context;
 use blake3::Hasher;
 use chrono::{DateTime, Utc};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use std::time::Instant;
 
 use crate::core::Result;
 use crate::db::models::{ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardKind};
 
+const PERFORMANCE_INFO_THRESHOLD_MS: u128 = 100;
 const SELECT_ITEM: &str = "SELECT id, kind, sub_kind, group_id, source_app_id, content, \
      content_hash, search_text, summary, file_types, size, width, height, use_count, is_favorite, is_pinned, \
      is_sensitive, platform, note, created_at, updated_at FROM clipboard_items";
@@ -181,6 +183,11 @@ pub async fn query_items_page(
     q: &ClipboardItemQuery,
 ) -> Result<(Vec<ClipboardItem>, Option<i64>, bool)> {
     let keyword = KeywordFilter::from_keyword(q.keyword.as_deref());
+    if q.include_total && q.limit <= 0 && q.offset == 0 && q.after.is_none() {
+        let total = fetch_items_count(pool, q, keyword).await?;
+        return Ok((Vec::new(), Some(total), total > 0));
+    }
+
     let (items, total) = if q.include_total {
         let (items, total) = tokio::try_join!(
             fetch_items(pool, q, keyword.clone()),
@@ -220,6 +227,28 @@ pub async fn find_item_updated_at_by_id(
             .context("failed to find clipboard item version by id")?;
 
     Ok(updated_at)
+}
+
+/// 按可见行 ID 一次取回文件记录，不接受前端提供的磁盘路径。
+pub(crate) async fn find_file_items_for_list(
+    pool: &SqlitePool,
+    ids: &[String],
+) -> Result<Vec<ClipboardItem>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut qb = QueryBuilder::<Sqlite>::new(LIST_SELECT_ITEM);
+    qb.push(" WHERE clipboard_items.kind = 'files' AND clipboard_items.id IN (");
+    let mut values = qb.separated(", ");
+    for id in ids {
+        values.push_bind(id);
+    }
+    values.push_unseparated(")");
+    Ok(qb
+        .build_query_as()
+        .fetch_all(pool)
+        .await
+        .context("failed to load file rows")?)
 }
 
 /// 按 `id` 查找单条记录的「列表视图」副本——与 [`fetch_items`] 走同款 [`LIST_SELECT_ITEM`] 裁剪：
@@ -362,6 +391,31 @@ pub struct CleanupOutcome {
     pub image_files: Vec<String>,
 }
 
+/// 查询仍被 image 历史记录引用的图片文件名。
+pub(crate) async fn referenced_image_files(
+    pool: &SqlitePool,
+) -> Result<std::collections::HashSet<String>> {
+    let rows =
+        sqlx::query_scalar::<_, String>("SELECT content FROM clipboard_items WHERE kind = 'image'")
+            .fetch_all(pool)
+            .await
+            .context("failed to query referenced image files")?;
+
+    Ok(rows.into_iter().collect())
+}
+
+/// 只探测首条超额记录，额度以内无需获取维护锁。
+pub async fn history_over_limit(pool: &SqlitePool, max: u32) -> Result<bool> {
+    Ok(sqlx::query(
+        "SELECT 1 FROM clipboard_items WHERE is_pinned = 0 AND is_favorite = 0 LIMIT 1 OFFSET ?",
+    )
+    .bind(i64::from(max))
+    .fetch_optional(pool)
+    .await
+    .context("check history limit")?
+    .is_some())
+}
+
 /// 历史清理：按「最近使用时间下限」和「最大条数」删除条目；置顶 / 收藏项一律保留。
 /// 返回删除行数与被删图片的文件名。`older_than = None` 跳过时长清理；`max_count = None` 或 `Some(0)` 跳过条数清理。
 pub async fn cleanup_history(
@@ -370,15 +424,19 @@ pub async fn cleanup_history(
     max_count: Option<u32>,
 ) -> Result<CleanupOutcome> {
     let mut outcome = CleanupOutcome::default();
+    let mut transaction = pool
+        .begin()
+        .await
+        .context("failed to begin history cleanup")?;
 
     if let Some(cutoff) = older_than {
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items \
              WHERE is_pinned = 0 AND is_favorite = 0 AND updated_at < ? \
-             RETURNING kind, content",
+             RETURNING kind, CASE WHEN kind = 'image' THEN content ELSE '' END",
         )
         .bind(cutoff)
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .context("failed to cleanup clipboard items by retention")?;
         absorb_deleted(&mut outcome, rows);
@@ -391,17 +449,22 @@ pub async fn cleanup_history(
             "DELETE FROM clipboard_items WHERE id IN ( \
                  SELECT id FROM clipboard_items \
                  WHERE is_pinned = 0 AND is_favorite = 0 \
-                 ORDER BY updated_at DESC, created_at DESC \
+                 ORDER BY updated_at DESC, created_at DESC, id DESC \
                  LIMIT -1 OFFSET ? \
              ) \
-             RETURNING kind, content",
+             RETURNING kind, CASE WHEN kind = 'image' THEN content ELSE '' END",
         )
         .bind(max as i64)
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .context("failed to cleanup clipboard items by max_count")?;
         absorb_deleted(&mut outcome, rows);
     }
+
+    transaction
+        .commit()
+        .await
+        .context("failed to commit history cleanup")?;
 
     Ok(outcome)
 }
@@ -432,7 +495,7 @@ pub async fn clear_items(
         qb.push(if has_condition { " AND " } else { " WHERE " });
         qb.push("is_pinned = 0");
     }
-    qb.push(" RETURNING kind, content");
+    qb.push(" RETURNING kind, CASE WHEN kind = 'image' THEN content ELSE '' END");
 
     let rows = qb
         .build_query_as::<(ClipboardKind, String)>()
@@ -506,6 +569,72 @@ fn escape_like(keyword: &str) -> String {
     out
 }
 
+/// 性能探针与实际分页使用相同的过滤、排序和预取条件。
+fn append_list_page(
+    qb: &mut QueryBuilder<Sqlite>,
+    q: &ClipboardItemQuery,
+    keyword: &KeywordFilter,
+) {
+    qb.push(" WHERE 1 = 1");
+    push_filter_clauses(qb, q, keyword);
+    if let Some(cursor) = &q.after {
+        qb.push(
+            " AND (clipboard_items.is_pinned, clipboard_items.updated_at, \
+                  clipboard_items.created_at, clipboard_items.id) < (",
+        )
+        .push_bind(cursor.is_pinned)
+        .push(", ")
+        .push_bind(cursor.updated_at)
+        .push(", ")
+        .push_bind(cursor.created_at)
+        .push(", ")
+        .push_bind(cursor.id.clone())
+        .push(")");
+    }
+
+    qb.push(
+        " ORDER BY clipboard_items.is_pinned DESC, clipboard_items.updated_at DESC, \
+         clipboard_items.created_at DESC, clipboard_items.id DESC",
+    );
+
+    let limit = q.limit.max(0);
+    qb.push(" LIMIT ").push_bind(limit.saturating_add(1));
+    qb.push(" OFFSET ").push_bind(q.offset);
+}
+
+/// 进度回调只属于本次读取。即使 future 提前丢弃，弱引用也不会中断连接池的下一条语句。
+struct ListConnection {
+    flag: std::sync::Arc<crate::core::read_request::ReadFlag>,
+    connection: sqlx::pool::PoolConnection<Sqlite>,
+}
+
+impl ListConnection {
+    async fn acquire(pool: &SqlitePool) -> Result<Self> {
+        let flag = std::sync::Arc::new(crate::core::read_request::ReadFlag::current());
+        flag.check()?;
+        let mut connection = pool.acquire().await.context("acquire list connection")?;
+        flag.check()?;
+        let weak = std::sync::Arc::downgrade(&flag);
+        connection
+            .lock_handle()
+            .await
+            .context("lock list connection")?
+            .set_progress_handler(4096, move || {
+                weak.upgrade().is_none_or(|flag| !flag.cancelled())
+            });
+        Ok(Self { flag, connection })
+    }
+
+    async fn finish(mut self) -> Result<()> {
+        self.connection
+            .lock_handle()
+            .await
+            .context("release list connection")?
+            .remove_progress_handler();
+        self.flag.check()
+    }
+}
+
 /// 拼装查询：过滤（含可选关键词匹配） + 排序（置顶恒前置） + 分页。
 /// 所有 bind 均传入拥有所有权/Copy 的值，避免 `QueryBuilder` 借用 `q` 引发的生命周期问题。
 async fn fetch_items(
@@ -513,26 +642,44 @@ async fn fetch_items(
     q: &ClipboardItemQuery,
     keyword: KeywordFilter,
 ) -> Result<(Vec<ClipboardItem>, bool)> {
+    let started = Instant::now();
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(LIST_SELECT_ITEM);
-    qb.push(" WHERE 1 = 1");
-    push_filter_clauses(&mut qb, q, &keyword);
-
-    qb.push(
-        " ORDER BY clipboard_items.is_pinned DESC, clipboard_items.updated_at DESC, \
-         clipboard_items.created_at DESC",
-    );
-
+    append_list_page(&mut qb, q, &keyword);
     let limit = q.limit.max(0);
-    qb.push(" LIMIT ").push_bind(limit.saturating_add(1));
-    qb.push(" OFFSET ").push_bind(q.offset);
 
-    let mut items = qb
+    let mut read = ListConnection::acquire(pool).await?;
+    let result = qb
         .build_query_as::<ClipboardItem>()
-        .fetch_all(pool)
-        .await
-        .context("failed to query clipboard items")?;
+        .fetch_all(&mut *read.connection)
+        .await;
+    read.finish().await?;
+    let mut items = result.context("failed to query clipboard items")?;
     let has_more = items.len() > limit as usize;
     items.truncate(limit as usize);
+
+    let elapsed_ms = started.elapsed().as_millis();
+    if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+        log::info!(
+            target: "performance",
+            "clipboard.list_query_ms rows={}, limit={}, offset={}, has_more={}, elapsed_ms={}",
+            items.len(),
+            limit,
+            q.offset,
+            has_more,
+            elapsed_ms,
+        );
+    } else {
+        log::debug!(
+            target: "performance",
+            "clipboard.list_query_ms rows={}, limit={}, offset={}, has_more={}, elapsed_ms={}",
+            items.len(),
+            limit,
+            q.offset,
+            has_more,
+            elapsed_ms,
+        );
+    }
+
     Ok((items, has_more))
 }
 
@@ -542,15 +689,33 @@ async fn fetch_items_count(
     q: &ClipboardItemQuery,
     keyword: KeywordFilter,
 ) -> Result<i64> {
+    let started = Instant::now();
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new("SELECT COUNT(*) FROM clipboard_items");
     qb.push(" WHERE 1 = 1");
     push_filter_clauses(&mut qb, q, &keyword);
 
-    let row: (i64,) = qb
-        .build_query_as()
-        .fetch_one(pool)
-        .await
-        .context("failed to count filtered clipboard items")?;
+    let mut read = ListConnection::acquire(pool).await?;
+    let result = qb.build_query_as().fetch_one(&mut *read.connection).await;
+    read.finish().await?;
+    let row: (i64,) = result.context("failed to count filtered clipboard items")?;
+
+    let elapsed_ms = started.elapsed().as_millis();
+    if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+        log::info!(
+            target: "performance",
+            "clipboard.list_count_ms count={}, elapsed_ms={}",
+            row.0,
+            elapsed_ms,
+        );
+    } else {
+        log::debug!(
+            target: "performance",
+            "clipboard.list_count_ms count={}, elapsed_ms={}",
+            row.0,
+            elapsed_ms,
+        );
+    }
+
     Ok(row.0)
 }
 
@@ -607,13 +772,34 @@ fn push_filter_clauses(
 }
 
 #[cfg(test)]
+mod disk_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancelling_list_interrupts_sqlite_without_poisoning_the_pool() {
+        let pool = memory_pool().await;
+        let reads = crate::core::read_request::ReadRequests::default();
+        let id = uuid::Uuid::new_v4();
+        let result = reads.run(Some(id.to_string()), async {
+            let mut read = ListConnection::acquire(&pool).await?;
+            reads.cancel(id);
+            let error = sqlx::query_scalar::<_,i64>("WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<100000) SELECT SUM(x) FROM seq")
+                .fetch_one(&mut *read.connection).await.unwrap_err();
+            assert!(error.to_string().contains("interrupt"));
+            read.finish().await
+        }).await;
+        assert!(result.is_err());
+        let sum: i64 = sqlx::query_scalar("WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<10000) SELECT SUM(x) FROM seq").fetch_one(&pool).await.unwrap();
+        assert_eq!(sum, 50_005_000);
+    }
     use crate::db::groups::insert_group;
     use crate::db::models::{ClipboardGroup, ClipboardKind, Platform};
     use crate::db::test_support::memory_pool;
     use chrono::DateTime;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::time::Instant;
     use tempfile::tempdir;
 
     fn sample_item(id: &str) -> ClipboardItem {
@@ -653,6 +839,170 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "manual synthetic performance probe using an in-memory database"]
+    async fn synthetic_list_performance_probe() {
+        let pool = memory_pool().await;
+        sqlx::query(
+            "INSERT INTO clipboard_groups (id, name, icon, created_at, updated_at)
+             VALUES ('perf-1k', 'perf-1k', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('perf-50k', 'perf-50k', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "WITH digits(d) AS (
+                 VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)
+             ), numbers(n) AS (
+                 SELECT a.d * 100000 + b.d * 10000 + c.d * 1000
+                      + d.d * 100 + e.d * 10 + f.d
+                 FROM digits a CROSS JOIN digits b CROSS JOIN digits c
+                    CROSS JOIN digits d CROSS JOIN digits e CROSS JOIN digits f
+             )
+             INSERT INTO clipboard_items (
+                 id, kind, group_id, content, content_hash, search_text, summary,
+                 platform, is_pinned, is_favorite, created_at, updated_at
+             )
+             SELECT
+                 'perf-item-' || printf('%06d', n),
+                 'text',
+                 CASE WHEN n < 1000 THEN 'perf-1k'
+                      WHEN n < 51000 THEN 'perf-50k'
+                      ELSE NULL END,
+                 'synthetic-content-' || printf('%06d', n),
+                 'synthetic-hash-' || printf('%06d', n),
+                 'performance benchmark common token ' || printf('%06d', n),
+                 'synthetic summary',
+                 'windows',
+                 n % 20 = 0,
+                 n % 5 = 0,
+                 strftime('%Y-%m-%dT%H:%M:%fZ', '2026-01-01', '+' || n || ' seconds'),
+                 strftime('%Y-%m-%dT%H:%M:%fZ', '2026-01-01', '+' || n || ' seconds')
+             FROM numbers
+             WHERE n < 200000",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let group_query = ClipboardItemQuery {
+            group_id: Some("perf-50k".to_owned()),
+            limit: 30,
+            include_total: false,
+            ..Default::default()
+        };
+        for (strategy, index_sql) in [
+            (
+                "single-column-index",
+                "DROP INDEX IF EXISTS idx_clipboard_items_group_order;
+                 CREATE INDEX idx_clipboard_items_group_id ON clipboard_items (group_id);",
+            ),
+            (
+                "composite-index",
+                "DROP INDEX IF EXISTS idx_clipboard_items_group_id;
+                 CREATE INDEX idx_clipboard_items_group_order
+                     ON clipboard_items (group_id, is_pinned DESC, updated_at DESC, created_at DESC, id DESC)
+                     WHERE group_id IS NOT NULL;",
+            ),
+        ] {
+            sqlx::raw_sql(index_sql).execute(&pool).await.unwrap();
+            let query_plan = sqlx::query_as::<_, (i64, i64, i64, String)>(
+                "EXPLAIN QUERY PLAN SELECT id FROM clipboard_items WHERE group_id = 'perf-50k'
+                 ORDER BY is_pinned DESC, updated_at DESC, created_at DESC, id DESC LIMIT 31",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.3)
+            .collect::<Vec<_>>();
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let started = Instant::now();
+                let (items, _, has_more) = query_items_page(&pool, &group_query).await.unwrap();
+                samples.push(started.elapsed().as_micros());
+                assert_eq!(items.len(), 30);
+                assert!(has_more);
+            }
+            samples.sort_unstable();
+            println!(
+                "performance_probe group_index={strategy} median_us={} query_plan={query_plan:?}",
+                samples[samples.len() / 2],
+            );
+        }
+
+        let scenarios = [
+            ("1k-group", Some("perf-1k")),
+            ("50k-group", Some("perf-50k")),
+            ("200k-all", None),
+        ];
+        for (label, group_id) in scenarios {
+            for include_total in [false, true] {
+                let query = ClipboardItemQuery {
+                    group_id: group_id.map(str::to_owned),
+                    limit: 30,
+                    include_total,
+                    ..Default::default()
+                };
+                let mut samples = Vec::new();
+                for _ in 0..5 {
+                    let started = Instant::now();
+                    let (items, total, has_more) = query_items_page(&pool, &query).await.unwrap();
+                    samples.push(started.elapsed().as_micros());
+                    assert_eq!(items.len(), 30);
+                    assert!(has_more);
+                    if include_total {
+                        assert!(total.is_some());
+                    } else {
+                        assert!(total.is_none());
+                    }
+                }
+                samples.sort_unstable();
+                println!(
+                    "performance_probe scenario={label} include_total={include_total} median_us={}",
+                    samples[samples.len() / 2]
+                );
+            }
+        }
+
+        for (label, sql) in [
+            (
+                "default-order",
+                "EXPLAIN QUERY PLAN SELECT id FROM clipboard_items
+                 ORDER BY is_pinned DESC, updated_at DESC, created_at DESC, id DESC LIMIT 31",
+            ),
+            (
+                "group-order",
+                "EXPLAIN QUERY PLAN SELECT id FROM clipboard_items WHERE group_id = 'perf-50k'
+                 ORDER BY is_pinned DESC, updated_at DESC, created_at DESC, id DESC LIMIT 31",
+            ),
+            (
+                "favorite-order",
+                "EXPLAIN QUERY PLAN SELECT id FROM clipboard_items WHERE is_favorite = 1
+                 ORDER BY is_pinned DESC, updated_at DESC, created_at DESC, id DESC LIMIT 31",
+            ),
+            (
+                "fts-order",
+                "EXPLAIN QUERY PLAN SELECT id FROM clipboard_items
+                 WHERE rowid IN (
+                     SELECT rowid FROM clipboard_items_fts
+                     WHERE clipboard_items_fts MATCH '\"benchmark\"*'
+                 ) ORDER BY is_pinned DESC, updated_at DESC, created_at DESC, id DESC LIMIT 31",
+            ),
+        ] {
+            let details = sqlx::query_as::<_, (i64, i64, i64, String)>(sql)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| row.3)
+                .collect::<Vec<_>>();
+            println!("performance_probe query_plan={label} details={details:?}");
+        }
+    }
+
     fn ids(items: &[ClipboardItem]) -> Vec<&str> {
         items.iter().map(|item| item.id.as_str()).collect()
     }
@@ -687,6 +1037,118 @@ mod tests {
         .unwrap();
 
         assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn group_filtered_order_uses_composite_index_without_temp_sort() {
+        let pool = memory_pool().await;
+        let details = sqlx::query_as::<_, (i64, i64, i64, String)>(
+            "EXPLAIN QUERY PLAN SELECT id FROM clipboard_items WHERE group_id = ?
+             ORDER BY is_pinned DESC, updated_at DESC, created_at DESC, id DESC LIMIT 31",
+        )
+        .bind("perf-group")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.3)
+        .collect::<Vec<_>>();
+        let plan = details.join(" ");
+
+        assert!(plan.contains("idx_clipboard_items_group_order"), "{plan}");
+        assert!(!plan.contains("TEMP B-TREE FOR ORDER BY"), "{plan}");
+    }
+
+    #[tokio::test]
+    async fn group_order_migration_replaces_the_single_column_index() {
+        let pool = memory_pool().await;
+        let indexes = sqlx::query_as::<_, (String, String)>(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'index'
+             AND name IN ('idx_clipboard_items_group_id', 'idx_clipboard_items_group_order')
+             ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(indexes.len(), 1);
+        assert_eq!(indexes[0].0, "idx_clipboard_items_group_order");
+        assert!(indexes[0].1.contains("WHERE group_id IS NOT NULL"));
+        assert!(indexes[0].1.contains("id DESC"));
+    }
+
+    #[tokio::test]
+    async fn stable_list_order_migration_rebuilds_default_index() {
+        let pool = memory_pool().await;
+        let index_sql: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master WHERE type = 'index'
+             AND name = 'idx_clipboard_items_list_order'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert!(index_sql.contains("created_at DESC, id DESC"));
+    }
+
+    #[tokio::test]
+    async fn stable_list_order_uses_id_to_break_timestamp_ties() {
+        let pool = memory_pool().await;
+        let timestamp = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut alpha = sample_item("alpha");
+        alpha.created_at = timestamp;
+        alpha.updated_at = timestamp;
+        let mut zulu = sample_item("zulu");
+        zulu.created_at = timestamp;
+        zulu.updated_at = timestamp;
+
+        insert_item(&pool, &zulu).await.unwrap();
+        insert_item(&pool, &alpha).await.unwrap();
+
+        let page = |offset| ClipboardItemQuery {
+            limit: 1,
+            offset,
+            include_total: false,
+            ..Default::default()
+        };
+        assert_eq!(ids(&query_items(&pool, &page(0)).await.unwrap()), ["zulu"]);
+        assert_eq!(ids(&query_items(&pool, &page(1)).await.unwrap()), ["alpha"]);
+    }
+
+    #[tokio::test]
+    async fn cursor_query_reads_the_range_after_a_stable_sort_anchor() {
+        let pool = memory_pool().await;
+        let timestamp = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut alpha = sample_item("alpha");
+        alpha.created_at = timestamp;
+        alpha.updated_at = timestamp;
+        let mut middle = sample_item("middle");
+        middle.created_at = timestamp;
+        middle.updated_at = timestamp;
+        let mut zulu = sample_item("zulu");
+        zulu.created_at = timestamp;
+        zulu.updated_at = timestamp;
+        for item in [&middle, &zulu, &alpha] {
+            insert_item(&pool, item).await.unwrap();
+        }
+
+        let anchor = crate::db::models::ClipboardItemCursor::from(&zulu);
+        let query = |offset| ClipboardItemQuery {
+            after: Some(anchor.clone()),
+            limit: 1,
+            offset,
+            include_total: false,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            ids(&query_items(&pool, &query(0)).await.unwrap()),
+            ["middle"]
+        );
+        assert_eq!(
+            ids(&query_items(&pool, &query(1)).await.unwrap()),
+            ["alpha"]
+        );
     }
 
     #[tokio::test]
@@ -1150,6 +1612,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn query_items_page_with_zero_limit_returns_only_the_total() {
+        let pool = memory_pool().await;
+        insert_item(&pool, &sample_item("count-only"))
+            .await
+            .unwrap();
+
+        let (items, total, has_more) = query_items_page(
+            &pool,
+            &ClipboardItemQuery {
+                limit: 0,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(items.is_empty());
+        assert_eq!(total, Some(1));
+        assert!(has_more);
+    }
+
+    #[tokio::test]
     async fn query_items_page_reports_no_more_for_exact_page() {
         let pool = memory_pool().await;
         for (index, id) in ["a", "b"].iter().enumerate() {
@@ -1502,6 +1986,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_cap_excludes_protected_rows_and_trims_oldest_regular_item() {
+        let pool = memory_pool().await;
+        let limit = crate::settings::MAX_HISTORY_COUNT;
+        sqlx::query("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10002)
+            INSERT INTO clipboard_items(id,kind,content,content_hash,platform,is_pinned,is_favorite,created_at,updated_at)
+            SELECT 'id-'||n,'text','body','hash-'||n,'windows',n=1,n=2,datetime(1700000000+n,'unixepoch'),datetime(1700000000+n,'unixepoch') FROM seq")
+            .execute(&pool).await.unwrap();
+        assert!(history_over_limit(&pool, limit).await.unwrap());
+        let result = cleanup_history(&pool, None, Some(limit)).await.unwrap();
+        assert_eq!(result.removed, 1);
+        assert!(!history_over_limit(&pool, limit).await.unwrap());
+        assert!(history_over_limit(&pool, limit - 1).await.unwrap());
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM clipboard_items ORDER BY updated_at LIMIT 3")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(ids, ["id-1", "id-2", "id-4"]);
+    }
+
+    #[tokio::test]
     async fn cleanup_history_enforces_max_count_keeping_pinned_and_favorite() {
         let pool = memory_pool().await;
         // 五条普通项 + 一条收藏 + 一条置顶；p0 很早创建但最近复用，max_count 应保留它。
@@ -1535,6 +2040,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ids(&all), ["pin", "p0", "p4", "fav"]);
+    }
+
+    #[tokio::test]
+    async fn cleanup_history_uses_stable_order_to_keep_newest_regular_items() {
+        let pool = memory_pool().await;
+        let timestamp = DateTime::from_timestamp(3_000, 0).unwrap();
+        for id in ["tie-a", "tie-b", "tie-c"] {
+            let mut item = sample_item(id);
+            item.created_at = timestamp;
+            item.updated_at = timestamp;
+            insert_item(&pool, &item).await.unwrap();
+        }
+
+        let outcome = cleanup_history(&pool, None, Some(2)).await.unwrap();
+
+        assert_eq!(outcome.removed, 1);
+        let remaining = query_items(&pool, &ClipboardItemQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&remaining), ["tie-c", "tie-b"]);
+    }
+
+    #[tokio::test]
+    async fn cleanup_history_rolls_back_retention_when_count_delete_fails() {
+        let pool = memory_pool().await;
+        for (id, timestamp) in [
+            ("retention-old", 1_000),
+            ("max-fail", 2_000),
+            ("keep", 3_000),
+        ] {
+            let mut item = sample_item(id);
+            item.created_at = DateTime::from_timestamp(timestamp, 0).unwrap();
+            item.updated_at = item.created_at;
+            insert_item(&pool, &item).await.unwrap();
+        }
+        sqlx::query(
+            "CREATE TRIGGER fail_cleanup_max BEFORE DELETE ON clipboard_items
+             WHEN OLD.id = 'max-fail'
+             BEGIN SELECT RAISE(ABORT, 'forced cleanup failure'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let result = cleanup_history(
+            &pool,
+            Some(DateTime::from_timestamp(1_500, 0).unwrap()),
+            Some(1),
+        )
+        .await;
+
+        assert!(result.is_err());
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM clipboard_items ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(remaining, ["keep", "max-fail", "retention-old"]);
     }
 
     #[tokio::test]

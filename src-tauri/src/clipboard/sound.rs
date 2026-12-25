@@ -10,6 +10,7 @@ use std::io::Cursor;
 use rodio::{Decoder, DeviceSinkBuilder, Player};
 use tauri::{AppHandle, Manager};
 
+use crate::core::supervisor::{AppSupervisor, ShutdownSignal};
 use crate::settings::SettingsStore;
 
 const COPY_SOUND_BYTES: &[u8] = include_bytes!("../../assets/sounds/copy.mp3");
@@ -24,30 +25,40 @@ pub fn maybe_play_copy(app: &AppHandle) {
     if !enabled {
         return;
     }
-    spawn_play();
+    play_copy_sound(app);
 }
 
 /// 异步播放一次复制成功提示音，供偏好设置试听使用。
-pub fn play_copy_sound() {
-    spawn_play();
-}
-
-fn spawn_play() {
-    std::thread::Builder::new()
+pub fn play_copy_sound(app: &AppHandle) {
+    let supervisor = app.state::<AppSupervisor>();
+    let Some(task) = supervisor.track("copy-sound") else {
+        return;
+    };
+    let shutdown = supervisor.subscribe();
+    if let Err(err) = std::thread::Builder::new()
         .name("copy-sound".into())
-        .spawn(|| {
-            if let Err(err) = play_blocking() {
+        .spawn(move || {
+            let _task = task;
+            if shutdown.is_shutdown_requested() {
+                return;
+            }
+            if let Err(err) = play_blocking(shutdown) {
                 log::warn!("play copy sound failed: {err}");
             }
         })
-        .ok();
+    {
+        log::warn!("start copy sound thread failed: {err}");
+    }
 }
 
-fn play_blocking() -> Result<(), String> {
+/// Keep the audio device alive until playback ends, releasing it promptly on shutdown.
+fn play_blocking(shutdown: ShutdownSignal) -> Result<(), String> {
     let handle = DeviceSinkBuilder::open_default_sink().map_err(|e| e.to_string())?;
     let player = Player::connect_new(handle.mixer());
     let source = Decoder::new(Cursor::new(COPY_SOUND_BYTES)).map_err(|e| e.to_string())?;
     player.append(source);
-    player.sleep_until_end();
+    while !shutdown.is_shutdown_requested() && !player.empty() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     Ok(())
 }

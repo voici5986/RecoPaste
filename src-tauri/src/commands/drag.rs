@@ -46,6 +46,7 @@ pub async fn start_drag_clipboard_item(
     file_icon_store: State<'_, FileIconStore>,
     id: String,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "start-drag-clipboard-item")?;
     let pool = db.pool().await;
     let item = find_item_by_id(&pool, &id)
         .await?

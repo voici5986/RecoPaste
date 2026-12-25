@@ -120,7 +120,12 @@ fn disable() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(tid) = tid {
         unsafe {
-            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            if PostThreadMessageW(tid, WM_QUIT, 0, 0) == 0 {
+                log::warn!(
+                    "Win+V hook WM_QUIT failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
         }
     }
 }

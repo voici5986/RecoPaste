@@ -50,6 +50,8 @@ const NumberControl: FC<NumberControlProps> = (props) => {
 
   const suffix = translatePreferenceNumberSuffix(t, setting);
 
+  // 条数下调会删除历史。让草稿保留越界输入，避免控件失焦时先钳制为 1 再提交旧值。
+  const historyCount = setting.id === "history.maxCount";
   const handleChange = (next: number | null) => {
     setDraft(next);
   };
@@ -57,10 +59,17 @@ const NumberControl: FC<NumberControlProps> = (props) => {
   const commit = async () => {
     const min = control.min ?? 0;
     const max = control.max ?? Number.POSITIVE_INFINITY;
+    if (
+      historyCount &&
+      (draft === null || !Number.isInteger(draft) || draft < min)
+    ) {
+      setDraft(value);
+      return;
+    }
     const current = typeof draft === "number" ? draft : min;
     const next = Math.min(max, Math.max(min, current));
     setDraft(next);
-    await onChange(setting, next);
+    if (next !== value) await onChange(setting, next);
   };
 
   const handleBlur = async () => {
@@ -75,8 +84,8 @@ const NumberControl: FC<NumberControlProps> = (props) => {
     return (
       <InputNumber
         disabled={disabled}
-        max={control.max}
-        min={control.min}
+        max={historyCount ? void 0 : control.max}
+        min={historyCount ? void 0 : control.min}
         onBlur={handleBlur}
         onChange={handleChange}
         onPressEnter={handlePressEnter}
@@ -89,8 +98,8 @@ const NumberControl: FC<NumberControlProps> = (props) => {
     <Space.Compact>
       <InputNumber
         disabled={disabled}
-        max={control.max}
-        min={control.min}
+        max={historyCount ? void 0 : control.max}
+        min={historyCount ? void 0 : control.min}
         onBlur={handleBlur}
         onChange={handleChange}
         onPressEnter={handlePressEnter}

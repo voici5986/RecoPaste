@@ -357,11 +357,11 @@
       },
       "history": {
         "cleanupIntervalHours": {
-          "description": "Check and clean history every specified number of hours. 0 disables periodic cleanup; startup cleanup still runs once.",
+          "description": "Check for expired items every specified number of hours. Set to 0 to check only at startup. The item limit always applies.",
           "title": "Auto Cleanup Interval"
         },
         "maxCount": {
-          "description": "When the limit is exceeded, older regular records are cleaned automatically; favorites and pinned items are always kept. 0 means unlimited items.",
+          "description": "Keep 1–9,999 regular items. The least recently used items are automatically deleted above this limit. Favorites and pinned items are always kept and do not count toward the limit.",
           "title": "Maximum Items"
         },
         "retention": {

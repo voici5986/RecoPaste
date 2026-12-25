@@ -2,16 +2,21 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getClipboardImagePath } from "@/commands";
+import FilesCard from "@/pages/Clipboard/components/cards/FilesCard";
 import ImageCard, {
   calculateImageLayout,
 } from "@/pages/Clipboard/components/cards/ImageCard";
 import type { ClipboardItem } from "@/types/clipboard";
+import { deferred } from "./deferred";
 
 vi.mock("@/commands", () => {
   return { getClipboardImagePath: vi.fn() };
 });
 vi.mock("@/stores/settings", () => {
   return { settingsState: {} };
+});
+vi.mock("@/stores/clipboardView", () => {
+  return { clipboardViewState: {} };
 });
 vi.mock("valtio", () => {
   return {
@@ -112,8 +117,18 @@ test("初次获取缩略图失败时改取原图并保留布局尺寸", async ()
 
   await mount(imageItem());
 
-  expect(getImagePath).toHaveBeenNthCalledWith(1, "clipboard-image");
-  expect(getImagePath).toHaveBeenNthCalledWith(2, "clipboard-image", false);
+  expect(getImagePath).toHaveBeenNthCalledWith(
+    1,
+    "clipboard-image",
+    true,
+    expect.any(AbortSignal),
+  );
+  expect(getImagePath).toHaveBeenNthCalledWith(
+    2,
+    "clipboard-image",
+    false,
+    expect.any(AbortSignal),
+  );
   expect(container.querySelector("img")?.getAttribute("src")).toBe(
     "original.png",
   );
@@ -145,8 +160,69 @@ test("缩略图加载失败时只刷新一次，再回退原图且不循环重�
 
   await failCurrentImage();
   expect(getImagePath).toHaveBeenCalledTimes(3);
-  expect(getImagePath).toHaveBeenNthCalledWith(2, "clipboard-image", true);
-  expect(getImagePath).toHaveBeenNthCalledWith(3, "clipboard-image", false);
+  expect(getImagePath).toHaveBeenNthCalledWith(
+    2,
+    "clipboard-image",
+    true,
+    expect.any(AbortSignal),
+  );
+  expect(getImagePath).toHaveBeenNthCalledWith(
+    3,
+    "clipboard-image",
+    false,
+    expect.any(AbortSignal),
+  );
+});
+
+test("文件卡片检查前显示正常文件名，缺失时划线，确认存在后才加载图片", async () => {
+  const render = async (exists: boolean | null) => {
+    const item = imageItem({
+      fileEntries: [
+        {
+          exists,
+          isDir: false,
+          isImage: true,
+          name: "photo.png",
+          path: "C:/photo.png",
+        },
+      ],
+      filesPreviewKind: exists ? "imagePreview" : "list",
+      kind: "files",
+    });
+    await act(async () => {
+      root.render(createElement(FilesCard, item));
+    });
+  };
+
+  await render(null);
+  expect(container.textContent).toBe("photo.png");
+  expect(container.querySelector(".line-through")).toBeNull();
+  expect(container.querySelector("img")).toBeNull();
+  await render(false);
+  expect(container.querySelector(".line-through")?.textContent).toBe(
+    "photo.png",
+  );
+  await render(true);
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(
+    "C:/photo.png",
+  );
+  expect(getImagePath).not.toHaveBeenCalled();
+});
+
+test("图片移出列表时取消尚未完成的缩略图，避免请求原图", async () => {
+  const path = deferred<string | null>();
+  getImagePath.mockReturnValueOnce(path.promise);
+  await mount(imageItem());
+  const signal = getImagePath.mock.calls[0][2];
+  expect(signal?.aborted).toBe(false);
+  await act(async () => {
+    root.render(null);
+  });
+  expect(signal?.aborted).toBe(true);
+  await act(async () => {
+    path.resolve(null);
+  });
+  expect(getImagePath).toHaveBeenCalledTimes(1);
 });
 
 test("文件条目的图片预览沿用原路径且不请求剪贴板图片资源", async () => {

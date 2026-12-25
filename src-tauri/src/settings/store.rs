@@ -249,8 +249,20 @@ fn load_from_disk(path: &Path) -> Option<Settings> {
     }
 
     match fs::read_to_string(path).and_then(|content| {
-        serde_json::from_str::<Settings>(&content)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+        let settings = serde_json::from_str::<Settings>(&content)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        // 只迁移已存在的字段，保留当前版本不认识的设置。
+        let mut document = serde_json::from_str::<serde_json::Value>(&content)?;
+        if let Some(value) = document.pointer_mut("/clipboard/history/maxCount") {
+            let normalized = serde_json::json!(settings.clipboard.history.max_count);
+            if *value != normalized {
+                *value = normalized;
+                if let Err(err) = write_atomic(path, &document) {
+                    log::warn!("history count migration could not be persisted: {err}");
+                }
+            }
+        }
+        Ok(settings)
     }) {
         Ok(settings) => Some(settings),
         Err(err) => {
@@ -261,7 +273,7 @@ fn load_from_disk(path: &Path) -> Option<Settings> {
 }
 
 /// 写入策略：把新内容写到 tmp 后 rename 成主文件；rename 在同一文件系统下是原子的。
-fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
+fn write_atomic(path: &Path, settings: &impl serde::Serialize) -> Result<()> {
     let json = serde_json::to_string_pretty(settings).context("failed to serialize settings")?;
 
     let tmp = path.with_extension("json.tmp");
@@ -608,6 +620,31 @@ mod tests {
         settings.shortcuts.open_preference = String::new();
 
         assert!(validate_settings(&settings).is_ok());
+    }
+
+    #[test]
+    fn history_count_migrates_old_limits_and_preserves_smaller_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILENAME);
+        assert_eq!(Settings::default().clipboard.history.max_count, 9999);
+        for (old, expected) in [
+            (0, 9999),
+            (1, 1),
+            (500, 500),
+            (9999, 9999),
+            (10000, 9999),
+            (u32::MAX, 9999),
+        ] {
+            let document = serde_json::json!({"clipboard":{"history":{"maxCount":old,"cleanupIntervalHours":3}},"unknown":true});
+            fs::write(&path, document.to_string()).unwrap();
+            let loaded = load_from_disk(&path).unwrap();
+            assert_eq!(loaded.clipboard.history.max_count, expected);
+            assert_eq!(loaded.clipboard.history.cleanup_interval_hours, 3);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["clipboard"]["history"]["maxCount"], expected);
+            assert_eq!(saved["unknown"], true);
+        }
     }
 
     #[test]

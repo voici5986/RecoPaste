@@ -34,6 +34,7 @@ import {
 } from "@/constants/windowOpenSelection";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useClipboardItems } from "@/hooks/useClipboardItems";
+import { useFirstVisibleMetric } from "@/hooks/useFirstVisibleMetric";
 import { useKeyboardEvent } from "@/hooks/useKeyboardEvent";
 import { useTauriListen } from "@/hooks/useTauriListen";
 import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
@@ -205,6 +206,13 @@ const List: FC = () => {
     !lifecycle.visible && lifecycle.phase !== "hiddenWarm",
   );
   const topItemCount = countLeadingPinnedItems(getItem);
+  const firstItem = getItem(firstVisibleIndex);
+  const firstRow = useFirstVisibleMetric({
+    empty: total === 0,
+    hasFirstItem: Boolean(firstItem),
+    ready: queryReady && loadedInitial,
+    visible: lifecycle.visible,
+  });
   const {
     closeHoverPreviewForScroll,
     closePreview,
@@ -232,7 +240,7 @@ const List: FC = () => {
     closePreviewRef.current("savedClipsOpen");
   }, [savedClipsOpen]);
 
-  // 把 Rust 返回的同过滤下总数同步给 Footer（共享 store），避免 Footer 单独 IPC 计数。
+  // 把 Rust 返回的同过滤下精确总数同步给 Footer（共享 store）。
   useEffect(() => {
     if (!loadedInitial || !totalValid) {
       clipboardStatsState.total = null;
@@ -1062,6 +1070,7 @@ const List: FC = () => {
       <div
         className="flex flex-1 flex-col items-center justify-center"
         data-tauri-drag-region
+        ref={firstRow}
       >
         <Empty description={description} image={Empty.PRESENTED_IMAGE_SIMPLE} />
       </div>
@@ -1276,7 +1285,10 @@ const List: FC = () => {
     );
 
     return (
-      <div className={cn("px-3", { "pt-3": index !== 0 })}>
+      <div
+        className={cn("px-3", { "pt-3": index !== 0 })}
+        ref={index === firstVisibleIndex ? firstRow : void 0}
+      >
         <ClipboardCard
           availableActions={availableActions}
           hintKey={hintKey}

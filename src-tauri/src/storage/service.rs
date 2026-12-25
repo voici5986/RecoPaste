@@ -10,6 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::events::{CLIPBOARD_UPDATED_EVENT, SETTINGS_UPDATED_EVENT};
 use crate::core::logging::safe_path_basename;
+use crate::core::supervisor::AppSupervisor;
 use crate::core::Result;
 use crate::db::DatabaseState;
 use crate::settings::Settings;
@@ -36,22 +37,37 @@ pub struct ChangeStorageLocationResult {
 
 /// 统计当前数据目录占用及常见分项。
 pub async fn storage_usage(app: &AppHandle) -> Result<StorageUsage> {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let data_dir = crate::core::paths::app_data_dir(&app)?;
-        let (total_bytes, resources_bytes) = dir_size_with_resources(&data_dir)?;
-        let database_bytes = database_bytes(&app)?;
-        let settings_bytes = settings_bytes(&app)?;
-
-        Ok(StorageUsage {
-            total_bytes,
-            database_bytes,
-            resources_bytes,
-            settings_bytes,
+    let worker_app = app.clone();
+    let fallback_app = app.clone();
+    let supervisor = app.state::<AppSupervisor>().inner().clone();
+    let result = supervisor
+        .run_blocking("storage-usage", move || {
+            calculate_storage_usage(&worker_app)
         })
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to calculate storage usage: {err}"))?;
+    match result {
+        Some(usage) => Ok(usage.context("failed to calculate storage usage")?),
+        None => {
+            log::warn!("storage usage worker was rejected during shutdown; calculating inline");
+            tokio::task::spawn_blocking(move || calculate_storage_usage(&fallback_app))
+                .await
+                .map_err(|err| anyhow::anyhow!("failed to calculate storage usage: {err}"))?
+        }
+    }
+}
+
+fn calculate_storage_usage(app: &AppHandle) -> Result<StorageUsage> {
+    let data_dir = crate::core::paths::app_data_dir(app)?;
+    let (total_bytes, resources_bytes) = dir_size_with_resources(&data_dir)?;
+    let database_bytes = database_bytes(app)?;
+    let settings_bytes = settings_bytes(app)?;
+    Ok(StorageUsage {
+        total_bytes,
+        database_bytes,
+        resources_bytes,
+        settings_bytes,
     })
-    .await
-    .context("failed to calculate storage usage")?
 }
 
 /// 将数据目录迁移到指定父目录下，并热切换当前运行时状态。

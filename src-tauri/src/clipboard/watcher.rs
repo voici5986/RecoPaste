@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use clipboard_rs::{ClipboardHandler, ClipboardWatcher, ClipboardWatcherContext};
@@ -42,6 +42,7 @@ const CLIPBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_m
 const INGEST_QUEUE_CAPACITY: usize = 128;
 const DUPLICATE_CONTENT_SUPPRESSION_WINDOW: Duration = Duration::from_millis(500);
 const MAX_CLIPBOARD_MESSAGE_AGE_MS: u64 = 5 * 60 * 1000;
+const PERFORMANCE_INFO_THRESHOLD_MS: u128 = 100;
 
 /// Another clipboard listener can briefly hold the Windows clipboard open. Retry those read
 /// failures within a bounded window before dropping the update.
@@ -305,6 +306,7 @@ pub(crate) struct IngestPermit {
 }
 
 struct IngestJob {
+    captured_at: Instant,
     item: ClipboardItem,
     source_app: Option<ClipboardApp>,
     _permit: IngestPermit,
@@ -387,6 +389,9 @@ pub async fn persist_and_notify(
         }
     }
     let result = upsert_item(pool, &item_to_write).await?;
+    if !result.deduplicated {
+        super::cleanup::request_count_cleanup(app);
+    }
     sound::maybe_play_copy(app);
     if let Err(err) = app.emit(
         CLIPBOARD_UPDATED_EVENT,
@@ -575,19 +580,70 @@ fn spawn_ingest_worker(app: AppHandle, mut jobs: mpsc::Receiver<IngestJob>) {
 
 async fn persist_ingest_job(app: &AppHandle, job: IngestJob) {
     let IngestJob {
+        captured_at,
         item,
         source_app,
         _permit,
     } = job;
     let pool = app.state::<crate::db::DatabaseState>().pool().await;
-    if let Err(err) = persist_and_notify(app, &pool, &item, source_app.as_ref()).await {
-        log::error!("clipboard watcher: persist failed: {err}");
-        if item.kind == crate::db::models::ClipboardKind::Image {
-            // Another queued job may reference the same content-addressed image and persist later.
-            log::warn!(
-                "clipboard watcher: retaining image after persist failure; resource cleanup will remove any orphan"
+    let persistence = persist_and_notify(app, &pool, &item, source_app.as_ref()).await;
+    let elapsed_ms = captured_at.elapsed().as_millis();
+    match persistence {
+        Ok(result) => {
+            crate::core::performance::record(
+                "clipboard.capture_to_persist_ms",
+                "persisted",
+                elapsed_ms,
             );
+            if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+                log::info!(
+                    target: "performance",
+                    "clipboard.capture_to_persist_ms outcome=persisted kind={:?}, deduplicated={}, elapsed_ms={}",
+                    item.kind,
+                    result.deduplicated,
+                    elapsed_ms,
+                );
+            } else {
+                log::debug!(
+                    target: "performance",
+                    "clipboard.capture_to_persist_ms outcome=persisted kind={:?}, deduplicated={}, elapsed_ms={}",
+                    item.kind,
+                    result.deduplicated,
+                    elapsed_ms,
+                );
+            }
         }
+        Err(err) => {
+            log_capture_attempt("persist_failed", captured_at);
+            log::error!("clipboard watcher: persist failed after {elapsed_ms} ms: {err}");
+            if item.kind == crate::db::models::ClipboardKind::Image {
+                // Another queued job may reference the same content-addressed image and persist later.
+                log::warn!(
+                    "clipboard watcher: retaining image after persist failure; resource cleanup will remove any orphan"
+                );
+            }
+        }
+    }
+}
+
+/// Records an early clipboard-capture outcome without logging clipboard content or paths.
+fn log_capture_attempt(outcome: &'static str, started_at: Instant) {
+    let elapsed_ms = started_at.elapsed().as_millis();
+    crate::core::performance::record("clipboard.capture_to_persist_ms", outcome, elapsed_ms);
+    if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+        log::info!(
+            target: "performance",
+            "clipboard.capture_to_persist_ms outcome={}, elapsed_ms={}",
+            outcome,
+            elapsed_ms,
+        );
+    } else {
+        log::debug!(
+            target: "performance",
+            "clipboard.capture_to_persist_ms outcome={}, elapsed_ms={}",
+            outcome,
+            elapsed_ms,
+        );
     }
 }
 
@@ -610,18 +666,14 @@ async fn cleanup_unpersisted_image(pool: &SqlitePool, store: &ImageStore, item: 
         Ok(false) => {}
         Err(err) => {
             log::warn!(
-                "clipboard watcher: cannot verify image persistence; retaining {}: {err}",
-                item.content
+                "clipboard watcher: cannot verify image persistence; retaining unverified image: {err}"
             );
             return;
         }
     }
 
     if let Err(err) = store.remove(&item.content) {
-        log::warn!(
-            "clipboard watcher: failed to remove unpersisted image {}: {err}",
-            item.content
-        );
+        log::warn!("clipboard watcher: failed to remove unpersisted image: {err}");
     }
 }
 
@@ -632,10 +684,7 @@ fn cleanup_unpersisted_image_from_watcher(
     item: &ClipboardItem,
 ) {
     let Some(database) = app.try_state::<crate::db::DatabaseState>() else {
-        log::warn!(
-            "clipboard watcher: cannot check whether image is persisted; retaining {}",
-            item.content
-        );
+        log::warn!("clipboard watcher: cannot check whether image is persisted; retaining image");
         return;
     };
     let pool = tauri::async_runtime::block_on(database.pool());
@@ -722,6 +771,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
             }
             return;
         };
+        let captured_at = Instant::now();
 
         // **先**抓前台应用：等异步入库再问，前台早就切回我们自己了。
         // 自身写回的事件会在下方 guard 处被丢弃，但 detect 仍会无害地返回我们自己的 bundle id——
@@ -760,8 +810,12 @@ impl ClipboardHandler for ClipboardChangeHandler {
             self.reader.read_with_capture(&settings.clipboard.capture)
         }) {
             Ok(Some(payload)) => payload,
-            Ok(None) => return,
+            Ok(None) => {
+                log_capture_attempt("empty", captured_at);
+                return;
+            }
             Err(err) => {
+                log_capture_attempt("read_failed", captured_at);
                 log::warn!("clipboard watcher: read failed: {err}");
                 return;
             }
@@ -775,8 +829,12 @@ impl ClipboardHandler for ClipboardChangeHandler {
             settings.clipboard.content.copy_plain,
         ) {
             Ok(Some(item)) => item,
-            Ok(None) => return,
+            Ok(None) => {
+                log_capture_attempt("filtered", captured_at);
+                return;
+            }
             Err(err) => {
+                log_capture_attempt("build_failed", captured_at);
                 log::warn!(
                     "clipboard watcher: build item failed: {}",
                     crate::core::logging::root_cause(&err)
@@ -787,6 +845,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
 
         // 自身写回触发的变更：跳过入库，避免回环。
         if self.guard.should_skip(&item.content_hash) {
+            log_capture_attempt("writeback_suppressed", captured_at);
             return;
         }
 
@@ -804,6 +863,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
 
                 // 回调运行在专用 std 线程上，可同步等待有界队列腾出容量，不丢已读取的更新。
                 let job = IngestJob {
+                    captured_at,
                     item,
                     source_app,
                     _permit: permit,
@@ -812,8 +872,9 @@ impl ClipboardHandler for ClipboardChangeHandler {
             },
         ) {
             Ok(true) => {}
-            Ok(false) => {}
+            Ok(false) => log_capture_attempt("duplicate_suppressed", captured_at),
             Err(job) => {
+                log_capture_attempt("queue_closed", captured_at);
                 log::error!("clipboard watcher: ingest receiver closed; dropping unqueued update");
                 cleanup_unpersisted_image_from_watcher(&self.app, &self.store, &job.item);
             }
@@ -895,6 +956,7 @@ mod tests {
         let ingest = IngestCoordinator::default();
         let mut filter = ClipboardDuplicateFilter::default();
         let first_job = IngestJob {
+            captured_at: Instant::now(),
             item: item.clone(),
             source_app: None,
             _permit: ingest.try_start().unwrap(),
@@ -907,6 +969,7 @@ mod tests {
 
         let retried = std::cell::Cell::new(false);
         let duplicate_job = IngestJob {
+            captured_at: Instant::now(),
             item: item.clone(),
             source_app: None,
             _permit: ingest.try_start().unwrap(),
@@ -958,11 +1021,13 @@ mod tests {
         let ingest = IngestCoordinator::default();
         let (queue, mut jobs) = mpsc::channel(2);
         let first_job = IngestJob {
+            captured_at: Instant::now(),
             item: first.clone(),
             source_app: None,
             _permit: ingest.try_start().unwrap(),
         };
         let duplicate_job = IngestJob {
+            captured_at: Instant::now(),
             item: duplicate,
             source_app: None,
             _permit: ingest.try_start().unwrap(),

@@ -6,6 +6,7 @@
 export const TAURI_COMMAND = {
   ACQUIRE_WINDOW_KEEPALIVE: "acquire_window_keepalive",
   ADD_CLIPBOARD_APP_FROM_PATH: "add_clipboard_app_from_path",
+  CANCEL_CLIPBOARD_READ: "cancel_clipboard_read",
   CHANGE_STORAGE_LOCATION: "change_storage_location",
   CLEAN_RESOURCE_CACHE: "clean_resource_cache",
   CLEAR_CLIPBOARD_ITEMS: "clear_clipboard_items",
@@ -54,6 +55,7 @@ export const TAURI_COMMAND = {
   RESERVE_PASTE_TARGET: "reserve_paste_target",
   RESET_SETTINGS: "reset_settings",
   RESET_STORAGE_LOCATION: "reset_storage_location",
+  RESOLVE_CLIPBOARD_LIST_FILES: "resolve_clipboard_list_files",
   RESTART_AS_ADMIN: "restart_as_admin",
   RESUME_GLOBAL_SHORTCUTS: "resume_global_shortcuts",
   REVEAL_CLIPBOARD_ITEM: "reveal_clipboard_item",

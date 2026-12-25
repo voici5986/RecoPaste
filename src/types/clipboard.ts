@@ -90,7 +90,8 @@ export interface FileEntry {
   name: string;
   isDir: boolean;
   isImage: boolean;
-  exists: boolean;
+  /** null 表示文件系统检查尚未完成。 */
+  exists: boolean | null;
   iconPath?: string;
 }
 
@@ -126,10 +127,19 @@ export interface ClipboardItemQuery {
   /** 列表顶部 Tab；Rust 侧翻译成 kind / favorite，前端不再手动映射。 */
   group?: ClipboardGroup;
   keyword?: string;
+  /** 排序锚点。设置后 offset 表示该锚点后要跳过的条目数。 */
+  after?: ClipboardItemCursor;
   limit?: number;
   offset?: number;
   /** 是否返回精确 total；缺省时由 Rust 为旧调用兼容按 true 处理。 */
   includeTotal?: boolean;
+}
+
+export interface ClipboardItemCursor {
+  isPinned: boolean;
+  updatedAt: string;
+  createdAt: string;
+  id: string;
 }
 
 /**

@@ -8,6 +8,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use tokio::sync::{watch, Notify};
+use tokio::task::{JoinError, JoinHandle};
 
 type ShutdownHook = Box<dyn FnOnce() + Send + 'static>;
 
@@ -112,6 +113,35 @@ impl AppSupervisor {
         });
     }
 
+    /// Runs blocking work while retaining its shutdown lease even if the async caller is dropped.
+    pub async fn run_blocking<T, F>(
+        &self,
+        name: &'static str,
+        operation: F,
+    ) -> std::result::Result<Option<T>, JoinError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        match self.spawn_blocking(name, operation) {
+            Some(task) => task.await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Starts tracked blocking work and returns its handle for bounded concurrent batches.
+    pub fn spawn_blocking<T, F>(&self, name: &'static str, operation: F) -> Option<JoinHandle<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let guard = self.track(name)?;
+        Some(tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            operation()
+        }))
+    }
+
     /// Registers synchronous cancellation for workers that cannot await a Tokio signal.
     pub fn register_shutdown_hook(&self, hook: impl FnOnce() + Send + 'static) {
         let hook = {
@@ -183,12 +213,19 @@ impl AppSupervisor {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        assert!(state.shutdown_requested && state.tasks.is_empty());
+        assert!(state.shutdown_requested);
+        if !state.tasks.is_empty() {
+            log::error!(
+                "app shutdown completed with background work still tracked: {:?}",
+                state.tasks
+            );
+        }
         state.shutdown_complete = true;
     }
 
     /// Waits for accepted work to finish; slow native/IO work is named in the shutdown log.
     pub async fn drain(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let completed = self.inner.completed.notified();
             tokio::pin!(completed);
@@ -197,7 +234,21 @@ impl AppSupervisor {
                 return;
             }
 
-            if tokio::time::timeout(Duration::from_secs(5), completed)
+            if tokio::time::Instant::now() >= deadline {
+                let state = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                log::error!(
+                    "app shutdown drain timed out; continuing with background work: {:?}",
+                    state.tasks
+                );
+                return;
+            }
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if tokio::time::timeout(remaining.min(Duration::from_secs(5)), completed)
                 .await
                 .is_err()
             {
@@ -295,6 +346,72 @@ mod tests {
 
         drop(task);
         drain.await.unwrap();
+        assert!(supervisor.is_drained());
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_each_concurrent_command_and_its_native_worker() {
+        let supervisor = AppSupervisor::new();
+        let first = supervisor.track("write").unwrap();
+        let second = supervisor.track("write").unwrap();
+        let worker = supervisor.track("copy-sound").unwrap();
+        let shutdown = supervisor.subscribe();
+
+        supervisor.request_shutdown();
+        assert!(shutdown.is_shutdown_requested());
+        assert!(supervisor.track("write").is_none());
+        drop(first);
+        drop(worker);
+        assert!(!supervisor.is_drained());
+
+        drop(second);
+        supervisor.drain().await;
+        assert!(supervisor.is_drained());
+    }
+
+    #[tokio::test]
+    async fn drain_waits_for_blocking_work_after_its_async_caller_is_dropped() {
+        let supervisor = AppSupervisor::new();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let caller = {
+            let supervisor = supervisor.clone();
+            tokio::spawn(async move {
+                supervisor
+                    .run_blocking("test-blocking-worker", move || {
+                        let _ = started_tx.send(());
+                        release_rx.recv().unwrap();
+                    })
+                    .await
+                    .unwrap()
+            })
+        };
+
+        started_rx.await.unwrap();
+        caller.abort();
+        assert!(matches!(caller.await, Err(error) if error.is_cancelled()));
+
+        supervisor.request_shutdown();
+        let drain = {
+            let supervisor = supervisor.clone();
+            tokio::spawn(async move { supervisor.drain().await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!drain.is_finished());
+
+        release_tx.send(()).unwrap();
+        drain.await.unwrap();
+        assert!(supervisor.is_drained());
+    }
+
+    #[tokio::test]
+    async fn blocking_work_is_rejected_after_shutdown_starts() {
+        let supervisor = AppSupervisor::new();
+        supervisor.request_shutdown();
+
+        let result = supervisor.run_blocking("late-blocking-worker", || 42).await;
+
+        assert!(matches!(result, Ok(None)));
         assert!(supervisor.is_drained());
     }
 

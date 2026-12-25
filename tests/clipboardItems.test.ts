@@ -1,18 +1,27 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { listClipboardItems } from "@/commands";
+import {
+  type ClipboardFileDetails,
+  listClipboardItems,
+  resolveClipboardListFiles,
+} from "@/commands";
 import { useClipboardItems } from "@/hooks/useClipboardItems";
 import { countLeadingPinnedItems } from "@/pages/Clipboard/components/listUtils";
-import type { ClipboardItem, ClipboardItemPage } from "@/types/clipboard";
+import type {
+  ClipboardItem,
+  ClipboardItemPage,
+  ClipboardItemQuery,
+} from "@/types/clipboard";
 import { deferred } from "./deferred";
 
 vi.mock("@/commands", () => {
-  return { listClipboardItems: vi.fn() };
+  return { listClipboardItems: vi.fn(), resolveClipboardListFiles: vi.fn() };
 });
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const list = vi.mocked(listClipboardItems);
+const files = vi.mocked(resolveClipboardListFiles);
 let root: ReturnType<typeof createRoot>;
 let result: ReturnType<typeof useClipboardItems>;
 let rows: ClipboardItem[];
@@ -36,13 +45,32 @@ function page(offset = 0, limit = 30): ClipboardItemPage {
   };
 }
 
+function pageForQuery(query: ClipboardItemQuery): ClipboardItemPage {
+  const anchorIndex = query.after
+    ? rows.findIndex((item) => {
+        return item.id === query.after?.id;
+      })
+    : -1;
+  const offset =
+    anchorIndex >= 0
+      ? anchorIndex + 1 + (query.offset ?? 0)
+      : (query.offset ?? 0);
+  return page(offset, query.limit ?? 30);
+}
+
 beforeEach(async () => {
+  files.mockReset().mockResolvedValue([]);
   root = createRoot(document.createElement("div"));
   rows = Array.from({ length: 300 }, (_, index) => {
-    return { id: String(index), isPinned: false } as ClipboardItem;
+    return {
+      createdAt: "2026-01-01T00:00:00Z",
+      id: String(index),
+      isPinned: false,
+      updatedAt: "2026-01-01T00:00:00Z",
+    } as ClipboardItem;
   });
   list.mockReset().mockImplementation(async (query) => {
-    const result = page(query.offset, query.limit);
+    const result = pageForQuery(query);
     if (query.includeTotal === false) result.total = null;
 
     return result;
@@ -54,6 +82,194 @@ afterEach(async () => {
   await act(async () => {
     root.unmount();
   });
+});
+
+function fileRow(id: string): ClipboardItem {
+  return {
+    contentHash: id,
+    fileEntries: [
+      { exists: null, isDir: false, isImage: true, name: id, path: id },
+    ],
+    filesPreviewKind: "list",
+    id,
+    kind: "files",
+  } as ClipboardItem;
+}
+
+function resolvedFile(id: string): ClipboardFileDetails {
+  return {
+    contentHash: id,
+    fileEntries: [
+      { exists: true, isDir: false, isImage: true, name: id, path: id },
+    ],
+    filesPreviewKind: "imagePreview",
+    id,
+  };
+}
+
+test("慢文件批次不阻塞首屏，重叠预取不重发，乱序回填保留备注", async () => {
+  const pending = deferred<ClipboardFileDetails[]>();
+  files.mockReturnValueOnce(pending.promise);
+  rows[0] = fileRow("a");
+  rows[1] = fileRow("b");
+  rows[40] = fileRow("offscreen");
+  await render("files");
+  expect(result.loadedInitial).toBe(true);
+  expect(result.fetching).toBe(false);
+  expect(result.getItem(0)?.fileEntries?.[0].exists).toBeNull();
+  expect(files).toHaveBeenCalledWith(["a", "b"], expect.any(AbortSignal));
+
+  rows[0] = fileRow("a");
+  await act(async () => {
+    result.loadRange(0, 10);
+  });
+  expect(files).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    result.patchItemById("a", { note: "edited" });
+    pending.resolve([resolvedFile("b"), resolvedFile("a")]);
+  });
+  expect(result.getItem(0)?.note).toBe("edited");
+  expect(result.getItem(0)?.fileEntries?.[0].name).toBe("a");
+  expect(result.getItem(1)?.filesPreviewKind).toBe("imagePreview");
+  expect(result.getItem(40)?.fileEntries?.[0].exists).toBeNull();
+  await act(async () => {
+    result.loadRange(40, 45);
+  });
+  expect(files).toHaveBeenLastCalledWith(
+    ["offscreen"],
+    expect.any(AbortSignal),
+  );
+});
+
+test("在途文件批次期间重叠分页覆盖同 ID 行后仍能落地", async () => {
+  const pending = deferred<ClipboardFileDetails[]>();
+  files.mockReturnValueOnce(pending.promise);
+  rows[0] = fileRow("overlap");
+
+  await render("overlap");
+  expect(files).toHaveBeenCalledWith(["overlap"], expect.any(AbortSignal));
+
+  rows[0] = fileRow("overlap");
+  await act(async () => {
+    result.loadRange(20, 40);
+  });
+
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: false, limit: 90, offset: 0 }),
+  );
+
+  await act(async () => {
+    pending.resolve([resolvedFile("overlap")]);
+  });
+
+  expect(result.getItem(0)?.fileEntries?.[0].exists).toBe(true);
+  expect(result.getItem(0)?.filesPreviewKind).toBe("imagePreview");
+});
+
+test("换筛选后拒绝旧文件批次和内容哈希不匹配的结果", async () => {
+  const pending = deferred<ClipboardFileDetails[]>();
+  files.mockReturnValueOnce(pending.promise);
+  rows = [fileRow("same")];
+  await render("old");
+  rows = [fileRow("same")];
+  files.mockResolvedValueOnce([
+    { ...resolvedFile("same"), contentHash: "changed" },
+  ]);
+  await render("new");
+  await act(async () => {
+    pending.resolve([resolvedFile("same")]);
+  });
+  expect(result.getItem(0)?.fileEntries?.[0].exists).toBeNull();
+  expect(result.getItem(0)?.filesPreviewKind).toBe("list");
+});
+
+test("补全失败保留文件名，再次进入可见范围可以重试", async () => {
+  rows = [fileRow("retry")];
+  files.mockRejectedValueOnce(new Error("offline"));
+  await render("files");
+  expect(result.getItem(0)?.fileEntries?.[0].name).toBe("retry");
+  expect(result.hasFetchFailure).toBe(false);
+  files.mockResolvedValueOnce([resolvedFile("retry")]);
+  await act(async () => {
+    result.loadRange(0, 0);
+  });
+  expect(result.getItem(0)?.fileEntries?.[0].exists).toBe(true);
+});
+
+test("文件补全失败的重试标记会随代次切换复位", async () => {
+  vi.useFakeTimers();
+  try {
+    rows = [fileRow("first")];
+    files.mockRejectedValueOnce(new Error("first failure"));
+    await render("first");
+    expect(files).toHaveBeenCalledTimes(1);
+
+    rows = [fileRow("second")];
+    files.mockRejectedValueOnce(new Error("second failure"));
+    await render("second");
+    expect(files).toHaveBeenCalledTimes(2);
+
+    files.mockResolvedValueOnce([resolvedFile("second")]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+
+    expect(files).toHaveBeenCalledTimes(3);
+    expect(result.getItem(0)?.fileEntries?.[0].exists).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("快速滚动最多同时补全两批，释放后只处理最新视口", async () => {
+  const first = deferred<ClipboardFileDetails[]>();
+  const second = deferred<ClipboardFileDetails[]>();
+  files.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  for (const index of [0, 60, 120, 180]) {
+    rows[index] = fileRow(String(index));
+  }
+  await render("scroll");
+  for (const index of [60, 120, 180]) {
+    await act(async () => {
+      result.loadRange(index, index);
+    });
+  }
+  expect(
+    files.mock.calls.map(([ids]) => {
+      return ids;
+    }),
+  ).toEqual([["0"], ["60"]]);
+  await act(async () => {
+    first.resolve([resolvedFile("0")]);
+  });
+  expect(files).toHaveBeenCalledTimes(3);
+  expect(files).toHaveBeenLastCalledWith(["180"], expect.any(AbortSignal));
+  expect(result.getItem(0)).toBeNull();
+  await act(async () => {
+    second.resolve([resolvedFile("60")]);
+  });
+});
+
+test("分页重试保留的置顶文件会在旧批次释放后重新补全", async () => {
+  const pending = deferred<ClipboardFileDetails[]>();
+  files
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce([resolvedFile("pinned")]);
+  rows[0] = { ...fileRow("pinned"), isPinned: true };
+  await render("pinned");
+  list.mockRejectedValueOnce(new Error("page failed"));
+  await act(async () => {
+    result.loadRange(90, 100);
+  });
+  await act(async () => {
+    result.retryFailedRanges();
+  });
+  expect(result.hasFetchFailure).toBe(false);
+  await act(async () => {
+    pending.resolve([]);
+  });
+  expect(files).toHaveBeenCalledTimes(2);
+  expect(result.getItem(0)?.fileEntries?.[0].exists).toBe(true);
 });
 
 test("当前范围刷新后可更新为空列表", async () => {
@@ -89,7 +305,7 @@ test("paused 时不查询且恢复后只补查一次", async () => {
   await act(async () => {
     result.reloadCurrentRange();
   });
-  expect(list).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledTimes(2);
   expect(result.total).toBe(300);
 });
 
@@ -104,7 +320,7 @@ test("当前范围刷新完成前保留缓存，成功后替换为最新内容",
 
   expect(result.getItem(0)?.id).toBe("0");
   expect(list).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 0 }),
+    expect.objectContaining({ includeTotal: false, limit: 60, offset: 0 }),
   );
 
   await act(async () => {
@@ -112,11 +328,17 @@ test("当前范围刷新完成前保留缓存，成功后替换为最新内容",
   });
 
   expect(result.getItem(0)?.id).toBe("latest");
+  expect(list).toHaveBeenLastCalledWith(
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
+  );
 });
 
-test("初始与过滤变化精确计数，滚动范围复用总数缓存", async () => {
+test("首屏数据与精确计数分开请求，滚动范围复用总数缓存", async () => {
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: false, limit: 30, offset: 0 }),
+  );
   expect(list).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 0 }),
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
   );
   expect(result.total).toBe(300);
 
@@ -124,14 +346,134 @@ test("初始与过滤变化精确计数，滚动范围复用总数缓存", async
     result.loadRange(60, 70);
   });
   expect(list).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: false, offset: 30 }),
+    expect.objectContaining({
+      after: expect.objectContaining({ id: "29" }),
+      includeTotal: false,
+      offset: 0,
+    }),
   );
   expect(result.total).toBe(300);
 
   await render("new filter");
   expect(list).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: true, keyword: "new filter" }),
+    expect.objectContaining({
+      includeTotal: true,
+      keyword: "new filter",
+      limit: 0,
+    }),
   );
+});
+
+test("未知的深页范围继续使用 OFFSET 回退", async () => {
+  rows = Array.from({ length: 1200 }, (_, index) => {
+    return {
+      createdAt: "2026-01-01T00:00:00Z",
+      id: String(index),
+      isPinned: false,
+      updatedAt: "2026-01-01T00:00:00Z",
+    } as ClipboardItem;
+  });
+  await render("deep jump");
+  list.mockClear();
+
+  await act(async () => {
+    result.loadRange(600, 610);
+  });
+
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({
+      after: void 0,
+      includeTotal: false,
+      offset: 570,
+    }),
+  );
+});
+
+test("首屏不等待精确计数返回", async () => {
+  const pendingTotal = deferred<ClipboardItemPage>();
+  list.mockImplementation(async (query) => {
+    if (query.includeTotal) return pendingTotal.promise;
+
+    return {
+      hasMore: true,
+      list: pageForQuery(query).list,
+      total: null,
+    };
+  });
+
+  await render("deferred total");
+
+  expect(result.loadedInitial).toBe(true);
+  expect(result.getItem(0)?.id).toBe("0");
+  expect(result.totalValid).toBe(false);
+  expect(result.total).toBeGreaterThan(0);
+
+  await act(async () => {
+    pendingTotal.resolve({ hasMore: true, list: [], total: rows.length });
+    await pendingTotal.promise;
+  });
+
+  expect(result.total).toBe(rows.length);
+  expect(result.totalValid).toBe(true);
+});
+
+test("筛选切换同时取消旧分页与旧计数的读取信号", async () => {
+  const original = list.mock.calls[0][0].signal;
+  expect(original?.aborted).toBe(false);
+  expect(list.mock.calls[1][0].signal).toBe(original);
+  await render("next");
+  expect(original?.aborted).toBe(true);
+  expect(list.mock.calls[list.mock.calls.length - 1][0].signal?.aborted).toBe(
+    false,
+  );
+});
+
+test("空首屏可直接确认总数为零", async () => {
+  list.mockClear();
+  rows = [];
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
+
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: false, offset: 0 }),
+  );
+  expect(result.total).toBe(0);
+  expect(result.totalValid).toBe(true);
+});
+
+test("过滤切换后忽略迟到的旧总数", async () => {
+  const pendingTotal = deferred<ClipboardItemPage>();
+  list.mockImplementation(async (query) => {
+    if (query.keyword === "slow" && query.includeTotal) {
+      return pendingTotal.promise;
+    }
+    if (query.keyword === "slow") {
+      return {
+        hasMore: true,
+        list: pageForQuery(query).list,
+        total: null,
+      };
+    }
+
+    return { hasMore: false, list: rows.slice(0, 2), total: null };
+  });
+
+  await render("slow");
+  rows = rows.slice(0, 2);
+  await render("fast");
+
+  expect(result.total).toBe(2);
+  expect(result.totalValid).toBe(true);
+
+  await act(async () => {
+    pendingTotal.resolve({ hasMore: true, list: [], total: 300 });
+    await pendingTotal.promise;
+  });
+
+  expect(result.total).toBe(2);
+  expect(result.totalValid).toBe(true);
 });
 
 test("过滤结果未加载完成前不标记当前查询为可执行", async () => {
@@ -161,8 +503,21 @@ test("过滤变化的首页不受旧过滤总数限制", async () => {
   });
   await render("expanded filter");
 
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({
+      includeTotal: false,
+      keyword: "expanded filter",
+      limit: 30,
+      offset: 0,
+    }),
+  );
   expect(list).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: true, limit: 30, offset: 0 }),
+    expect.objectContaining({
+      includeTotal: true,
+      keyword: "expanded filter",
+      limit: 0,
+      offset: 0,
+    }),
   );
   expect(result.total).toBe(300);
   expect(result.getItem(29)?.id).toBe("next-29");
@@ -181,7 +536,10 @@ test("精确总数失效后下一次范围请求会刷新总数", async () => {
   });
 
   expect(list).toHaveBeenCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 30 }),
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
+  );
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: false, offset: 30 }),
   );
   expect(result.total).toBe(250);
   expect(result.totalValid).toBe(true);
@@ -198,7 +556,7 @@ test("总数已失效时不刷新总数的当前范围重拉仍会精确计数",
   });
 
   expect(list).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 0 }),
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
   );
   expect(result.total).toBe(250);
   expect(result.totalValid).toBe(true);
@@ -220,7 +578,11 @@ test("精确计数刷新后，返回旧缓存范围会重新读取数据", async
   });
 
   expect(list).toHaveBeenLastCalledWith(
-    expect.objectContaining({ includeTotal: false, offset: 90 }),
+    expect.objectContaining({
+      after: expect.objectContaining({ id: "29" }),
+      includeTotal: false,
+      offset: 60,
+    }),
   );
   expect(result.getItem(100)?.id).toBe("updated");
 });
@@ -239,10 +601,90 @@ test("总数失效期间重拉深页会替换旧缓存范围", async () => {
 
   expect(list.mock.calls.length).toBeGreaterThan(callCount);
   expect(list).toHaveBeenCalledWith(
-    expect.objectContaining({ includeTotal: true, offset: 90 }),
+    expect.objectContaining({ includeTotal: true, limit: 0, offset: 0 }),
+  );
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: false, offset: 90 }),
   );
   expect(result.getItem(100)?.id).toBe("reused");
   expect(result.total).toBe(300);
+  expect(result.totalValid).toBe(true);
+});
+
+test("深页刷新等待首页期间返回的精确总数不会被估算覆盖", async () => {
+  await act(async () => {
+    result.loadRange(90, 100);
+  });
+  rows = rows.slice(0, 155);
+  const head = deferred<ClipboardItemPage>();
+  list.mockImplementation(async (query) => {
+    if (query.includeTotal) return page(0, 0);
+    if (query.offset === 0) return head.promise;
+
+    return { ...pageForQuery(query), total: null };
+  });
+
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
+  expect(result.total).toBe(155);
+  expect(result.totalValid).toBe(true);
+  expect(result.fetching).toBe(true);
+
+  await act(async () => {
+    head.resolve({ ...page(), total: null });
+  });
+  expect(result.total).toBe(155);
+  expect(result.totalValid).toBe(true);
+  expect(result.getItem(90)?.id).toBe("90");
+  expect(result.fetching).toBe(false);
+});
+
+test("缓存总数仍有效时滚动到空深页会重新计数并恢复首页", async () => {
+  list.mockClear();
+  rows = rows.slice(50, 65);
+  await act(async () => {
+    result.loadRange(180, 190);
+  });
+
+  expect(result.total).toBe(15);
+  expect(result.totalValid).toBe(true);
+  expect(result.getItem(0)?.id).toBe("50");
+  expect(result.getItem(15)).toBeNull();
+  expect(list).toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: true, limit: 0 }),
+  );
+});
+
+test("非空末页直接校正过大的缓存总数，无需再次计数", async () => {
+  list.mockClear();
+  rows = rows.slice(0, 200);
+  await act(async () => {
+    result.loadRange(180, 190);
+  });
+
+  expect(result.total).toBe(200);
+  expect(result.totalValid).toBe(true);
+  expect(result.getItem(199)?.id).toBe("199");
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+test("空深页重新计数失败时恢复首页并保持估算总数无效", async () => {
+  rows = rows.slice(50, 120);
+  list.mockResolvedValueOnce({ hasMore: false, list: [], total: null });
+  list.mockRejectedValueOnce(new Error("count failed"));
+
+  await act(async () => {
+    result.loadRange(180, 190);
+  });
+  expect(result.getItem(0)?.id).toBe("50");
+  expect(result.totalValid).toBe(false);
+  expect(result.total).toBeLessThan(300);
+
+  await act(async () => {
+    result.loadRange(30, 40);
+  });
+  expect(result.total).toBe(70);
   expect(result.totalValid).toBe(true);
 });
 
@@ -532,7 +974,11 @@ test("回滚到被旧请求覆盖的范围后，总数变化仍补齐可见缺�
   await act(async () => {
     result.loadRange(60, 70);
   });
-  expect(list).toHaveBeenCalledTimes(5);
+  expect(
+    list.mock.calls.filter(([query]) => {
+      return query.includeTotal === true && query.limit === 0;
+    }),
+  ).toHaveLength(2);
   expect(result.getItem(60)?.id).toBe("61");
   await act(async () => {
     old.resolve(previous);

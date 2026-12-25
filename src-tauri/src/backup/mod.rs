@@ -241,6 +241,24 @@ struct BackupSourcePaths {
     excluded_sensitive_image_files: HashSet<String>,
 }
 
+/// Runs backup file work on the supervised blocking pool and propagates shutdown or join failures.
+async fn run_backup_blocking<T, F>(
+    supervisor: &crate::core::supervisor::AppSupervisor,
+    name: &'static str,
+    operation: F,
+) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    let result = supervisor
+        .run_blocking(name, operation)
+        .await
+        .map_err(|error| AppError::Other(anyhow!("{name} task join failed: {error}")))?;
+
+    result.ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))?
+}
+
 /// 导出当前环境历史数据库、资源文件和设置为 `.recopastebak` 备份包。
 pub async fn export_history_backup(
     app: &AppHandle,
@@ -278,40 +296,53 @@ pub async fn export_history_backup(
     let included_image_files = image_names.iter().cloned().collect::<HashSet<_>>();
     let resource_snapshot = database_snapshot.path().join(RESOURCES_ARCHIVE_DIR);
     ingest_guard.pause_and_drain().await;
-    let resource_bytes = copy_resources_for_export(
-        &source_paths.resources_dir,
-        &resource_snapshot,
-        &included_image_files,
-        &source_paths.excluded_sensitive_image_files,
-        &target,
-    )?;
-    ingest_guard.resume_ingest();
-    validate_snapshot_image_resources(
-        &resource_snapshot,
-        &image_names,
-        crate::i18n::current_language(app),
-    )?;
-    source_paths.resources_dir = resource_snapshot;
-    source_paths.excluded_sensitive_image_files.clear();
-    if source_paths.settings_path.exists() {
-        let settings_snapshot = database_snapshot.path().join(SETTINGS_FILENAME);
-        copy_file_to(&source_paths.settings_path, &settings_snapshot)?;
-        source_paths.settings_path = settings_snapshot;
-    }
-
     let snapshot_pool = open_backup_db(&snapshot).await?;
     let counts = load_counts(&snapshot_pool, include_sensitive).await?;
     snapshot_pool.close().await;
-    let manifest = build_manifest(app, exported_at, options.mode, counts, resource_bytes)?;
-    source_paths.db_path = snapshot;
+    ingest_guard.pause_and_drain().await;
 
-    let payload_file = NamedTempFile::new().context("failed to create temporary backup payload")?;
-    write_payload_zip(&source_paths, payload_file.path(), &manifest, &target)?;
-    let total_bytes = write_container(&target, payload_file.path(), options.mode, password)?;
-    drop(database_snapshot);
+    let app_handle = app.clone();
+    let language = crate::i18n::current_language(app);
+    let mode = options.mode;
+    let result_path = target.to_string_lossy().into_owned();
+    let (resource_bytes, total_bytes) = run_backup_blocking(
+        &app.state::<crate::core::supervisor::AppSupervisor>()
+            .inner()
+            .clone(),
+        "backup-export-files",
+        move || {
+            let mut ingest_guard = ingest_guard;
+            let resource_bytes = copy_resources_for_export(
+                &source_paths.resources_dir,
+                &resource_snapshot,
+                &included_image_files,
+                &source_paths.excluded_sensitive_image_files,
+                &target,
+            )?;
+            ingest_guard.resume_ingest();
+            validate_snapshot_image_resources(&resource_snapshot, &image_names, language)?;
+            source_paths.resources_dir = resource_snapshot;
+            source_paths.excluded_sensitive_image_files.clear();
+            if source_paths.settings_path.exists() {
+                let settings_snapshot = database_snapshot.path().join(SETTINGS_FILENAME);
+                copy_file_to(&source_paths.settings_path, &settings_snapshot)?;
+                source_paths.settings_path = settings_snapshot;
+            }
+
+            let manifest = build_manifest(&app_handle, exported_at, mode, counts, resource_bytes)?;
+            source_paths.db_path = snapshot;
+            let payload_file =
+                NamedTempFile::new().context("failed to create temporary backup payload")?;
+            write_payload_zip(&source_paths, payload_file.path(), &manifest, &target)?;
+            let total_bytes = write_container(&target, payload_file.path(), mode, password)?;
+
+            Ok((resource_bytes, total_bytes))
+        },
+    )
+    .await?;
 
     Ok(ExportHistoryBackupResult {
-        path: target.to_string_lossy().into_owned(),
+        path: result_path,
         total_bytes,
         item_count: counts.item_count,
         text_count: counts.text_count,
@@ -335,25 +366,43 @@ pub async fn import_history_backup(
 
     let path = PathBuf::from(input.path);
     ensure_backup_extension(&path)?;
-    let payload = read_backup_payload(&path, input.password.as_deref())?;
-    let temp = extract_payload_zip(&payload)?;
-    validate_extracted_payload(temp.path())?;
-    let manifest = read_json_file(&temp.path().join(MANIFEST_FILENAME))?;
-    validate_manifest_format_version(&manifest)?;
-    let legacy_import = manifest.get("appName").and_then(serde_json::Value::as_str)
-        == Some("EcoPaste")
-        || path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(LEGACY_EXTENSION));
+    let password = input.password.map(Zeroizing::new);
+    let supervisor = app
+        .state::<crate::core::supervisor::AppSupervisor>()
+        .inner()
+        .clone();
+    let language = crate::i18n::current_language(app);
+    let (temp, legacy_import) =
+        run_backup_blocking(&supervisor, "backup-import-prepare", move || {
+            let payload =
+                read_backup_payload(&path, password.as_ref().map(|value| value.as_str()))?;
+            let temp = extract_payload_zip(&payload)?;
+            validate_extracted_payload(temp.path())?;
+            let manifest = read_json_file(&temp.path().join(MANIFEST_FILENAME))?;
+            validate_manifest_format_version(&manifest)?;
+            let legacy_import = manifest.get("appName").and_then(serde_json::Value::as_str)
+                == Some("EcoPaste")
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(LEGACY_EXTENSION));
+            discard_thumbnail_cache(&temp.path().join(RESOURCES_ARCHIVE_DIR))?;
+
+            Ok((temp, legacy_import))
+        })
+        .await?;
 
     let image_names =
         load_exportable_image_names(&temp.path().join(DB_ARCHIVE_DIR).join(DB_FILENAME)).await?;
-    validate_snapshot_image_resources(
-        &temp.path().join(RESOURCES_ARCHIVE_DIR),
-        &image_names,
-        crate::i18n::current_language(app),
-    )?;
-    discard_thumbnail_cache(&temp.path().join(RESOURCES_ARCHIVE_DIR))?;
+    let (temp, image_names) =
+        run_backup_blocking(&supervisor, "backup-import-validate", move || {
+            validate_snapshot_image_resources(
+                &temp.path().join(RESOURCES_ARCHIVE_DIR),
+                &image_names,
+                language,
+            )?;
+            Ok((temp, image_names))
+        })
+        .await?;
 
     match options.strategy {
         BackupImportStrategy::Merge => merge_import(app, db, temp.path(), legacy_import).await,
@@ -1893,7 +1942,7 @@ async fn overwrite_import(
     let settings_src = root.join(CONFIG_ARCHIVE_DIR).join(SETTINGS_FILENAME);
     let imported_settings = crate::settings::SettingsStore::parse_settings_file(&settings_src)?;
     let settings_dst = crate::core::paths::config_dir(app)?.join(SETTINGS_FILENAME);
-    let staged_settings = stage_file(&settings_src, &settings_dst)?;
+    let staged_settings = stage_serialized_file(&settings_dst, &imported_settings)?;
 
     let mut replacements = vec![build_import_replacement_record(
         app,
@@ -2579,6 +2628,24 @@ fn stage_file(src: &Path, dst: &Path) -> Result<NamedTempFile> {
         .sync_all()
         .context("failed to sync staged file")?;
 
+    Ok(temp)
+}
+
+fn stage_serialized_file<T: Serialize>(dst: &Path, value: &T) -> Result<NamedTempFile> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| anyhow!("target path has no parent"))?;
+    fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create {}", safe_path_basename(parent)))?;
+
+    let mut temp = NamedTempFile::new_in(parent)
+        .with_context(|| format!("failed to stage file under {}", safe_path_basename(parent)))?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), value)
+        .context("failed to serialize staged settings")?;
+    temp.flush().context("failed to flush staged settings")?;
+    temp.as_file()
+        .sync_all()
+        .context("failed to sync staged settings")?;
     Ok(temp)
 }
 
@@ -3403,8 +3470,51 @@ fn app_error<T>(message: impl Into<String>) -> Result<T> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+    use std::time::Duration;
     use tempfile::tempdir;
     use zip::ZipArchive;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelled_backup_caller_keeps_worker_owned_resources_until_completion() {
+        let coordinator = crate::clipboard::IngestCoordinator::default();
+        let guard = coordinator.pause_for_maintenance().await.unwrap();
+        let snapshot = tempdir().unwrap();
+        let snapshot_path = snapshot.path().to_path_buf();
+        let supervisor = crate::core::supervisor::AppSupervisor::new();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let wait_started = tokio::task::spawn_blocking(move || started_rx.recv());
+        let supervisor_for_caller = supervisor.clone();
+        let caller = tokio::spawn(async move {
+            run_backup_blocking(&supervisor_for_caller, "backup-lifecycle-test", move || {
+                let _guard = guard;
+                let _snapshot = snapshot;
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .await
+        });
+
+        wait_started.await.unwrap().unwrap();
+        caller.abort();
+        assert!(caller.await.is_err());
+        assert!(snapshot_path.exists());
+
+        let coordinator_for_next = coordinator.clone();
+        let mut next_maintenance =
+            tokio::spawn(async move { coordinator_for_next.pause_for_maintenance().await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut next_maintenance)
+                .await
+                .is_err()
+        );
+
+        release_tx.send(()).unwrap();
+        supervisor.drain().await;
+        assert!(next_maintenance.await.unwrap().is_some());
+        assert!(!snapshot_path.exists());
+    }
 
     #[test]
     fn legacy_backups_are_import_only() {
@@ -3878,6 +3988,21 @@ mod tests {
 
         replacement.rollback().unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"current database");
+    }
+
+    #[test]
+    fn staged_settings_use_normalized_history_limit_on_disk() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join(SETTINGS_FILENAME);
+        let target = temp.path().join("config").join(SETTINGS_FILENAME);
+        fs::write(&source, br#"{"clipboard":{"history":{"maxCount":0}}}"#).unwrap();
+
+        let settings = crate::settings::SettingsStore::parse_settings_file(&source).unwrap();
+        assert_eq!(settings.clipboard.history.max_count, 9_999);
+        let staged = stage_serialized_file(&target, &settings).unwrap();
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&fs::read(staged.path()).unwrap()).unwrap();
+        assert_eq!(persisted["clipboard"]["history"]["maxCount"], 9_999);
     }
 
     #[test]

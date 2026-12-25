@@ -57,6 +57,7 @@ const ImageCard: FC<ClipboardItem> = (props) => {
   );
   const isMountedRef = useRef(false);
   const generationRef = useRef(0);
+  const thumbnailRef = useRef<AbortController | null>(null);
   const loadStageRef = useRef<ImageLoadStage>("thumbnail");
   const [imageSourceKey, setImageSourceKey] = useState(0);
   const imageMaxHeight = clipboard.display.imageMaxHeight;
@@ -73,9 +74,9 @@ const ImageCard: FC<ClipboardItem> = (props) => {
       }
     : void 0;
 
-  const loadOriginalImage = async (generation: number) => {
+  const loadOriginalImage = async (generation: number, signal: AbortSignal) => {
     loadStageRef.current = "original";
-    const path = await getClipboardImagePath(content, false);
+    const path = await getClipboardImagePath(content, false, signal);
     if (!isMountedRef.current || generationRef.current !== generation) {
       return;
     }
@@ -96,9 +97,15 @@ const ImageCard: FC<ClipboardItem> = (props) => {
     generationRef.current += 1;
     const generation = generationRef.current;
     if (imageThumbnailPath) return;
+    const controller = new AbortController();
+    thumbnailRef.current = controller;
 
     const loadImage = async () => {
-      const path = await getClipboardImagePath(content);
+      const path = await getClipboardImagePath(
+        content,
+        true,
+        controller.signal,
+      );
       if (!isMountedRef.current || generationRef.current !== generation) {
         return;
       }
@@ -108,13 +115,14 @@ const ImageCard: FC<ClipboardItem> = (props) => {
         return;
       }
 
-      await loadOriginalImage(generation);
+      await loadOriginalImage(generation, controller.signal);
     };
 
     void loadImage();
   });
 
   useUnmount(() => {
+    thumbnailRef.current?.abort();
     isMountedRef.current = false;
     generationRef.current += 1;
   });
@@ -125,13 +133,20 @@ const ImageCard: FC<ClipboardItem> = (props) => {
     const generation = generationRef.current;
     if (loadStageRef.current === "thumbnail") {
       loadStageRef.current = "refreshingThumbnail";
-      const path = await getClipboardImagePath(content, true);
+      thumbnailRef.current?.abort();
+      const controller = new AbortController();
+      thumbnailRef.current = controller;
+      const path = await getClipboardImagePath(
+        content,
+        true,
+        controller.signal,
+      );
       if (!isMountedRef.current || generationRef.current !== generation) {
         return;
       }
 
       if (!path) {
-        await loadOriginalImage(generation);
+        await loadOriginalImage(generation, controller.signal);
         return;
       }
 
@@ -142,7 +157,10 @@ const ImageCard: FC<ClipboardItem> = (props) => {
     }
 
     if (loadStageRef.current === "refreshedThumbnail") {
-      await loadOriginalImage(generation);
+      thumbnailRef.current?.abort();
+      const controller = new AbortController();
+      thumbnailRef.current = controller;
+      await loadOriginalImage(generation, controller.signal);
       return;
     }
 

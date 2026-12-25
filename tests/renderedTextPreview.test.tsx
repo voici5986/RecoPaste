@@ -127,6 +127,78 @@ test("shares a Markdown render between measurement and visible preview", async (
   }
 });
 
+test("reuses a completed Markdown render after the preview is remounted", async () => {
+  const renderMarkdownPreview = vi.spyOn(
+    textPreviewRenderer,
+    "renderMarkdownPreview",
+  );
+  const text = "# Reused after remount";
+
+  try {
+    await act(async () => {
+      root.render(<RenderedTextPreview format="markdown" text={text} />);
+      await import("@/utils/textPreviewRenderer");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "Reused after remount",
+    );
+
+    await act(async () => {
+      root.render(null);
+    });
+    await act(async () => {
+      root.render(<RenderedTextPreview format="markdown" text={text} />);
+      await Promise.resolve();
+    });
+
+    expect(renderMarkdownPreview).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("h1")?.textContent).toBe(
+      "Reused after remount",
+    );
+  } finally {
+    renderMarkdownPreview.mockRestore();
+  }
+});
+
+test("evicts the oldest completed preview after the cache reaches its entry limit", async () => {
+  const renderMarkdownPreview = vi.spyOn(
+    textPreviewRenderer,
+    "renderMarkdownPreview",
+  );
+  const prefix = `eviction-${Date.now()}-${Math.random()}`;
+  const texts = Array.from({ length: 9 }, (_, index) => {
+    return `# ${prefix}-${index}`;
+  });
+
+  try {
+    for (const text of texts) {
+      await act(async () => {
+        root.render(<RenderedTextPreview format="markdown" text={text} />);
+        await import("@/utils/textPreviewRenderer");
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    }
+    expect(renderMarkdownPreview).toHaveBeenCalledTimes(9);
+
+    await act(async () => {
+      root.render(<RenderedTextPreview format="markdown" text={texts[0]} />);
+      await Promise.resolve();
+    });
+    expect(renderMarkdownPreview).toHaveBeenCalledTimes(10);
+
+    await act(async () => {
+      root.render(<RenderedTextPreview format="markdown" text={texts[8]} />);
+      await Promise.resolve();
+    });
+    expect(renderMarkdownPreview).toHaveBeenCalledTimes(10);
+  } finally {
+    renderMarkdownPreview.mockRestore();
+  }
+});
+
 test("shares a code render only when language and text both match", async () => {
   const renderCodePreview = vi.spyOn(textPreviewRenderer, "renderCodePreview");
 

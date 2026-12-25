@@ -7,6 +7,7 @@ use crate::core::{AppError, Result};
 /// 打开经过白名单校验的外部网页 URL。
 #[tauri::command]
 pub async fn open_external_url(app: AppHandle, url: String) -> Result<()> {
+    let _task = super::track_operation(&app, "open-external-url")?;
     let normalized = url.trim();
     if !(normalized.starts_with("https://") || normalized.starts_with("http://")) {
         let lang = crate::i18n::current_language(&app);

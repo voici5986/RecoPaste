@@ -12,6 +12,7 @@ use sqlx::SqlitePool;
 use tauri::{AppHandle, Manager};
 
 use super::app_store::AppIconStore;
+use crate::core::supervisor::AppSupervisor;
 use crate::core::{AppError, Result};
 use crate::db::apps;
 use crate::db::models::{ClipboardApp, Platform};
@@ -116,9 +117,12 @@ fn cached_icon_files(cache: &RwLock<HashMap<String, ClipboardApp>>) -> HashSet<S
 pub async fn refresh_running_apps(
     registry: AppsRegistry,
 ) -> Result<Vec<super::query::ClipboardAppView>> {
-    let metas = tauri::async_runtime::spawn_blocking(running_app_metas)
+    let supervisor = registry.app.state::<AppSupervisor>().inner().clone();
+    let metas = supervisor
+        .run_blocking("running-app-refresh", running_app_metas)
         .await
-        .map_err(|err| AppError::Other(anyhow!("running app refresh task join failed: {err}")))?;
+        .map_err(|err| AppError::Other(anyhow!("running app refresh task join failed: {err}")))?
+        .ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))?;
 
     let guard = registry.reserve_icons().await?;
     let pool = registry.pool().await;
@@ -129,10 +133,14 @@ pub async fn refresh_running_apps(
 
 /// 从用户选择的应用路径构建来源应用并写入注册表。
 pub async fn add_app_from_path(registry: AppsRegistry, path: String) -> Result<ClipboardApp> {
-    let meta =
-        tauri::async_runtime::spawn_blocking(move || app_meta_from_path(PathBuf::from(path)))
-            .await
-            .map_err(|err| AppError::Other(anyhow!("app add task join failed: {err}")))??;
+    let supervisor = registry.app.state::<AppSupervisor>().inner().clone();
+    let meta = supervisor
+        .run_blocking("app-add-metadata", move || {
+            app_meta_from_path(PathBuf::from(path))
+        })
+        .await
+        .map_err(|err| AppError::Other(anyhow!("app add task join failed: {err}")))?
+        .ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))??;
     let mut apps = upsert_metas(&registry, vec![meta]).await?;
 
     apps.pop()
@@ -144,13 +152,16 @@ pub async fn add_apps_from_ids(
     registry: AppsRegistry,
     ids: Vec<String>,
 ) -> Result<Vec<ClipboardApp>> {
-    let metas = tauri::async_runtime::spawn_blocking(move || {
-        ids.into_iter()
-            .filter_map(|id| app_meta_from_id(&id))
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|err| AppError::Other(anyhow!("app lookup task join failed: {err}")))?;
+    let supervisor = registry.app.state::<AppSupervisor>().inner().clone();
+    let metas = supervisor
+        .run_blocking("app-id-lookup", move || {
+            ids.into_iter()
+                .filter_map(|id| app_meta_from_id(&id))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(|err| AppError::Other(anyhow!("app lookup task join failed: {err}")))?
+        .ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))?;
 
     upsert_metas(&registry, metas).await
 }
@@ -219,11 +230,17 @@ async fn materialize_metas_off_thread(
     metas: Vec<ScannedAppMeta>,
     guard: super::IngestMaintenanceGuard,
 ) -> Result<(Vec<ClipboardApp>, super::IngestMaintenanceGuard)> {
-    run_blocking_with_guard(guard, move || materialize_metas(&registry, metas)).await
+    let supervisor = registry.app.state::<AppSupervisor>().inner().clone();
+    run_blocking_with_guard(&supervisor, "app-materialization", guard, move || {
+        materialize_metas(&registry, metas)
+    })
+    .await
 }
 
 /// Keeps maintenance ownership in a blocking task when its async caller is cancelled.
 async fn run_blocking_with_guard<T, F>(
+    supervisor: &AppSupervisor,
+    name: &'static str,
     guard: super::IngestMaintenanceGuard,
     operation: F,
 ) -> Result<(T, super::IngestMaintenanceGuard)>
@@ -231,9 +248,13 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    tauri::async_runtime::spawn_blocking(move || (operation(), guard))
+    supervisor
+        .run_blocking(name, move || (operation(), guard))
         .await
         .map_err(|err| AppError::Other(anyhow!("app materialization task join failed: {err}")))
+        .and_then(|result| {
+            result.ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))
+        })
 }
 
 /// 将元数据列表写入 DB 与缓存。
@@ -453,10 +474,11 @@ mod cache_tests {
     async fn cancelled_materialization_keeps_maintenance_guard_until_blocking_work_finishes() {
         let coordinator = super::super::IngestCoordinator::default();
         let guard = coordinator.reserve_maintenance().await.unwrap();
+        let supervisor = AppSupervisor::new();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let materialization = tokio::spawn(async move {
-            run_blocking_with_guard(guard, move || {
+            run_blocking_with_guard(&supervisor, "test-app-materialization", guard, move || {
                 let _ = started_tx.send(());
                 release_rx.recv().unwrap();
             })

@@ -55,6 +55,7 @@ export function usePreviewRenderState(
 export function usePreviewPayload(
   previewState: ClipboardPreviewState | null,
   resetToken = 0,
+  active = true,
 ) {
   const [payloadResult, setPayloadResult] = useState<{
     itemId: string;
@@ -85,7 +86,7 @@ export function usePreviewPayload(
     : null;
   const payload = resultMatchesRequest ? payloadResult.payload : cachedPayload;
   const loadingItemId =
-    itemId !== null && payload === null && !resultMatchesRequest
+    active && itemId !== null && payload === null && !resultMatchesRequest
       ? itemId
       : null;
 
@@ -97,11 +98,11 @@ export function usePreviewPayload(
   }, [resetToken]);
 
   useEffect(() => {
-    if (itemId === null || requestId === null) return;
+    if (!active || itemId === null || requestId === null) return;
 
     const requestedItemId = itemId;
     const requestedRequestId = requestId;
-    let cancelled = false;
+    const controller = new AbortController();
     latestRequestIdRef.current = requestedRequestId;
 
     const cached = readCachedPayload(
@@ -123,9 +124,15 @@ export function usePreviewPayload(
 
     async function loadPayload() {
       try {
-        const nextPayload = await getClipboardPreviewPayload(requestedItemId);
+        const nextPayload = await getClipboardPreviewPayload(
+          requestedItemId,
+          controller.signal,
+        );
 
-        if (cancelled || latestRequestIdRef.current !== requestedRequestId) {
+        if (
+          controller.signal.aborted ||
+          latestRequestIdRef.current !== requestedRequestId
+        ) {
           return;
         }
 
@@ -149,9 +156,14 @@ export function usePreviewPayload(
           requestId: requestedRequestId,
         });
       } catch (error) {
-        if (cancelled || latestRequestIdRef.current !== requestedRequestId) {
+        if (
+          controller.signal.aborted ||
+          latestRequestIdRef.current !== requestedRequestId
+        ) {
           return;
         }
+
+        if (!active) return;
 
         log.error("load preview payload failed", error);
         setPayloadResult({
@@ -167,9 +179,9 @@ export function usePreviewPayload(
     void loadPayload();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [itemId, itemUpdatedAt, requestId, redactSecrets]);
+  }, [active, itemId, itemUpdatedAt, requestId, redactSecrets]);
 
   return {
     loadingItemId,

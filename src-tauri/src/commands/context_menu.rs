@@ -59,25 +59,31 @@ pub struct ShowContextSubmenuInput {
 
 /// Returns the latest pending root context-menu payload for a freshly rebuilt window.
 #[tauri::command]
-pub async fn get_context_menu_payload() -> Result<Option<ContextMenuShowPayload>> {
+pub async fn get_context_menu_payload(app: AppHandle) -> Result<Option<ContextMenuShowPayload>> {
+    let _task = super::track_operation(&app, "get-context-menu-payload")?;
     Ok(crate::menu::context_window::context_menu_payload())
 }
 
 /// Returns the latest pending submenu payload for a freshly rebuilt window.
 #[tauri::command]
-pub async fn get_context_submenu_payload() -> Result<Option<ShowContextSubmenuInput>> {
+pub async fn get_context_submenu_payload(
+    app: AppHandle,
+) -> Result<Option<ShowContextSubmenuInput>> {
+    let _task = super::track_operation(&app, "get-context-submenu-payload")?;
     Ok(crate::menu::context_window::context_submenu_payload())
 }
 
 /// Shows the secondary Windows custom context-menu window.
 #[tauri::command]
 pub async fn show_context_submenu(app: AppHandle, input: ShowContextSubmenuInput) -> Result<()> {
+    let _task = super::track_operation(&app, "show-context-submenu")?;
     crate::menu::context_window::show_submenu(&app, input)
 }
 
 /// Hides the secondary Windows custom context-menu window.
 #[tauri::command]
 pub async fn hide_context_submenu(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "hide-context-submenu")?;
     crate::menu::context_window::hide_submenu(&app);
 
     Ok(())
@@ -86,6 +92,7 @@ pub async fn hide_context_submenu(app: AppHandle) -> Result<()> {
 /// Hides both Windows custom context-menu windows.
 #[tauri::command]
 pub async fn hide_context_menus(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "hide-context-menus")?;
     crate::menu::context_window::hide(&app);
 
     Ok(())

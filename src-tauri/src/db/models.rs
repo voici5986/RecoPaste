@@ -176,8 +176,8 @@ pub struct FileEntry {
     pub name: String,
     pub is_dir: bool,
     pub is_image: bool,
-    /// 命令层组装时实时检测：路径是否仍存在于磁盘，前端据此对失效条目划删除线并回退预览。
-    pub exists: bool,
+    /// 列表初次返回时尚未检查磁盘，只有明确不存在才显示删除线。
+    pub exists: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon_path: Option<String>,
 }
@@ -229,10 +229,33 @@ pub struct ClipboardItemQuery {
     /// 显式设置时覆盖 `kind` / `favorite`；为 None 时走显式字段（保留给单测）。
     pub group: Option<ClipboardGroupFilter>,
     pub keyword: Option<String>,
+    /// 可选排序锚点；设置时 offset 表示锚点之后跳过的行数。
+    pub after: Option<ClipboardItemCursor>,
     pub limit: i64,
     pub offset: i64,
     /// 是否返回过滤后的精确总数；旧调用未传时保持原有精确计数行为。
     pub include_total: bool,
+}
+
+/// 列表顺序中的一条记录位置，用于连续范围查询从索引锚点继续读取。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardItemCursor {
+    pub is_pinned: bool,
+    pub updated_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub id: String,
+}
+
+impl From<&ClipboardItem> for ClipboardItemCursor {
+    fn from(item: &ClipboardItem) -> Self {
+        Self {
+            is_pinned: item.is_pinned,
+            updated_at: item.updated_at,
+            created_at: item.created_at,
+            id: item.id.clone(),
+        }
+    }
 }
 
 /// 列表顶部分组 Tab：UI 概念，与 `ClipboardGroup`（用户自建分组）不同。
@@ -255,6 +278,7 @@ impl Default for ClipboardItemQuery {
             pinned: None,
             group: None,
             keyword: None,
+            after: None,
             limit: 20,
             offset: 0,
             include_total: true,

@@ -10,6 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
+use crate::core::supervisor::AppSupervisor;
 use crate::core::{AppError, Result};
 use crate::settings::{SettingsStore, Shortcuts};
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL, PREFERENCE_WINDOW_LABEL};
@@ -186,11 +187,16 @@ fn schedule_resume(app: &AppHandle) {
         let mut pause = manager.pause.lock().expect("shortcut state poisoned");
         pause.next_resume_epoch()
     };
+    let supervisor = app.state::<AppSupervisor>().inner().clone();
+    let mut shutdown = supervisor.subscribe();
 
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(RESUME_DEBOUNCE).await;
+    supervisor.spawn("shortcut-resume", async move {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tokio::time::sleep(RESUME_DEBOUNCE) => {}
+        }
 
-        if !should_run_scheduled_resume(&app, epoch) {
+        if shutdown.is_shutdown_requested() || !should_run_scheduled_resume(&app, epoch) {
             return;
         }
 

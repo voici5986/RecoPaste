@@ -9,6 +9,7 @@ const MAX_ONBOARDING_STEP: u32 = 4;
 
 #[tauri::command]
 pub async fn open_onboarding(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "open-onboarding")?;
     window::open_onboarding(&app)
 }
 
@@ -27,6 +28,7 @@ pub async fn set_onboarding_step(app: AppHandle, step: u32) -> Result<Settings> 
 
 #[tauri::command]
 pub async fn finish_onboarding(app: AppHandle) -> Result<Settings> {
+    let _task = super::track_operation(&app, "finish-onboarding")?;
     let next = update_onboarding_settings(
         &app,
         json!({

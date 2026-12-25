@@ -17,6 +17,10 @@ interface RenderedTextPreviewProps {
 type RenderedFormat = Exclude<SavedClipFormat, "plainText">;
 
 const pendingRenders = new Map<string, Promise<string>>();
+const completedRenders = new Map<string, { html: string; size: number }>();
+const MAX_COMPLETED_RENDER_ENTRIES = 8;
+const MAX_COMPLETED_RENDER_CHARS = 1_000_000;
+let completedRenderChars = 0;
 
 /**
  * 格式化预览只渲染经过清理的 HTML，等待渲染时保留原文。
@@ -105,7 +109,7 @@ const RenderedTextPreview: FC<RenderedTextPreviewProps> = (props) => {
   );
 };
 
-/** Reuses an in-flight render when its format-specific inputs match. */
+/** Reuses pending and recently completed renders for matching preview inputs. */
 async function renderPreviewOnce(
   format: RenderedFormat,
   language: string | null | undefined,
@@ -113,6 +117,13 @@ async function renderPreviewOnce(
 ): Promise<string> {
   const renderLanguage = format === "code" ? (language ?? null) : null;
   const key = JSON.stringify([format, renderLanguage, text]);
+  const completed = completedRenders.get(key);
+  if (completed) {
+    completedRenders.delete(key);
+    completedRenders.set(key, completed);
+    return completed.html;
+  }
+
   const pending = pendingRenders.get(key);
   if (pending) return pending;
 
@@ -125,10 +136,37 @@ async function renderPreviewOnce(
   pendingRenders.set(key, render);
 
   try {
-    return await render;
+    const html = await render;
+    cacheCompletedRender(key, html);
+    return html;
   } finally {
     if (pendingRenders.get(key) === render) pendingRenders.delete(key);
   }
+}
+
+/** Keeps completed HTML in a size-bounded LRU so remounted previews can reuse rendered output. */
+function cacheCompletedRender(key: string, html: string) {
+  const size = key.length + html.length;
+  if (size > MAX_COMPLETED_RENDER_CHARS) return;
+
+  const existing = completedRenders.get(key);
+  if (existing) {
+    completedRenderChars -= existing.size;
+    completedRenders.delete(key);
+  }
+
+  while (
+    completedRenders.size >= MAX_COMPLETED_RENDER_ENTRIES ||
+    completedRenderChars + size > MAX_COMPLETED_RENDER_CHARS
+  ) {
+    const oldest = completedRenders.entries().next().value;
+    if (!oldest) break;
+    completedRenders.delete(oldest[0]);
+    completedRenderChars -= oldest[1].size;
+  }
+
+  completedRenders.set(key, { html, size });
+  completedRenderChars += size;
 }
 
 export default RenderedTextPreview;

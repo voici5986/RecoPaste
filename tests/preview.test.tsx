@@ -257,7 +257,10 @@ test("初始 show 正常显示，close 事件在退出动画结束后移除内�
   expect(
     container.querySelector('[data-preview-state="open"]')?.textContent,
   ).toBe(previewPayload.text);
-  expect(getClipboardPreviewPayload).toHaveBeenCalledWith(previewState.itemId);
+  expect(getClipboardPreviewPayload).toHaveBeenCalledWith(
+    previewState.itemId,
+    expect.any(AbortSignal),
+  );
 
   await emitPreviewUpdated(null);
 
@@ -271,6 +274,28 @@ test("初始 show 正常显示，close 事件在退出动画结束后移除内�
   });
 
   expect(container.textContent).toBe("");
+});
+
+test("切换和关闭预览时立即取消未完成的读取，不等待退出动画", async () => {
+  const pending = deferred<ClipboardPreviewPayload | null>();
+  getClipboardPreviewPayload.mockReturnValue(pending.promise);
+  await emitPreviewUpdated(previewState);
+  const first = getClipboardPreviewPayload.mock.calls[0][1];
+  expect(first.aborted).toBe(false);
+  await emitPreviewUpdated({
+    ...previewState,
+    itemId: "another",
+    requestId: 3,
+  });
+  expect(first.aborted).toBe(true);
+  const second = getClipboardPreviewPayload.mock.calls[1][1];
+  expect(second.aborted).toBe(false);
+  await emitPreviewUpdated(null);
+  expect(second.aborted).toBe(true);
+  await act(async () => {
+    pending.resolve(previewPayload);
+  });
+  expect(container.textContent).not.toContain(previewPayload.text);
 });
 
 test("同一条记录的位置更新不会重新读取预览内容", async () => {

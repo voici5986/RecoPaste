@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use crate::clipboard::{
     ClipboardReader, FileIconStore, ImageStore, WritebackGuard,
 };
 use crate::core::events::{CLIPBOARD_GROUPS_UPDATED_EVENT, CLIPBOARD_UPDATED_EVENT};
+use crate::core::supervisor::AppSupervisor;
 use crate::core::{AppError, Result};
 use crate::db::items::{
     clear_items, find_item_by_id, find_item_for_list_by_id, increment_item_use_count,
@@ -30,6 +32,7 @@ use crate::db::DatabaseState;
 use crate::settings::SettingsStore;
 use crate::window::{self, CLIPBOARD_WINDOW_LABEL};
 
+const PERFORMANCE_INFO_THRESHOLD_MS: u128 = 100;
 const DEFAULT_CLIPBOARD_GROUP_ICON: &str = "i-lets-icons:folder";
 const MAX_GROUP_NAME_CHARS: usize = 32;
 const MAX_GROUP_ICON_BYTES: usize = 256 * 1024;
@@ -77,6 +80,8 @@ pub async fn read_clipboard(
     app_icon_store: State<'_, AppIconStore>,
     registry: State<'_, AppsRegistry>,
 ) -> Result<Option<ReadClipboardResult>> {
+    let _task = super::track_operation(&app, "read_clipboard")?;
+    let capture_started = Instant::now();
     let Some(_permit) = app
         .state::<crate::clipboard::IngestCoordinator>()
         .try_start()
@@ -118,6 +123,24 @@ pub async fn read_clipboard(
 
     let pool = db.pool().await;
     let result = persist_and_notify(&app, &pool, &item, source_app.as_ref()).await?;
+    let elapsed_ms = capture_started.elapsed().as_millis();
+    if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+        log::info!(
+            target: "performance",
+            "clipboard.capture_to_persist_ms source=manual kind={:?}, deduplicated={}, elapsed_ms={}",
+            item.kind,
+            result.deduplicated,
+            elapsed_ms,
+        );
+    } else {
+        log::debug!(
+            target: "performance",
+            "clipboard.capture_to_persist_ms source=manual kind={:?}, deduplicated={}, elapsed_ms={}",
+            item.kind,
+            result.deduplicated,
+            elapsed_ms,
+        );
+    }
     Ok(Some(ReadClipboardResult {
         item,
         deduplicated: result.deduplicated,
@@ -136,33 +159,72 @@ pub async fn read_clipboard(
 /// 仅允许「单层、纯 `<hash>.png` 形态」的文件名，含分隔符 / `..` / 子目录一律拒绝。
 #[tauri::command]
 pub async fn get_clipboard_image_path(
+    app: AppHandle,
     store: State<'_, ImageStore>,
     file_name: String,
     thumbnail: bool,
+    read_id: Option<String>,
 ) -> Result<String> {
-    ImageStore::validate_file_name(&file_name)?;
+    let _task = super::track_operation(&app, "get_clipboard_image_path")?;
+    app.state::<crate::core::read_request::ReadRequests>()
+        .run(read_id, async {
+            let started = Instant::now();
+            ImageStore::validate_file_name(&file_name)?;
 
-    let path = if thumbnail {
-        let store = store.inner().clone();
-        tauri::async_runtime::spawn_blocking(move || store.ensure_thumbnail(&file_name))
-            .await
-            .map_err(|err| AppError::Clipboard(format!("thumbnail task join failed: {err}")))??
-    } else {
-        store.origin_path(&file_name)?
-    };
+            let path = if thumbnail {
+                let store = store.inner().clone();
+                let flag = crate::core::read_request::ReadFlag::current();
+                app.state::<AppSupervisor>()
+                    .run_blocking("clipboard-thumbnail", move || {
+                        store.ensure_thumbnail_cancellable(&file_name, &flag)
+                    })
+                    .await
+                    .map_err(|err| {
+                        AppError::Clipboard(format!("thumbnail task join failed: {err}"))
+                    })?
+                    .ok_or_else(|| {
+                        AppError::Clipboard("application is shutting down".to_owned())
+                    })??
+            } else {
+                store.origin_path(&file_name)?
+            };
 
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| AppError::Clipboard("image path is not valid utf-8".to_owned()))
+            let path_string = path
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| AppError::Clipboard("image path is not valid utf-8".to_owned()));
+            if path_string.is_ok() {
+                let elapsed_ms = started.elapsed().as_millis();
+                if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+                    log::info!(
+                        target: "performance",
+                        "clipboard image path completed: thumbnail_requested={}, elapsed_ms={}",
+                        thumbnail,
+                        elapsed_ms,
+                    );
+                } else {
+                    log::debug!(
+                        target: "performance",
+                        "clipboard image path completed: thumbnail_requested={}, elapsed_ms={}",
+                        thumbnail,
+                        elapsed_ms,
+                    );
+                }
+            }
+            path_string
+        })
+        .await
 }
 
 /// 把 `clipboard_apps.icon_file`（形如 `<hash>.png`）解析为磁盘绝对路径，
 /// 供前端用 `convertFileSrc` 渲染。文件名复用图片同款防穿越校验。
 #[tauri::command]
 pub async fn get_clipboard_app_icon_path(
+    app: AppHandle,
     store: State<'_, AppIconStore>,
     file_name: String,
 ) -> Result<String> {
+    let _task = super::track_operation(&app, "get_clipboard_app_icon_path")?;
     ImageStore::validate_file_name(&file_name)?;
     store
         .icon_path(&file_name)
@@ -181,6 +243,7 @@ pub async fn save_clipboard_image_to_file(
     store: State<'_, ImageStore>,
     id: String,
 ) -> Result<Option<String>> {
+    let _task = super::track_operation(&app, "save_clipboard_image_to_file")?;
     let pool = db.pool().await;
     let item = find_item_by_id(&pool, &id)
         .await?
@@ -233,9 +296,13 @@ pub async fn save_clipboard_image_to_file(
     let source_for_copy = source.clone();
     let target_for_copy = target.clone();
 
-    tauri::async_runtime::spawn_blocking(move || std::fs::copy(source_for_copy, target_for_copy))
+    app.state::<AppSupervisor>()
+        .run_blocking("clipboard-image-save", move || {
+            std::fs::copy(source_for_copy, target_for_copy)
+        })
         .await
         .map_err(|err| AppError::Clipboard(format!("save image task join failed: {err}")))?
+        .ok_or_else(|| AppError::Clipboard("application is shutting down".to_owned()))?
         .map_err(|err| AppError::Clipboard(format!("save image failed: {err}")))?;
 
     target
@@ -251,14 +318,25 @@ pub async fn save_clipboard_image_to_file(
 /// `file_types` 来自 `clipboard_items.file_types`（如 "d,f,f"），`index` 为路径在列表中的索引（0-based）。
 #[tauri::command]
 pub async fn get_file_icon_path(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     file_icon_store: State<'_, FileIconStore>,
     path: String,
     file_types: Option<String>,
     index: usize,
 ) -> Result<FileIconResult> {
+    let _task = super::track_operation(&app, "get_file_icon_path")?;
     let pool = db.pool().await;
-    resolve_file_icon_path(&pool, &file_icon_store, &path, file_types.as_deref(), index).await
+    let supervisor = app.state::<AppSupervisor>().inner().clone();
+    resolve_file_icon_path(
+        &pool,
+        &supervisor,
+        &file_icon_store,
+        &path,
+        file_types.as_deref(),
+        index,
+    )
+    .await
 }
 
 /// 读取单条剪贴板记录的完整预览 payload。
@@ -271,33 +349,64 @@ pub async fn get_clipboard_preview_payload(
     image_store: State<'_, ImageStore>,
     file_icon_store: State<'_, FileIconStore>,
     item_id: String,
+    read_id: Option<String>,
 ) -> Result<Option<ClipboardPreviewPayload>> {
-    let pool = db.pool().await;
-    let Some(item) = find_item_by_id(&pool, &item_id).await? else {
-        return Ok(None);
-    };
+    let _task = super::track_operation(&app, "get_clipboard_preview_payload")?;
+    app.state::<crate::core::read_request::ReadRequests>()
+        .run(read_id, async {
+            let started = Instant::now();
+            let pool = db.pool().await;
+            let Some(item) = find_item_by_id(&pool, &item_id).await? else {
+                return Ok(None);
+            };
 
-    let redact_sensitive = app
-        .state::<SettingsStore>()
-        .snapshot()
-        .clipboard
-        .sensitive
-        .redact_secrets;
-    let payload = build_clipboard_preview_payload(
-        &pool,
-        &image_store,
-        &file_icon_store,
-        item,
-        redact_sensitive,
-    )
-    .await?;
-    Ok(Some(payload))
+            let redact_sensitive = app
+                .state::<SettingsStore>()
+                .snapshot()
+                .clipboard
+                .sensitive
+                .redact_secrets;
+            let supervisor = app.state::<AppSupervisor>().inner().clone();
+            let context = query::ClipboardQueryContext {
+                supervisor: &supervisor,
+                image_store: &image_store,
+                app_icon_store: None,
+                file_icon_store: &file_icon_store,
+            };
+            crate::core::read_request::ReadFlag::current().check()?;
+            let payload =
+                build_clipboard_preview_payload(&pool, &context, item, redact_sensitive).await?;
+            let elapsed_ms = started.elapsed().as_millis();
+            if elapsed_ms >= PERFORMANCE_INFO_THRESHOLD_MS {
+                log::info!(
+                    target: "performance",
+                    "clipboard.preview_load_ms kind={:?}, files={}, total_files={}, elapsed_ms={}",
+                    payload.kind,
+                    payload.files.len(),
+                    payload.total_files,
+                    elapsed_ms,
+                );
+            } else {
+                log::debug!(
+                    target: "performance",
+                    "clipboard.preview_load_ms kind={:?}, files={}, total_files={}, elapsed_ms={}",
+                    payload.kind,
+                    payload.files.len(),
+                    payload.total_files,
+                    elapsed_ms,
+                );
+            }
+            Ok(Some(payload))
+        })
+        .await
 }
 
 /// 播放一次复制成功提示音，用于偏好设置页试听。
 #[tauri::command]
-pub async fn play_copy_sound() {
-    crate::clipboard::play_copy_sound();
+pub async fn play_copy_sound(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "play_copy_sound")?;
+    crate::clipboard::play_copy_sound(&app);
+    Ok(())
 }
 
 /// 把指定历史记录写回系统剪贴板（不触发模拟粘贴）。
@@ -314,6 +423,7 @@ pub async fn write_to_clipboard(
     id: String,
     plain: bool,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "write_to_clipboard")?;
     let pool = db.pool().await;
     let item = find_item_by_id(&pool, &id)
         .await?
@@ -351,6 +461,7 @@ pub async fn paste_clipboard_item(
     plain: bool,
     target_sequence: Option<u64>,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "paste_clipboard_item")?;
     let target = window::history_paste_target(&app, target_sequence)?;
     let pool = db.pool().await;
     let item = find_item_by_id(&pool, &id)
@@ -431,10 +542,20 @@ fn hide_clipboard_window_after_copy(app: &AppHandle) {
     }
 }
 
+/// 仅取消指定的读请求，不影响同一条目的其他窗口。
+#[tauri::command]
+pub fn cancel_clipboard_read(
+    reads: State<'_, crate::core::read_request::ReadRequests>,
+    read_id: String,
+) {
+    if let Ok(id) = uuid::Uuid::parse_str(&read_id) {
+        reads.cancel(id);
+    }
+}
+
 /// 列表查询命令（薄封装）：参数缺省时走 Rust 端默认（limit=20, offset=0，按最近更新时间倒序）；
 /// `keyword` 非空时由 `query_items` 内部自动委派 FTS5。
-/// 返回 [`ClipboardItemPage`]：顶页项 + 同过滤下的总数 + `hasMore`，
-/// 供前端一次 IPC 同时拿到「列表 / Footer 总数 / 是否还有下一页」。
+/// 返回 [`ClipboardItemPage`]：当前页项、`hasMore`，以及按需请求的精确总数。
 /// 顺带把 `source_app_icon_file` 解析为绝对路径写到 `source_app_icon_path`，
 /// 前端无需再拉 `get_clipboard_app_icon_path`。
 #[tauri::command]
@@ -445,22 +566,55 @@ pub async fn list_clipboard_items(
     app_icon_store: State<'_, AppIconStore>,
     file_icon_store: State<'_, FileIconStore>,
     query: Option<ClipboardItemQuery>,
+    read_id: Option<String>,
 ) -> Result<ClipboardItemPage> {
-    let pool = db.pool().await;
-    let q = query.unwrap_or_default();
-    let settings = app.state::<SettingsStore>().snapshot();
-    let file_entry_limit = settings.clipboard.display.file_entry_limit();
-    let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
-    query::list_clipboard_items(
-        &pool,
-        &image_store,
-        &app_icon_store,
-        &file_icon_store,
-        &q,
-        file_entry_limit,
-        redact_sensitive,
-    )
-    .await
+    let _task = super::track_operation(&app, "list_clipboard_items")?;
+    app.state::<crate::core::read_request::ReadRequests>()
+        .run(read_id, async {
+            let pool = db.pool().await;
+            let q = query.unwrap_or_default();
+            let settings = app.state::<SettingsStore>().snapshot();
+            let file_entry_limit = settings.clipboard.display.file_entry_limit();
+            let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
+            let supervisor = app.state::<AppSupervisor>().inner().clone();
+            let context = query::ClipboardQueryContext {
+                supervisor: &supervisor,
+                image_store: &image_store,
+                app_icon_store: Some(&app_icon_store),
+                file_icon_store: &file_icon_store,
+            };
+            query::list_clipboard_items(&pool, &context, &q, file_entry_limit, redact_sensitive)
+                .await
+        })
+        .await
+}
+
+/// 每次最多补全一页文件卡片，限制快速滚动时单批磁盘工作量。
+#[tauri::command]
+pub async fn resolve_clipboard_list_files(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+    file_icon_store: State<'_, FileIconStore>,
+    ids: Vec<String>,
+    read_id: Option<String>,
+) -> Result<Vec<query::ClipboardFileDetails>> {
+    if ids.len() > 30 {
+        return Err(AppError::Clipboard("too many file rows".to_owned()));
+    }
+    let _guard = super::track_operation(&app, "clipboard-list-files")?;
+    app.state::<crate::core::read_request::ReadRequests>()
+        .run(read_id, async {
+            let pool = db.pool().await;
+            let limit = app
+                .state::<SettingsStore>()
+                .snapshot()
+                .clipboard
+                .display
+                .file_entry_limit();
+            let supervisor = app.state::<AppSupervisor>();
+            query::resolve_list_files(&pool, &supervisor, &file_icon_store, &ids, limit).await
+        })
+        .await
 }
 
 /// 单条查询命令：监听到 `clipboard://updated` 后前端按 id 拉单条，
@@ -477,22 +631,21 @@ pub async fn get_clipboard_item(
     file_icon_store: State<'_, FileIconStore>,
     id: String,
 ) -> Result<Option<ClipboardItem>> {
+    let _task = super::track_operation(&app, "get_clipboard_item")?;
     let pool = db.pool().await;
     let mut item = find_item_for_list_by_id(&pool, &id).await?;
     if let Some(item) = item.as_mut() {
         let settings = app.state::<SettingsStore>().snapshot();
         let file_entry_limit = settings.clipboard.display.file_entry_limit();
         let redact_sensitive = settings.clipboard.sensitive.redact_secrets;
-        enrich_clipboard_item(
-            &pool,
-            &image_store,
-            &app_icon_store,
-            &file_icon_store,
-            item,
-            file_entry_limit,
-            redact_sensitive,
-        )
-        .await?;
+        let supervisor = app.state::<AppSupervisor>().inner().clone();
+        let context = query::ClipboardQueryContext {
+            supervisor: &supervisor,
+            image_store: &image_store,
+            app_icon_store: Some(&app_icon_store),
+            file_icon_store: &file_icon_store,
+        };
+        enrich_clipboard_item(&pool, &context, item, file_entry_limit, redact_sensitive).await?;
     }
     Ok(item)
 }
@@ -524,26 +677,34 @@ impl Drop for ClipboardAutoHideSuspendGuard {
 /// 按 id 列表批量取来源应用——前端渲染卡片时一次性补齐图标/名称。
 #[tauri::command]
 pub async fn list_clipboard_apps(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     ids: Vec<String>,
 ) -> Result<Vec<crate::db::models::ClipboardApp>> {
+    let _task = super::track_operation(&app, "list_clipboard_apps")?;
     let pool = db.pool().await;
     crate::db::apps::list_apps_by_ids(&pool, &ids).await
 }
 
 /// 列出可过滤应用：DB 已知应用加上本次运行中枚举到的临时应用。
 #[tauri::command]
-pub async fn list_all_apps(registry: State<'_, AppsRegistry>) -> Result<Vec<ClipboardAppView>> {
+pub async fn list_all_apps(
+    app: AppHandle,
+    registry: State<'_, AppsRegistry>,
+) -> Result<Vec<ClipboardAppView>> {
+    let _task = super::track_operation(&app, "list_all_apps")?;
     refresh_running_apps(registry.inner().clone()).await
 }
 
 /// 从用户手动选择的应用路径写入来源应用注册表。
 #[tauri::command]
 pub async fn add_clipboard_app_from_path(
+    app: AppHandle,
     app_icon_store: State<'_, AppIconStore>,
     registry: State<'_, AppsRegistry>,
     path: String,
 ) -> Result<ClipboardAppView> {
+    let _task = super::track_operation(&app, "add_clipboard_app_from_path")?;
     let app = add_app_from_path(registry.inner().clone(), path).await?;
 
     Ok(build_clipboard_app_view(&app_icon_store, app))
@@ -552,9 +713,11 @@ pub async fn add_clipboard_app_from_path(
 /// 删除未被历史记录引用的来源应用，通常用于从忽略列表移除手动/默认物化应用。
 #[tauri::command]
 pub async fn delete_unreferenced_clipboard_apps(
+    app: AppHandle,
     registry: State<'_, AppsRegistry>,
     ids: Vec<String>,
 ) -> Result<Vec<String>> {
+    let _task = super::track_operation(&app, "delete_unreferenced_clipboard_apps")?;
     delete_unreferenced_apps(registry.inner().clone(), ids).await
 }
 
@@ -617,7 +780,11 @@ fn emit_clipboard_groups_updated(app: &AppHandle) {
 /// 列出全部分组（薄封装），供前端构建分组 tab 栏。
 /// 按 `sort_order` 升序，同序按 `created_at` 兜底。
 #[tauri::command]
-pub async fn list_clipboard_groups(db: State<'_, DatabaseState>) -> Result<Vec<ClipboardGroup>> {
+pub async fn list_clipboard_groups(
+    app: AppHandle,
+    db: State<'_, DatabaseState>,
+) -> Result<Vec<ClipboardGroup>> {
+    let _task = super::track_operation(&app, "list_clipboard_groups")?;
     let pool = db.pool().await;
     crate::db::groups::list_groups(&pool).await
 }
@@ -629,6 +796,7 @@ pub async fn create_clipboard_group(
     db: State<'_, DatabaseState>,
     input: ClipboardGroupInput,
 ) -> Result<ClipboardGroup> {
+    let _task = super::track_operation(&app, "create_clipboard_group")?;
     let pool = db.pool().await;
     let name = normalize_group_name(&input.name)?;
     let icon = normalize_group_icon(&input.icon)?;
@@ -657,6 +825,7 @@ pub async fn update_clipboard_group(
     id: String,
     input: ClipboardGroupInput,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "update_clipboard_group")?;
     let pool = db.pool().await;
     let name = normalize_group_name(&input.name)?;
     let icon = normalize_group_icon(&input.icon)?;
@@ -674,6 +843,7 @@ pub async fn update_clipboard_groups_layout(
     db: State<'_, DatabaseState>,
     input: ClipboardGroupLayoutInput,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "update_clipboard_groups_layout")?;
     let pool = db.pool().await;
 
     crate::db::groups::update_group_layout(&pool, &input.order, &input.visible_ids).await?;
@@ -689,6 +859,7 @@ pub async fn delete_clipboard_group(
     db: State<'_, DatabaseState>,
     id: String,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "delete_clipboard_group")?;
     let pool = db.pool().await;
 
     crate::db::groups::delete_group(&pool, &id).await?;
@@ -699,7 +870,8 @@ pub async fn delete_clipboard_group(
 
 /// 读取用户通过 Tauri dialog 选择的 SVG 文件内容，供前端作为自定义分组图标保存。
 #[tauri::command]
-pub async fn import_clipboard_group_svg(path: String) -> Result<String> {
+pub async fn import_clipboard_group_svg(app: AppHandle, path: String) -> Result<String> {
+    let _task = super::track_operation(&app, "import_clipboard_group_svg")?;
     let path = Path::new(&path);
     let extension = path
         .extension()
@@ -727,21 +899,33 @@ pub async fn import_clipboard_group_svg(path: String) -> Result<String> {
 /// 失败时前端按需回滚 / 重拉单条。
 #[tauri::command]
 pub async fn toggle_clipboard_item_favorite(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     id: String,
 ) -> Result<bool> {
+    let _task = super::track_operation(&app, "toggle_clipboard_item_favorite")?;
     let pool = db.pool().await;
-    crate::db::items::toggle_item_favorite(&pool, &id).await
+    let favorite = crate::db::items::toggle_item_favorite(&pool, &id).await?;
+    if !favorite {
+        crate::clipboard::request_count_cleanup(&app);
+    }
+    Ok(favorite)
 }
 
 /// 翻转置顶状态（薄封装）。不更新 `updated_at`，避免污染最近使用排序。
 #[tauri::command]
 pub async fn toggle_clipboard_item_pinned(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     id: String,
 ) -> Result<bool> {
+    let _task = super::track_operation(&app, "toggle_clipboard_item_pinned")?;
     let pool = db.pool().await;
-    crate::db::items::toggle_item_pinned(&pool, &id).await
+    let pinned = crate::db::items::toggle_item_pinned(&pool, &id).await?;
+    if !pinned {
+        crate::clipboard::request_count_cleanup(&app);
+    }
+    Ok(pinned)
 }
 
 /// 删除单条记录（薄封装）。若删的是图片记录，连带删除其落盘文件（原图 + 缩略图）。
@@ -753,6 +937,7 @@ pub async fn delete_clipboard_item(
     store: State<'_, ImageStore>,
     id: String,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "delete_clipboard_item")?;
     let Some(_ingest_guard) = crate::storage::service::pause_ingest(&app).await else {
         return Err(anyhow::anyhow!("application is shutting down").into());
     };
@@ -778,6 +963,7 @@ pub async fn clear_clipboard_items(
     delete_favorites: bool,
     delete_pinned: bool,
 ) -> Result<u64> {
+    let _task = super::track_operation(&app, "clear_clipboard_items")?;
     let Some(_ingest_guard) = crate::storage::service::pause_ingest(&app).await else {
         return Err(anyhow::anyhow!("application is shutting down").into());
     };
@@ -828,6 +1014,7 @@ pub async fn update_clipboard_item_note(
     id: String,
     note: Option<String>,
 ) -> Result<UpdateNoteResult> {
+    let _task = super::track_operation(&app, "update_clipboard_item_note")?;
     let pool = db.pool().await;
     let normalized = note.as_deref().and_then(|s| {
         let trimmed = s.trim();
@@ -859,10 +1046,12 @@ pub async fn update_clipboard_item_note(
 /// 更新条目所属分组；分组 id 来自右键菜单的实时分组列表。
 #[tauri::command]
 pub async fn update_clipboard_item_group(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     id: String,
     group_id: String,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "update_clipboard_item_group")?;
     let pool = db.pool().await;
     let exists = crate::db::groups::list_groups(&pool)
         .await?
@@ -885,6 +1074,7 @@ pub async fn open_clipboard_item_link(
     id: String,
     mailto: bool,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "open_clipboard_item_link")?;
     use tauri_plugin_opener::OpenerExt;
 
     let pool = db.pool().await;
@@ -917,6 +1107,7 @@ pub async fn reveal_clipboard_item(
     db: State<'_, DatabaseState>,
     id: String,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "reveal_clipboard_item")?;
     use tauri_plugin_opener::OpenerExt;
 
     let pool = db.pool().await;

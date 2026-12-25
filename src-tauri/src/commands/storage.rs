@@ -36,12 +36,14 @@ pub enum PreferenceDirectoryTarget {
 /// 读取当前真实数据目录位置。
 #[tauri::command]
 pub async fn get_storage_location(app: AppHandle) -> Result<StorageLocation> {
+    let _task = super::track_operation(&app, "get-storage-location")?;
     crate::core::paths::storage_location(&app)
 }
 
 /// 统计当前 `env_dir()` 数据目录的递归总占用，并拆分常见分项供侧栏展示。
 #[tauri::command]
 pub async fn get_storage_usage(app: AppHandle) -> Result<StorageUsage> {
+    let _task = super::track_operation(&app, "get-storage-usage")?;
     crate::storage::service::storage_usage(&app).await
 }
 
@@ -52,6 +54,7 @@ pub async fn change_storage_location(
     db: tauri::State<'_, DatabaseState>,
     target_parent_dir: String,
 ) -> Result<ChangeStorageLocationResult> {
+    let _task = super::track_operation(&app, "change-storage-location")?;
     crate::storage::service::change_storage_location(app, db.inner(), Path::new(&target_parent_dir))
         .await
 }
@@ -62,6 +65,7 @@ pub async fn reset_storage_location(
     app: AppHandle,
     db: tauri::State<'_, DatabaseState>,
 ) -> Result<ChangeStorageLocationResult> {
+    let _task = super::track_operation(&app, "reset-storage-location")?;
     crate::storage::service::reset_storage_location(app, db.inner()).await
 }
 
@@ -71,12 +75,13 @@ pub async fn clean_resource_cache(
     app: AppHandle,
     db: tauri::State<'_, DatabaseState>,
 ) -> Result<CleanCacheResult> {
+    let _task = super::track_operation(&app, "clean-resource-cache")?;
     let Some(mut ingest_guard) = crate::storage::service::pause_ingest(&app).await else {
         return Err(anyhow::anyhow!("application is shutting down").into());
     };
     let pool = db.pool().await;
     let resources_dir = crate::core::paths::resources_dir(&app)?;
-    let image_files = referenced_image_files(&pool).await?;
+    let image_files = crate::db::items::referenced_image_files(&pool).await?;
     let mut app_icon_files = referenced_app_icon_files(&pool).await?;
     app_icon_files.extend(
         app.state::<crate::clipboard::AppsRegistry>()
@@ -120,6 +125,7 @@ pub async fn open_preference_directory(
     app: AppHandle,
     target: PreferenceDirectoryTarget,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "open-preference-directory")?;
     let path = match target {
         PreferenceDirectoryTarget::Data => crate::core::paths::app_data_dir(&app)?,
         PreferenceDirectoryTarget::Logs => app
@@ -139,17 +145,6 @@ pub async fn open_preference_directory(
         .map_err(|err| anyhow::Error::msg(err.to_string()))?;
 
     Ok(())
-}
-
-/// 查询仍被 image 历史记录引用的图片文件名。
-async fn referenced_image_files(pool: &SqlitePool) -> Result<HashSet<String>> {
-    let rows =
-        sqlx::query_scalar::<_, String>("SELECT content FROM clipboard_items WHERE kind = 'image'")
-            .fetch_all(pool)
-            .await
-            .context("failed to query referenced image files")?;
-
-    Ok(rows.into_iter().collect())
 }
 
 /// 查询仍被来源应用引用的应用图标文件名。

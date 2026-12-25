@@ -79,6 +79,7 @@ const Preview: FC = () => {
   const { loadingItemId, payload } = usePreviewPayload(
     visibleState,
     payloadResetToken,
+    previewState !== null,
   );
   const { ref: panelMeasureRef, size: measuredPanelSize } =
     useMeasuredPanelSize(payload, visibleState?.layout.panelRect.width ?? 0);

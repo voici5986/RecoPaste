@@ -11,21 +11,27 @@ pub use window::preview::{ClipboardPreviewState, PreviewAnchorRect};
 
 #[tauri::command]
 pub async fn show_window(app: AppHandle, label: String) -> Result<()> {
+    let _task = super::track_operation(&app, "show-window")?;
     window::show_window(&app, &label)
 }
 
 #[tauri::command]
 pub async fn hide_window(app: AppHandle, label: String) -> Result<()> {
+    let _task = super::track_operation(&app, "hide-window")?;
     window::hide_window(&app, &label)
 }
 
 #[tauri::command]
 pub async fn toggle_window(app: AppHandle, label: String) -> Result<()> {
+    let _task = super::track_operation(&app, "toggle-window")?;
     window::toggle_window(&app, &label)
 }
 
 #[tauri::command]
-pub async fn take_pending_quick_paste() -> bool {
+pub async fn take_pending_quick_paste(app: AppHandle) -> bool {
+    let Ok(_task) = super::track_operation(&app, "take-pending-quick-paste") else {
+        return Default::default();
+    };
     window::take_pending_quick_paste()
 }
 
@@ -33,12 +39,18 @@ pub async fn take_pending_quick_paste() -> bool {
 /// label 由前端取自身窗口传入，避免硬编码。
 #[tauri::command]
 pub async fn notify_window_ready(app: AppHandle, label: String) {
+    let Ok(_task) = super::track_operation(&app, "notify-window-ready") else {
+        return;
+    };
     window::lifecycle::on_ready(&app, &label);
 }
 
 /// 标记当前窗口是否存在未保存草稿。相同 owner 可重复设置；所有 owner 清除后才允许销毁。
 #[tauri::command]
 pub async fn set_window_dirty(app: AppHandle, label: String, owner: String, dirty: bool) {
+    let Ok(_task) = super::track_operation(&app, "set-window-dirty") else {
+        return;
+    };
     if label.is_empty() || owner.is_empty() {
         return;
     }
@@ -55,6 +67,9 @@ pub async fn acquire_window_keepalive(
     reason: String,
     timeout_ms: Option<u64>,
 ) {
+    let Ok(_task) = super::track_operation(&app, "acquire-window-keepalive") else {
+        return;
+    };
     if label.is_empty() || owner.is_empty() {
         return;
     }
@@ -65,6 +80,9 @@ pub async fn acquire_window_keepalive(
 /// 释放窗口保活租约。不存在时 no-op。
 #[tauri::command]
 pub async fn release_window_keepalive(app: AppHandle, label: String, owner: String) {
+    let Ok(_task) = super::track_operation(&app, "release-window-keepalive") else {
+        return;
+    };
     if label.is_empty() || owner.is_empty() {
         return;
     }
@@ -75,6 +93,9 @@ pub async fn release_window_keepalive(app: AppHandle, label: String, owner: Stri
 /// 返回生命周期调试快照，供偏好页诊断面板展示。
 #[tauri::command]
 pub async fn get_window_lifecycle_snapshot(app: AppHandle) -> Vec<LifecycleSnapshot> {
+    let Ok(_task) = super::track_operation(&app, "get-window-lifecycle-snapshot") else {
+        return Default::default();
+    };
     window::lifecycle::snapshot(&app)
 }
 
@@ -82,12 +103,16 @@ pub async fn get_window_lifecycle_snapshot(app: AppHandle) -> Vec<LifecycleSnaps
 /// 替代前端 `show_window` 后直接 `emitTo`（重建异步会丢事件）。
 #[tauri::command]
 pub async fn open_preference_with_highlight(app: AppHandle, setting_id: String) -> Result<()> {
+    let _task = super::track_operation(&app, "open-preference-with-highlight")?;
     window::open_preference_with_highlight(&app, setting_id)
 }
 
 /// 取走偏好窗口重建前暂存的高亮目标设置项；无暂存时返回 `null`。
 #[tauri::command]
-pub async fn take_pending_preference_highlight() -> Option<String> {
+pub async fn take_pending_preference_highlight(app: AppHandle) -> Option<String> {
+    let Ok(_task) = super::track_operation(&app, "take-pending-preference-highlight") else {
+        return Default::default();
+    };
     window::take_pending_preference_highlight()
 }
 
@@ -97,22 +122,32 @@ pub async fn position_window(
     label: String,
     position: WindowPosition,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "position-window")?;
     window::position_window(&app, &label, position)
 }
 
 #[tauri::command]
-pub async fn set_clipboard_window_pinned(pinned: bool) {
+pub async fn set_clipboard_window_pinned(app: AppHandle, pinned: bool) {
+    let Ok(_task) = super::track_operation(&app, "set-clipboard-window-pinned") else {
+        return;
+    };
     window::set_clipboard_window_pinned(pinned);
 }
 
 #[tauri::command]
-pub async fn get_clipboard_window_pinned() -> bool {
+pub async fn get_clipboard_window_pinned(app: AppHandle) -> bool {
+    let Ok(_task) = super::track_operation(&app, "get-clipboard-window-pinned") else {
+        return Default::default();
+    };
     window::is_clipboard_window_pinned()
 }
 
 /// 临时暂停剪贴板窗口自动隐藏，避免系统文件选择等原生交互触发失焦收窗。
 #[tauri::command]
-pub async fn set_clipboard_window_auto_hide_suspended(suspended: bool) {
+pub async fn set_clipboard_window_auto_hide_suspended(app: AppHandle, suspended: bool) {
+    let Ok(_task) = super::track_operation(&app, "set-clipboard-window-auto-hide-suspended") else {
+        return;
+    };
     window::set_clipboard_window_auto_hide_suspended(suspended);
 }
 
@@ -124,6 +159,9 @@ pub fn set_clipboard_window_editing(app: AppHandle, editing: bool) -> Result<()>
 
 #[tauri::command]
 pub async fn is_clipboard_or_preview_foreground(app: AppHandle) -> bool {
+    let Ok(_task) = super::track_operation(&app, "is-clipboard-or-preview-foreground") else {
+        return Default::default();
+    };
     window::is_clipboard_or_preview_foreground(&app)
 }
 
@@ -134,6 +172,7 @@ pub async fn show_clipboard_preview(
     item_id: String,
     anchor: PreviewAnchorRect,
 ) -> Result<Option<ClipboardPreviewState>> {
+    let _task = super::track_operation(&app, "show-clipboard-preview")?;
     let pool = db.pool().await;
     let Some(item_updated_at) = find_item_updated_at_by_id(&pool, &item_id).await? else {
         return Ok(None);
@@ -151,6 +190,7 @@ pub async fn update_clipboard_preview_position(
     session_id: u64,
     anchor: PreviewAnchorRect,
 ) -> Result<bool> {
+    let _task = super::track_operation(&app, "update-clipboard-preview-position")?;
     window::preview::update_clipboard_preview_position(
         &app, item_id, request_id, session_id, anchor,
     )
@@ -168,10 +208,12 @@ pub fn set_clipboard_preview_panel_height(
 
 #[tauri::command]
 pub async fn close_clipboard_preview(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "close-clipboard-preview")?;
     window::preview::close_clipboard_preview(&app)
 }
 
 #[tauri::command]
-pub async fn get_clipboard_preview_state() -> Result<Option<ClipboardPreviewState>> {
+pub async fn get_clipboard_preview_state(app: AppHandle) -> Result<Option<ClipboardPreviewState>> {
+    let _task = super::track_operation(&app, "get-clipboard-preview-state")?;
     window::preview::get_clipboard_preview_state()
 }

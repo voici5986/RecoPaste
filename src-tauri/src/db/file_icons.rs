@@ -28,31 +28,92 @@ pub async fn get_icon(
     Ok(row.map(|r| r.0))
 }
 
-/// upsert：插入或更新 icon 记录。
-pub async fn upsert_icon(
+/// 在一个事务中写入同一轮解析得到的多个 icon，减少滚动列表中的 SQLite 提交次数。
+pub async fn upsert_icons(
     pool: &SqlitePool,
-    cache_key: &str,
     platform: Platform,
-    icon_file: &str,
+    icons: &[(String, String)],
 ) -> Result<()> {
+    if icons.is_empty() {
+        return Ok(());
+    }
+
     let now = Utc::now();
-    sqlx::query(
-        "INSERT INTO file_type_icons (cache_key, platform, icon_file, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (cache_key, platform) DO UPDATE SET
-             icon_file = excluded.icon_file,
-             updated_at = excluded.updated_at",
-    )
-    .bind(cache_key)
-    .bind(platform)
-    .bind(icon_file)
-    .bind(now)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(|e| {
-        log::error!("upsert file_type_icons failed: {e}");
+    let mut transaction = pool.begin().await.map_err(|e| {
+        log::error!("begin file_type_icons batch upsert failed: {e}");
+        anyhow::anyhow!("{e}")
+    })?;
+
+    for (cache_key, icon_file) in icons {
+        sqlx::query(
+            "INSERT INTO file_type_icons (cache_key, platform, icon_file, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT (cache_key, platform) DO UPDATE SET
+                 icon_file = excluded.icon_file,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(cache_key)
+        .bind(platform)
+        .bind(icon_file)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|e| {
+            log::error!("batch upsert file_type_icons failed: {e}");
+            anyhow::anyhow!("{e}")
+        })?;
+    }
+
+    transaction.commit().await.map_err(|e| {
+        log::error!("commit file_type_icons batch upsert failed: {e}");
         anyhow::anyhow!("{e}")
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_support::memory_pool;
+
+    #[tokio::test]
+    async fn batch_upsert_inserts_and_updates_icons() {
+        let pool = memory_pool().await;
+        let icons = vec![
+            (".pdf".to_owned(), "pdf-old.png".to_owned()),
+            (".txt".to_owned(), "text.png".to_owned()),
+        ];
+
+        upsert_icons(&pool, Platform::Windows, &icons)
+            .await
+            .unwrap();
+        assert_eq!(
+            get_icon(&pool, ".pdf", Platform::Windows).await.unwrap(),
+            Some("pdf-old.png".to_owned())
+        );
+        assert_eq!(
+            get_icon(&pool, ".txt", Platform::Windows).await.unwrap(),
+            Some("text.png".to_owned())
+        );
+
+        upsert_icons(
+            &pool,
+            Platform::Windows,
+            &[(".pdf".to_owned(), "pdf-new.png".to_owned())],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            get_icon(&pool, ".pdf", Platform::Windows).await.unwrap(),
+            Some("pdf-new.png".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_upsert_accepts_empty_input() {
+        let pool = memory_pool().await;
+
+        upsert_icons(&pool, Platform::Windows, &[]).await.unwrap();
+    }
 }

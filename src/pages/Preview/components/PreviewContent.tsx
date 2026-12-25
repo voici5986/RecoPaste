@@ -9,6 +9,7 @@ import type {
 } from "@/commands";
 import AssetImage from "@/components/AssetImage";
 import RenderedTextPreview from "@/components/RenderedTextPreview";
+import ScrollArea from "@/components/ScrollArea";
 import VirtuosoScroller, {
   type VirtuosoScrollerChildrenProps,
 } from "@/components/VirtuosoScroller";
@@ -169,9 +170,9 @@ const TextViewer: FC<PayloadViewerProps> = (props) => {
 
   if (renderedMode) {
     return (
-      <div className="max-h-100 min-h-0 overflow-auto px-4 py-2">
+      <ScrollArea className="max-h-100 min-h-0" contentClassName="px-4 py-2">
         <RenderedTextPreview format={renderedMode} text={text} />
-      </div>
+      </ScrollArea>
     );
   }
 

@@ -7,18 +7,21 @@ use crate::{admin, autostart, shortcut, tray, window};
 
 #[tauri::command]
 pub async fn get_settings(app: AppHandle) -> Result<Settings> {
+    let _task = super::track_operation(&app, "get-settings")?;
     Ok(app.state::<SettingsStore>().snapshot())
 }
 
 /// 暂停当前全局快捷键注册；用于前端录入快捷键期间避免旧绑定被触发。
 #[tauri::command]
 pub async fn suspend_global_shortcuts(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "suspend-global-shortcuts")?;
     shortcut::suspend(&app)
 }
 
 /// 按当前设置快照恢复全局快捷键注册；录入结束、取消或失焦时调用。
 #[tauri::command]
 pub async fn resume_global_shortcuts(app: AppHandle) -> Result<()> {
+    let _task = super::track_operation(&app, "resume-global-shortcuts")?;
     shortcut::resume(&app)
 }
 
@@ -31,6 +34,8 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
     let (_task, _settings_guard) = super::begin_settings_update(&app).await?;
     let settings_store = app.state::<SettingsStore>();
     let patch_obj = patch.as_object();
+    let changes_count = patch.pointer("/clipboard/history/maxCount").is_some();
+    let changes_retention = patch.pointer("/clipboard/history/retention").is_some();
     let touches_shortcuts = patch_obj
         .map(|m| m.contains_key("shortcuts"))
         .unwrap_or(false);
@@ -68,6 +73,12 @@ pub async fn update_settings(app: AppHandle, patch: serde_json::Value) -> Result
         admin::sync_scheduled_task(next.general.run_as_admin);
     }
 
+    if changes_count {
+        crate::clipboard::request_count_cleanup(&app);
+    }
+    if changes_retention {
+        crate::clipboard::request_retention_cleanup(&app);
+    }
     emit_settings_updated(&app, &next);
 
     Ok(next)

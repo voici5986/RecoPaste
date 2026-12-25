@@ -13,10 +13,11 @@
 //! 缩略图的解码/缩放/编码不在复制热路径上——`store` 只写原图，缩略图由
 //! [`ImageStore::ensure_thumbnail`] 在前端首次取图时懒生成并缓存。
 
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use anyhow::Context;
 use blake3::Hasher;
@@ -53,6 +54,8 @@ pub struct StoredImage {
 #[derive(Clone)]
 pub struct ImageStore {
     images_root: Arc<RwLock<PathBuf>>,
+    cleanup_candidates: Arc<Mutex<HashSet<String>>>,
+    thumbnail_locks: Arc<Mutex<HashMap<String, Weak<Mutex<()>>>>>,
 }
 
 impl ImageStore {
@@ -61,6 +64,8 @@ impl ImageStore {
         let images_root = crate::core::paths::resources_dir(app)?.join(IMAGES_DIR);
         Ok(Self {
             images_root: Arc::new(RwLock::new(images_root)),
+            thumbnail_locks: Arc::new(Mutex::new(HashMap::new())),
+            cleanup_candidates: Arc::default(),
         })
     }
 
@@ -68,6 +73,8 @@ impl ImageStore {
     pub(crate) fn for_test(images_root: PathBuf) -> Self {
         Self {
             images_root: Arc::new(RwLock::new(images_root)),
+            thumbnail_locks: Arc::new(Mutex::new(HashMap::new())),
+            cleanup_candidates: Arc::default(),
         }
     }
 
@@ -105,6 +112,11 @@ impl ImageStore {
         let content_digest = blake3_hex(&image.bytes);
         let file_name = format!("{content_digest}.png");
 
+        // 自动清理仍允许新复制。重新落盘的同图不能再被旧批次删除。
+        self.cleanup_candidates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&file_name);
         self.ensure_shard_dir(ORIGIN_DIR, &file_name, true)?;
         let origin_path = self.shard_path(ORIGIN_DIR, &content_digest, &file_name);
         write_if_absent(&origin_path, &image.bytes)?;
@@ -122,7 +134,47 @@ impl ImageStore {
     ///
     /// 供 `get_clipboard_image_path(thumbnail=true)` 调用。把生成放在「读」而非「写」侧，
     /// 既将解码/编码移出复制热路径，又因「返回前文件已确保存在」天然避免前端加载到半成品文件。
+    #[cfg(test)]
     pub fn ensure_thumbnail(&self, file_name: &str) -> Result<PathBuf> {
+        self.ensure_thumbnail_cancellable(
+            file_name,
+            &crate::core::read_request::ReadFlag::default(),
+        )
+    }
+
+    /// 分别记录命中、生成、取消与失败。取消不计入解码失败。
+    pub fn ensure_thumbnail_cancellable(
+        &self,
+        file_name: &str,
+        flag: &crate::core::read_request::ReadFlag,
+    ) -> Result<PathBuf> {
+        let started = std::time::Instant::now();
+        let result = self.load_thumbnail(file_name, flag);
+        let outcome = match &result {
+            Ok((_, true)) => "hit",
+            Ok((_, false)) => "generated",
+            Err(_) if flag.cancelled() => "cancelled",
+            Err(_) => "failed",
+        };
+        let elapsed_ms = started.elapsed().as_millis();
+        crate::core::performance::record("clipboard.thumbnail_generate_ms", outcome, elapsed_ms);
+        log::log!(target: "performance", if elapsed_ms >= 100 || outcome == "failed" {log::Level::Info} else {log::Level::Debug}, "clipboard.thumbnail_generate_ms outcome={outcome} elapsed_ms={elapsed_ms}");
+        result.map(|(path, _)| path)
+    }
+
+    /// 等待同图锁或磁盘读取期间，原卡片可能已移出视口。解码前再次检查。
+    fn load_thumbnail(
+        &self,
+        file_name: &str,
+        flag: &crate::core::read_request::ReadFlag,
+    ) -> Result<(PathBuf, bool)> {
+        flag.check()?;
+        Self::validate_file_name(file_name)?;
+        let thumbnail_lock = self.thumbnail_lock(file_name);
+        let _thumbnail_guard = thumbnail_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        flag.check()?;
         let thumb_path = self.thumbnail_path(file_name)?;
         self.ensure_shard_dir(THUMBNAILS_DIR, file_name, false)?;
         let thumb_metadata = match std::fs::symlink_metadata(&thumb_path) {
@@ -151,7 +203,7 @@ impl ImageStore {
                     )
                 })?;
                 if is_valid_thumbnail(&thumb_bytes) {
-                    return Ok(thumb_path);
+                    return Ok((thumb_path, true));
                 }
 
                 log::warn!(
@@ -163,16 +215,19 @@ impl ImageStore {
         }
 
         let origin_path = self.origin_path(file_name)?;
+        validate_thumbnail_source(&origin_path)?;
         let origin_bytes = std::fs::read(&origin_path).with_context(|| {
             format!(
                 "failed to read origin image {}",
                 safe_path_basename(&origin_path)
             )
         })?;
+        flag.check()?;
         let thumb_bytes = encode_thumbnail(&origin_bytes)?;
+        flag.check()?;
         self.ensure_shard_dir(THUMBNAILS_DIR, file_name, true)?;
         write_if_absent(&thumb_path, &thumb_bytes)?;
-        Ok(thumb_path)
+        Ok((thumb_path, false))
     }
 
     /// 删除一张图片的原图与缩略图。缩略图懒生成、可能不存在，缺失文件视作成功（幂等）。
@@ -181,6 +236,33 @@ impl ImageStore {
     /// 调用前提：库里该图至多一行（image 去重指纹源自 PNG 字节，落盘文件名即字节哈希），
     /// 故删行后该文件必为孤儿，可直接删，无需引用计数。其余 IO 错误上抛由调用方记日志。
     pub fn remove(&self, file_name: &str) -> Result<()> {
+        self.remove_inner(file_name, false)
+    }
+
+    /// 调用方持有维护租约。先标记再等待在途复制提交，新复制会撤销对应的标记。
+    pub(super) fn mark_cleanup_candidates(&self, files: &[String]) {
+        *self
+            .cleanup_candidates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = files.iter().cloned().collect();
+    }
+
+    pub(super) fn remove_candidate(&self, file_name: &str) -> Result<()> {
+        self.remove_inner(file_name, true)
+    }
+
+    /// 先等待同图解码锁，再短暂锁住候选集合，确保检查和删图之间不会发生同图写入。
+    fn remove_inner(&self, file_name: &str, automatic: bool) -> Result<()> {
+        Self::validate_file_name(file_name)?;
+        let thumbnail_lock = self.thumbnail_lock(file_name);
+        let _thumbnail_guard = thumbnail_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut candidates = self
+            .cleanup_candidates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if automatic && !candidates.remove(file_name) {
+            return Ok(());
+        }
         let origin = self.origin_path(file_name)?;
         let thumb = self.thumbnail_path(file_name)?;
         remove_if_present(&origin)?;
@@ -247,6 +329,22 @@ impl ImageStore {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    fn thumbnail_lock(&self, file_name: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .thumbnail_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.retain(|_, lock| lock.strong_count() > 0);
+
+        if let Some(lock) = locks.get(file_name).and_then(Weak::upgrade) {
+            return lock;
+        }
+
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(file_name.to_owned(), Arc::downgrade(&lock));
+        lock
     }
 }
 
@@ -444,6 +542,32 @@ fn encode_thumbnail(png_bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(thumb.to_png().map_err(clip_err)?.get_bytes().to_vec())
 }
 
+/// Checks a PNG's declared dimensions before reading and decoding the full source file.
+fn validate_thumbnail_source(path: &Path) -> Result<()> {
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open origin image {}", safe_path_basename(path)))?;
+    let mut header = [0_u8; 24];
+    file.read_exact(&mut header).with_context(|| {
+        format!(
+            "failed to read origin image header {}",
+            safe_path_basename(path)
+        )
+    })?;
+
+    let Some((width, height)) = super::read::png_dimensions(&header) else {
+        return Err(AppError::Clipboard(
+            "image has an invalid PNG header".to_owned(),
+        ));
+    };
+    if !super::image_dimensions_within_decode_limits(width, height) {
+        return Err(AppError::Clipboard(
+            "image dimensions exceed decode limits".to_owned(),
+        ));
+    }
+
+    Ok(())
+}
+
 /// Confirms a cached thumbnail has a readable PNG header and expected dimensions.
 fn is_valid_thumbnail(bytes: &[u8]) -> bool {
     let reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
@@ -483,6 +607,91 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_lock_is_shared_across_store_clones() {
+        let (_dir, store) = temp_store();
+        let clone = store.clone();
+        let first = store.thumbnail_lock("same-image.png");
+        let same = clone.thumbnail_lock("same-image.png");
+        let other = clone.thumbnail_lock("other-image.png");
+
+        assert!(Arc::ptr_eq(&first, &same));
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
+
+    #[test]
+    fn thumbnail_lock_table_prunes_unused_entries() {
+        let (_dir, store) = temp_store();
+        drop(store.thumbnail_lock("first-image.png"));
+
+        let second = store.thumbnail_lock("second-image.png");
+        let locks = store
+            .thumbnail_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        assert_eq!(locks.len(), 1);
+        assert!(locks["second-image.png"].ptr_eq(&Arc::downgrade(&second)));
+    }
+
+    #[test]
+    fn ensure_thumbnail_serializes_concurrent_requests_for_same_image() {
+        let (_dir, store) = temp_store();
+        let stored = store
+            .store(&ImagePayload {
+                bytes: sample_png(128, 128),
+                width: 128,
+                height: 128,
+            })
+            .unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+
+        let paths = std::thread::scope(|scope| {
+            let handles = (0..4)
+                .map(|_| {
+                    let store = store.clone();
+                    let file_name = stored.file_name.clone();
+                    let barrier = barrier.clone();
+                    scope.spawn(move || {
+                        barrier.wait();
+                        store.ensure_thumbnail(&file_name).unwrap()
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+
+        assert!(paths.iter().all(|path| path == &paths[0]));
+        let bytes = std::fs::read(&paths[0]).unwrap();
+        assert!(is_valid_thumbnail(&bytes));
+    }
+
+    #[test]
+    fn oversized_thumbnail_source_is_rejected_from_its_header() {
+        let (_dir, store) = temp_store();
+        let stored = store
+            .store(&ImagePayload {
+                bytes: sample_png(1, 1),
+                width: 1,
+                height: 1,
+            })
+            .unwrap();
+        let origin = store.origin_path(&stored.file_name).unwrap();
+        let mut header = sample_png(1, 1);
+        header[16..20].copy_from_slice(&200_000_u32.to_be_bytes());
+        header[20..24].copy_from_slice(&200_000_u32.to_be_bytes());
+        std::fs::write(&origin, &header[..24]).unwrap();
+
+        let error = validate_thumbnail_source(&origin).unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("dimensions exceed decode limits"));
+    }
+
+    #[test]
     fn stores_origin_under_hash_shard_without_thumbnail() {
         let (_dir, store) = temp_store();
         let payload = ImagePayload {
@@ -512,6 +721,70 @@ mod tests {
         );
         // 原图字节与输入一致（未改动）。
         assert_eq!(std::fs::read(&origin).unwrap(), payload.bytes);
+    }
+
+    #[test]
+    #[ignore = "manual large PNG thumbnail working set probe"]
+    fn large_thumbnail_probe() {
+        let (_dir, store) = temp_store();
+        let payload = ImagePayload {
+            bytes: sample_png(6000, 4000),
+            width: 6000,
+            height: 4000,
+        };
+        let stored = store.store(&payload).unwrap();
+        drop(payload);
+        println!("thumbnail_probe_ready");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let started = std::time::Instant::now();
+        let flag = crate::core::read_request::ReadFlag::default();
+        assert!(!store.load_thumbnail(&stored.file_name, &flag).unwrap().1);
+        println!("generated_ms={}", started.elapsed().as_millis());
+        let started = std::time::Instant::now();
+        assert!(store.load_thumbnail(&stored.file_name, &flag).unwrap().1);
+        println!("hit_us={}", started.elapsed().as_micros());
+    }
+
+    #[tokio::test]
+    async fn cancelled_thumbnail_skips_generation() {
+        let (_dir, store) = temp_store();
+        let payload = ImagePayload {
+            bytes: sample_png(64, 48),
+            width: 64,
+            height: 48,
+        };
+        let stored = store.store(&payload).unwrap();
+        let reads = crate::core::read_request::ReadRequests::default();
+        let id = uuid::Uuid::new_v4();
+        let result = reads
+            .run(Some(id.to_string()), async {
+                let flag = crate::core::read_request::ReadFlag::current();
+                reads.cancel(id);
+                store.ensure_thumbnail_cancellable(&stored.file_name, &flag)
+            })
+            .await;
+        assert!(result.is_err());
+        assert!(!store.thumbnail_path(&stored.file_name).unwrap().exists());
+    }
+
+    #[test]
+    fn automatic_cleanup_preserves_a_recopied_image_and_thumbnail() {
+        let (_dir, store) = temp_store();
+        let payload = ImagePayload {
+            bytes: sample_png(64, 48),
+            width: 64,
+            height: 48,
+        };
+        let name = store.store(&payload).unwrap().file_name;
+        let thumb = store.ensure_thumbnail(&name).unwrap();
+        let origin = store.origin_path(&name).unwrap();
+        store.mark_cleanup_candidates(std::slice::from_ref(&name));
+        store.clone().store(&payload).unwrap();
+        store.remove_candidate(&name).unwrap();
+        assert!(origin.exists() && thumb.exists());
+        store.mark_cleanup_candidates(std::slice::from_ref(&name));
+        store.remove_candidate(&name).unwrap();
+        assert!(!origin.exists() && !thumb.exists());
     }
 
     #[test]

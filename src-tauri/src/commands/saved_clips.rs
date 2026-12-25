@@ -40,9 +40,11 @@ pub enum SavedClipUseAction {
 
 #[tauri::command]
 pub async fn list_saved_clips(
+    app: AppHandle,
     db: State<'_, DatabaseState>,
     keyword: Option<String>,
 ) -> Result<Vec<SavedClipView>> {
+    let _task = super::track_operation(&app, "list-saved-clips")?;
     let pool = db.pool().await;
     let clips = db::saved_clips::list_saved_clips(&pool, keyword.as_deref()).await?;
 
@@ -55,6 +57,7 @@ pub async fn create_saved_clip(
     db: State<'_, DatabaseState>,
     input: SavedClipInput,
 ) -> Result<SavedClipView> {
+    let _task = super::track_operation(&app, "create-saved-clip")?;
     let clip = build_saved_clip(&app, uuid::Uuid::new_v4().to_string(), input)?;
     let pool = db.pool().await;
     db::saved_clips::insert_saved_clip(&pool, &clip).await?;
@@ -70,6 +73,7 @@ pub async fn update_saved_clip(
     id: String,
     input: SavedClipInput,
 ) -> Result<SavedClipView> {
+    let _task = super::track_operation(&app, "update-saved-clip")?;
     let normalized = normalize_saved_clip_input(&app, input)?;
     let pool = db.pool().await;
     let clip = db::saved_clips::update_saved_clip(
@@ -94,6 +98,7 @@ pub async fn delete_saved_clip(
     db: State<'_, DatabaseState>,
     id: String,
 ) -> Result<bool> {
+    let _task = super::track_operation(&app, "delete-saved-clip")?;
     let pool = db.pool().await;
     let deleted = db::saved_clips::delete_saved_clip(&pool, &id).await?;
     if deleted {
@@ -110,6 +115,7 @@ pub async fn use_saved_clip(
     guard: State<'_, Arc<WritebackGuard>>,
     input: UseSavedClipInput,
 ) -> Result<()> {
+    let _task = super::track_operation(&app, "use-saved-clip")?;
     let target = match input.action {
         SavedClipUseAction::Paste => Some(window::capture_paste_target(&app)?),
         SavedClipUseAction::Copy => None,

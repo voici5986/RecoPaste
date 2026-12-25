@@ -1,6 +1,7 @@
 mod app_store;
 mod apps_registry;
 mod cleanup;
+pub(crate) use cleanup::{request_count_cleanup, request_retention_cleanup};
 mod detect;
 mod file_icon_store;
 mod files;

@@ -457,14 +457,39 @@ pub enum PreviewHoverDelayMs {
     Ms1000,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub const MAX_HISTORY_COUNT: u32 = 9_999;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct History {
     pub retention: Retention,
-    /// 最多保留条数。`0` = 不限。
+    /// 普通历史的数量上限。旧版不限数量和超过上限的配置统一迁移至 9,999。
+    #[serde(deserialize_with = "deserialize_history_count")]
     pub max_count: u32,
-    /// 自动清理周期（小时）。`0` = 关闭周期清理，但启动时仍清理一次。
+    /// 时间清理周期（小时）。0 关闭定时清理，不影响启动和数量清理。
     pub cleanup_interval_hours: u32,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            retention: Retention::default(),
+            max_count: MAX_HISTORY_COUNT,
+            cleanup_interval_hours: 0,
+        }
+    }
+}
+
+/// 设置文件、补丁和备份恢复共用同一迁移规则，保留已设置的更小额度。
+fn deserialize_history_count<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let count = u32::deserialize(deserializer)?;
+    Ok(if (1..=MAX_HISTORY_COUNT).contains(&count) {
+        count
+    } else {
+        MAX_HISTORY_COUNT
+    })
 }
 
 /// 历史保留时长。`unit = Forever` 时忽略 `value`。

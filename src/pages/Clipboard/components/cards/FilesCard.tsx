@@ -43,7 +43,7 @@ const FileRow: FC<FileRowProps> = (props) => {
       <AssetImage className="size-5" src={entry.iconPath} />
 
       <Highlight
-        className={cn("truncate", { "line-through": !entry.exists })}
+        className={cn("truncate", { "line-through": entry.exists === false })}
         keyword={keyword}
         text={entry.name}
       />

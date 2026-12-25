@@ -1,6 +1,12 @@
+import { useUnmount } from "ahooks";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listClipboardItems } from "@/commands";
-import type { ClipboardItem, ClipboardItemQuery } from "@/types/clipboard";
+import { listClipboardItems, resolveClipboardListFiles } from "@/commands";
+import type {
+  ClipboardItem,
+  ClipboardItemCursor,
+  ClipboardItemQuery,
+} from "@/types/clipboard";
+import { log } from "@/utils/log";
 
 /**
  * 后端分页大小。保持略大于一屏的原有取值，range cache 以此对齐请求边界。
@@ -9,6 +15,7 @@ const PAGE_SIZE = 30;
 const PRELOAD_ROWS = 30;
 const CACHE_MAX_ROWS = 180;
 const CACHE_KEEP_RADIUS = 90;
+const CURSOR_ANCHOR_LIMIT = 256;
 
 interface ClipboardItemsRange {
   end: number;
@@ -42,8 +49,15 @@ export const useClipboardItems = (
   pausedRef.current = paused;
 
   const requestTokenRef = useRef(0);
+  const readControllerRef = useRef<AbortController | null>(null);
+  const cursorAnchorsRef = useRef(new Map<number, ClipboardItemCursor>());
   const requestSequenceRef = useRef(0);
   const committedSequenceRef = useRef(0);
+  const totalRequestsRef = useRef(new Map<number, Promise<number | null>>());
+  const fileBatchesRef = useRef(new Set<Map<string, ClipboardItem>>());
+  const fileRefreshQueuedRef = useRef(false);
+  const fileRetryTimerRef = useRef<number | null>(null);
+  const fileRetryScheduledRef = useRef(false);
   const itemsRef = useRef(new Map<number, ClipboardItem>());
   const loadedIndicesRef = useRef(new Set<number>());
   const cacheValidRef = useRef(false);
@@ -75,6 +89,130 @@ export const useClipboardItems = (
     setItems(nextItems);
   }, []);
 
+  useUnmount(() => {
+    advanceReadGeneration(
+      requestTokenRef,
+      readControllerRef,
+      cursorAnchorsRef,
+      fileRetryTimerRef,
+      fileRetryScheduledRef,
+    );
+    fileRefreshQueuedRef.current = false;
+    cacheValidRef.current = false;
+  });
+
+  /**
+   * 只补全可见的文件记录。最多保留两批在途请求，滚动积压时只重查最新视口。
+   * 用文件数组引用识别刷新后的同 ID 行，同时保留在途期间修改的收藏、备注等字段。
+   */
+  const refreshVisibleFiles = useCallback(
+    async function refreshFiles() {
+      if (pausedRef.current || !cacheValidRef.current) return;
+      const batches = fileBatchesRef.current;
+      if (batches.size >= 2) {
+        fileRefreshQueuedRef.current = true;
+        return;
+      }
+
+      const token = requestTokenRef.current;
+      const { start, end } = viewRangeRef.current;
+      const batch = new Map<string, ClipboardItem>();
+      const pinnedEnd = getLeadingPinnedEnd(itemsRef.current);
+      for (const [index, item] of itemsRef.current) {
+        if (
+          (index > pinnedEnd && (index < start || index > end)) ||
+          item.fileEntries?.[0]?.exists !== null
+        )
+          continue;
+        if (
+          Array.from(batches).some((active) => {
+            const activeItem = active.get(item.id);
+            return (
+              activeItem !== void 0 &&
+              activeItem.contentHash === item.contentHash
+            );
+          })
+        )
+          continue;
+        batch.set(item.id, item);
+        if (batch.size === PAGE_SIZE) break;
+      }
+      if (!batch.size) return;
+      batches.add(batch);
+
+      try {
+        readControllerRef.current ??= new AbortController();
+        const details = await resolveClipboardListFiles(
+          [...batch.keys()],
+          readControllerRef.current.signal,
+        );
+        if (token !== requestTokenRef.current || pausedRef.current) return;
+
+        const updates = new Map(
+          details.map((detail) => {
+            return [detail.id, detail] as const;
+          }),
+        );
+        const next = new Map(itemsRef.current);
+        let changed = false;
+        for (const [index, item] of next) {
+          const detail = updates.get(item.id);
+          if (
+            !detail ||
+            detail.contentHash !== item.contentHash ||
+            batch.get(item.id)?.fileEntries !== item.fileEntries
+          )
+            continue;
+          next.set(index, {
+            ...item,
+            fileEntries: detail.fileEntries,
+            filesPreviewKind: detail.filesPreviewKind,
+          });
+          changed = true;
+        }
+        if (changed) {
+          commitItems(next);
+        }
+        fileRetryScheduledRef.current = false;
+        // Continue with the next page only when unresolved rows remain outside
+        // this batch. Failed rows are retried by the delayed retry path above.
+        if (batch.size === PAGE_SIZE) {
+          const pinnedEnd = getLeadingPinnedEnd(itemsRef.current);
+          fileRefreshQueuedRef.current = [...itemsRef.current].some(
+            ([index, item]) => {
+              return (
+                item.fileEntries?.[0]?.exists === null &&
+                !batch.has(item.id) &&
+                (index <= pinnedEnd ||
+                  (index >= viewRangeRef.current.start &&
+                    index <= viewRangeRef.current.end))
+              );
+            },
+          );
+        }
+      } catch {
+        if (token === requestTokenRef.current) {
+          log.warn("clipboard file details unavailable", { count: batch.size });
+          if (!fileRetryScheduledRef.current) {
+            fileRetryScheduledRef.current = true;
+            fileRetryTimerRef.current = window.setTimeout(() => {
+              fileRetryTimerRef.current = null;
+              fileRetryScheduledRef.current = false;
+              if (token === requestTokenRef.current) void refreshFiles();
+            }, 250);
+          }
+        }
+      } finally {
+        batches.delete(batch);
+        if (fileRefreshQueuedRef.current || token !== requestTokenRef.current) {
+          fileRefreshQueuedRef.current = false;
+          void refreshFiles();
+        }
+      }
+    },
+    [commitItems],
+  );
+
   const commitCacheValid = useCallback((nextCacheValid: boolean) => {
     cacheValidRef.current = nextCacheValid;
     setCacheValid(nextCacheValid);
@@ -89,6 +227,58 @@ export const useClipboardItems = (
     totalValidRef.current = nextTotalValid;
     setTotalValid(nextTotalValid);
   }, []);
+
+  /**
+   * 同一查询代次共享在途计数。仅当前代次可更新总数并裁剪缓存。
+   */
+  const requestExactTotal = useCallback(
+    (query: ClipboardItemQuery, token: number) => {
+      const pending = totalRequestsRef.current.get(token);
+      if (pending) return pending;
+
+      const request = (async () => {
+        try {
+          const page = await listClipboardItems({
+            signal: readControllerRef.current?.signal,
+            ...query,
+            includeTotal: true,
+            limit: 0,
+            offset: 0,
+          });
+          if (token !== requestTokenRef.current || page.total === null) {
+            return null;
+          }
+
+          const nextTotal = Math.max(0, page.total);
+          commitTotal(nextTotal);
+          commitTotalValid(true);
+
+          const nextItems = new Map(itemsRef.current);
+          trimCache(nextItems, viewRangeRef.current, nextTotal);
+          const nextLoadedIndices = new Set(loadedIndicesRef.current);
+          for (const index of nextLoadedIndices) {
+            if (index >= nextTotal || !nextItems.has(index)) {
+              nextLoadedIndices.delete(index);
+            }
+          }
+          if (nextItems.size !== itemsRef.current.size) {
+            commitItems(nextItems);
+          }
+          loadedIndicesRef.current = nextLoadedIndices;
+
+          return nextTotal;
+        } catch {
+          return null;
+        } finally {
+          totalRequestsRef.current.delete(token);
+        }
+      })();
+
+      totalRequestsRef.current.set(token, request);
+      return request;
+    },
+    [commitItems, commitTotal, commitTotalValid],
+  );
 
   const commitLoadedInitial = useCallback((nextLoadedInitial: boolean) => {
     loadedInitialRef.current = nextLoadedInitial;
@@ -144,6 +334,9 @@ export const useClipboardItems = (
       const sequence = ++requestSequenceRef.current;
       addLoadingRange(range);
       const cacheWasInvalid = !cacheValidRef.current;
+      const startedAt = performance.now();
+      let pageRequestCount = 0;
+      let returnedRowCount = 0;
 
       try {
         const query = queryRef.current;
@@ -151,47 +344,64 @@ export const useClipboardItems = (
         const isStale = () => {
           return options.token !== requestTokenRef.current || pausedRef.current;
         };
-        const includeTotal = options.refreshTotal ?? !totalValidRef.current;
-        let page = await listClipboardItems({
+        const refreshTotal = options.refreshTotal ?? !totalValidRef.current;
+        const cursorAnchor = findCursorAnchor(
+          cursorAnchorsRef.current,
+          range.start,
+        );
+        const cursorOffset = cursorAnchor
+          ? range.start - cursorAnchor.index - 1
+          : range.start;
+        const pageRequest = listClipboardItems({
+          signal: readControllerRef.current?.signal,
           ...query,
-          includeTotal,
+          after: cursorAnchor?.cursor,
+          includeTotal: false,
           limit: range.end - range.start + 1,
-          offset: range.start,
+          offset: cursorOffset,
         });
+        const page = await pageRequest;
+        pageRequestCount += 1;
+        returnedRowCount += page.list.length;
         if (isStale()) return;
+        cacheCursorAnchors(cursorAnchorsRef.current, range.start, page.list);
 
-        // 空深页可能来自清理或导入造成的越界；用一次精确计数校正缓存边界。
-        if (
-          page.total === null &&
-          page.list.length === 0 &&
-          range.start > 0 &&
-          range.start < totalRef.current
-        ) {
-          page = await listClipboardItems({
-            ...query,
-            includeTotal: true,
-            limit: range.end - range.start + 1,
-            offset: range.start,
-          });
-          if (isStale()) return;
+        let pageTotal = page.total;
+        if (pageTotal === null && !page.hasMore) {
+          if (range.start === 0 || page.list.length > 0) {
+            pageTotal = range.start + page.list.length;
+          } else {
+            // 空深页说明旧边界不再可靠，不能用 offset 推导实际总数。
+            if (sequence < committedSequenceRef.current) return;
+            commitTotalValid(false);
+            pageTotal = await requestExactTotal(query, options.token);
+            if (isStale()) return;
+          }
+        } else if (refreshTotal && page.hasMore) {
+          void requestExactTotal(query, options.token);
         }
 
-        const pageTotal = page.total ?? totalRef.current;
-
         // 深页刷新还需恢复置顶区。导入导致旧页越界时直接使用新首页。
-        const outOfBounds = range.start >= pageTotal;
+        const knownTotal =
+          pageTotal ?? (totalValidRef.current ? totalRef.current : null);
+        const outOfBounds =
+          (knownTotal !== null && range.start >= knownTotal) ||
+          (range.start > 0 && page.list.length === 0);
         let head = range.start === 0 ? page : null;
         if (
           range.start > 0 &&
-          pageTotal > 0 &&
+          (knownTotal ?? totalRef.current) > 0 &&
           (options.replace || outOfBounds || cacheWasInvalid)
         ) {
           head = await listClipboardItems({
+            signal: readControllerRef.current?.signal,
             ...query,
             includeTotal: false,
             limit: PAGE_SIZE,
             offset: 0,
           });
+          pageRequestCount += 1;
+          returnedRowCount += head.list.length;
           if (isStale()) return;
         }
 
@@ -205,16 +415,40 @@ export const useClipboardItems = (
           })
         ) {
           head = await listClipboardItems({
+            signal: readControllerRef.current?.signal,
             ...query,
             includeTotal: false,
             limit: PAGE_SIZE,
             offset: leading.length,
           });
+          pageRequestCount += 1;
+          returnedRowCount += head.list.length;
           if (isStale()) return;
           leading.push(...head.list);
         }
+        if (head) cacheCursorAnchors(cursorAnchorsRef.current, 0, leading);
 
-        const nextTotal = Math.max(0, page.total ?? totalRef.current);
+        const repairedHeadTotal =
+          outOfBounds && head && !head.hasMore ? leading.length : null;
+        // 等待首页和跨页置顶期间，独立计数可能已经完成。
+        const committedTotal =
+          pageTotal ??
+          (totalValidRef.current ? totalRef.current : repairedHeadTotal);
+        const estimatedStart = outOfBounds && head ? 0 : range.start;
+        const estimatedRows =
+          outOfBounds && head ? leading.length : page.list.length;
+        const estimatedHasMore =
+          outOfBounds && head ? head.hasMore : page.hasMore;
+        const nextTotal = Math.max(
+          0,
+          committedTotal ??
+            Math.max(
+              outOfBounds ? 0 : totalRef.current,
+              estimatedStart +
+                estimatedRows +
+                (estimatedHasMore ? PAGE_SIZE : 0),
+            ),
+        );
         // 同一轮并发分页允许旧响应补齐缺口，但不能覆盖较新行或回退总数。
         const fillOnly = sequence < committedSequenceRef.current;
         if (fillOnly && nextTotal !== totalRef.current) {
@@ -252,20 +486,33 @@ export const useClipboardItems = (
         if (!fillOnly && range.start >= nextTotal) {
           viewRangeRef.current = { end: PAGE_SIZE - 1, start: 0 };
         }
-        if (range.start > 0)
+        const cacheRow = (item: ClipboardItem, index: number) => {
+          const cached = nextItems.get(index);
+          if (index >= nextTotal || (fillOnly && cached)) return;
+
+          // Keep the pending file-array identity so an in-flight details batch
+          // can still commit after an overlapping page refresh replaces the row.
+          const nextItem =
+            cached &&
+            cached.id === item.id &&
+            cached.contentHash === item.contentHash &&
+            cached.fileEntries?.[0]?.exists === null &&
+            item.fileEntries?.[0]?.exists === null
+              ? {
+                  ...item,
+                  fileEntries: cached.fileEntries,
+                  filesPreviewKind: cached.filesPreviewKind,
+                }
+              : item;
+          nextItems.set(index, nextItem);
+          nextLoadedIndices.add(index);
+        };
+        if (range.start > 0) {
           page.list.forEach((item, offset) => {
-            const index = range.start + offset;
-            if (index < nextTotal && (!fillOnly || !nextItems.has(index))) {
-              nextItems.set(index, item);
-              nextLoadedIndices.add(index);
-            }
+            cacheRow(item, range.start + offset);
           });
-        leading.forEach((item, index) => {
-          if (index < nextTotal && (!fillOnly || !nextItems.has(index))) {
-            nextItems.set(index, item);
-            nextLoadedIndices.add(index);
-          }
-        });
+        }
+        leading.forEach(cacheRow);
 
         trimCache(nextItems, viewRangeRef.current, nextTotal);
         for (const index of nextLoadedIndices) {
@@ -274,14 +521,15 @@ export const useClipboardItems = (
         commitItems(nextItems);
         loadedIndicesRef.current = nextLoadedIndices;
         commitCacheValid(true);
+        void refreshVisibleFiles();
         failedRangesRef.current = failedRangesRef.current.filter(
           (failedRange) => {
             return !rangeContains(range, failedRange);
           },
         );
         setHasFetchFailure(failedRangesRef.current.length > 0);
-        if (page.total !== null) {
-          commitTotal(nextTotal);
+        commitTotal(nextTotal);
+        if (committedTotal !== null) {
           commitTotalValid(true);
         }
         commitLoadedInitial(true);
@@ -322,6 +570,17 @@ export const useClipboardItems = (
           commitLoadedInitial(true);
         }
       } finally {
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        if (elapsedMs >= 100) {
+          log.info("clipboard.load_range_ms", {
+            elapsedMs,
+            end: range.end,
+            pageRequestCount,
+            returnedRowCount,
+            start: range.start,
+          });
+        }
+
         if (options.token === requestTokenRef.current) {
           removeLoadingRange(range);
           setLoading(false);
@@ -336,6 +595,8 @@ export const useClipboardItems = (
       commitTotal,
       commitTotalValid,
       removeLoadingRange,
+      refreshVisibleFiles,
+      requestExactTotal,
     ],
   );
 
@@ -354,8 +615,13 @@ export const useClipboardItems = (
       }
       commitPendingRefresh(false);
 
-      const token = requestTokenRef.current + 1;
-      requestTokenRef.current = token;
+      const token = advanceReadGeneration(
+        requestTokenRef,
+        readControllerRef,
+        cursorAnchorsRef,
+        fileRetryTimerRef,
+        fileRetryScheduledRef,
+      );
       resetLoadingRanges();
       if (!loadedInitialRef.current) {
         commitItems(new Map());
@@ -387,6 +653,7 @@ export const useClipboardItems = (
 
   const resetAndReload = useCallback(() => {
     commitCacheValid(false);
+    commitTotal(0);
     commitTotalValid(false);
     loadedIndicesRef.current.clear();
     failedRangesRef.current = [];
@@ -402,8 +669,13 @@ export const useClipboardItems = (
 
     pendingResetRef.current = false;
     commitPendingRefresh(false);
-    const token = requestTokenRef.current + 1;
-    requestTokenRef.current = token;
+    const token = advanceReadGeneration(
+      requestTokenRef,
+      readControllerRef,
+      cursorAnchorsRef,
+      fileRetryTimerRef,
+      fileRetryScheduledRef,
+    );
     resetLoadingRanges();
     commitItems(new Map());
     loadedIndicesRef.current.clear();
@@ -425,6 +697,7 @@ export const useClipboardItems = (
     commitCacheValid,
     commitLoadedInitial,
     commitPendingRefresh,
+    commitTotal,
     commitTotalValid,
     fetchRange,
     resetLoadingRanges,
@@ -449,8 +722,13 @@ export const useClipboardItems = (
       }
       commitPendingRefresh(false);
 
-      const token = requestTokenRef.current + 1;
-      requestTokenRef.current = token;
+      const token = advanceReadGeneration(
+        requestTokenRef,
+        readControllerRef,
+        cursorAnchorsRef,
+        fileRetryTimerRef,
+        fileRetryScheduledRef,
+      );
       resetLoadingRanges();
       commitCacheValid(false);
       loadedIndicesRef.current.clear();
@@ -481,8 +759,13 @@ export const useClipboardItems = (
   const retryFailedRanges = useCallback(() => {
     if (pausedRef.current || failedRangesRef.current.length === 0) return;
 
-    const token = requestTokenRef.current + 1;
-    requestTokenRef.current = token;
+    const token = advanceReadGeneration(
+      requestTokenRef,
+      readControllerRef,
+      cursorAnchorsRef,
+      fileRetryTimerRef,
+      fileRetryScheduledRef,
+    );
     resetLoadingRanges();
     const ranges = [...failedRangesRef.current];
     const refreshTotal = !totalValidRef.current;
@@ -505,16 +788,24 @@ export const useClipboardItems = (
         end: Math.max(startIndex, endIndex),
         start: Math.max(0, Math.min(startIndex, endIndex)),
       };
+      fileRetryScheduledRef.current = false;
 
       void fetchRange(startIndex - PRELOAD_ROWS, endIndex + PRELOAD_ROWS, {
         token: requestTokenRef.current,
       });
+      void refreshVisibleFiles();
     },
-    [fetchRange],
+    [fetchRange, refreshVisibleFiles],
   );
 
   const invalidateItems = useCallback(() => {
-    requestTokenRef.current += 1;
+    advanceReadGeneration(
+      requestTokenRef,
+      readControllerRef,
+      cursorAnchorsRef,
+      fileRetryTimerRef,
+      fileRetryScheduledRef,
+    );
     resetLoadingRanges();
     commitCacheValid(false);
     loadedIndicesRef.current.clear();
@@ -563,7 +854,13 @@ export const useClipboardItems = (
         return;
       }
 
-      requestTokenRef.current += 1;
+      advanceReadGeneration(
+        requestTokenRef,
+        readControllerRef,
+        cursorAnchorsRef,
+        fileRetryTimerRef,
+        fileRetryScheduledRef,
+      );
       resetLoadingRanges();
       commitCacheValid(false);
       loadedIndicesRef.current.clear();
@@ -651,7 +948,13 @@ export const useClipboardItems = (
 
   useEffect(() => {
     if (paused) {
-      requestTokenRef.current += 1;
+      advanceReadGeneration(
+        requestTokenRef,
+        readControllerRef,
+        cursorAnchorsRef,
+        fileRetryTimerRef,
+        fileRetryScheduledRef,
+      );
       resetLoadingRanges();
       commitCacheValid(false);
       commitTotalValid(false);
@@ -700,6 +1003,69 @@ export const useClipboardItems = (
     totalValid,
   };
 };
+
+/**
+ * 先推进代次，确保取消引发的拒绝不会被当作当前查询失败。
+ */
+function advanceReadGeneration(
+  token: { current: number },
+  controller: { current: AbortController | null },
+  anchors: { current: Map<number, ClipboardItemCursor> },
+  retryTimer: { current: number | null },
+  retryScheduled: { current: boolean },
+) {
+  token.current += 1;
+  controller.current?.abort();
+  controller.current = new AbortController();
+  anchors.current.clear();
+  if (retryTimer.current !== null) {
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = null;
+  }
+  retryScheduled.current = false;
+  return token.current;
+}
+
+/** Finds the nearest earlier cached row when it keeps the request within the bounded keyset window. */
+function findCursorAnchor(
+  anchors: Map<number, ClipboardItemCursor>,
+  start: number,
+) {
+  let nearest: { cursor: ClipboardItemCursor; index: number } | null = null;
+  for (const [index, cursor] of anchors) {
+    if (index < start && (!nearest || index > nearest.index)) {
+      nearest = { cursor, index };
+    }
+  }
+
+  if (!nearest || start - nearest.index > CACHE_MAX_ROWS) return null;
+  return nearest;
+}
+
+/** Stores row cursors and evicts the lowest indexes when the per-generation cache exceeds its limit. */
+function cacheCursorAnchors(
+  anchors: Map<number, ClipboardItemCursor>,
+  start: number,
+  items: ClipboardItem[],
+) {
+  items.forEach((item, offset) => {
+    anchors.set(start + offset, {
+      createdAt: item.createdAt,
+      id: item.id,
+      isPinned: item.isPinned,
+      updatedAt: item.updatedAt,
+    });
+  });
+
+  while (anchors.size > CURSOR_ANCHOR_LIMIT) {
+    let oldestIndex: number | null = null;
+    for (const index of anchors.keys()) {
+      if (oldestIndex === null || index < oldestIndex) oldestIndex = index;
+    }
+    if (oldestIndex === null) return;
+    anchors.delete(oldestIndex);
+  }
+}
 
 function buildQueryKey(query: ClipboardItemQuery) {
   return JSON.stringify([
