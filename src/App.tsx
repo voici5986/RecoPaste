@@ -7,12 +7,11 @@ import zhCN from "antd/locale/zh_CN";
 import type { FC } from "react";
 import { use, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { RouterProvider } from "react-router";
 import { useSnapshot } from "valtio";
 import { notifyWindowReady } from "@/commands";
 import { WINDOW_LABEL } from "@/constants/windows";
 import { useAppTheme } from "@/hooks/useAppTheme";
-import { router } from "./router";
+import { AppRouter } from "./router";
 import { settingsReady, settingsState } from "./stores/settings";
 import { windowLifecycleReady } from "./stores/windowLifecycle";
 import type { Language } from "./types/settings";
@@ -40,7 +39,7 @@ const AppContent: FC = () => {
     setModalApi(modal);
   }, [message, modal]);
 
-  return <RouterProvider router={router} />;
+  return <AppRouter />;
 };
 
 /**
