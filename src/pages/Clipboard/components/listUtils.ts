@@ -177,6 +177,22 @@ export function getNextKeyboardIndex(
 }
 
 /**
+ * 计算 Enter 快速粘贴目标，显式选中项优先于搜索结果首项。
+ */
+export function getQuickPasteItem(
+  keyword: string,
+  selectedId: string | null,
+  firstVisibleIndex: number,
+  getItem: (index: number) => ClipboardItem | null,
+  findItemById: (id: string) => ClipboardItem | null,
+) {
+  if (selectedId !== null) return findItemById(selectedId);
+  if (keyword.length > 0) return getItem(0);
+
+  return getItem(firstVisibleIndex) ?? getItem(0);
+}
+
+/**
  * 按条目保护规则过滤右键菜单动作，避免受保护项出现删除入口。
  */
 export function getAllowedClipboardActions(
@@ -222,27 +238,16 @@ export function getAllowedItemActions(
 }
 
 /**
- * 删除当前 active 项后优先选后一项；删除末尾时回退到前一项。
- * 右键删除非 active 项时保留当前显式选中，避免意外跳选。
+ * 删除选中项后计算相邻项索引，索引对应的行未缓存时由调用方继续加载。
  */
-export function getSelectedIdAfterDelete(
-  getItem: (index: number) => ClipboardItem | null,
-  getItemIndexById: (id: string) => number | null,
-  activeFallbackIndex: number,
-  selectedId: string | null,
-  deletedId: string,
+export function getNextSelectionIndexAfterDelete(
+  deletedIndex: number | null,
+  totalBeforeDelete: number,
 ) {
-  const deletedIndex = getItemIndexById(deletedId);
-  if (deletedIndex === null) return selectedId;
+  const totalAfterDelete = Math.max(0, totalBeforeDelete - 1);
+  if (deletedIndex === null || totalAfterDelete === 0) return null;
 
-  const activeId =
-    selectedId ?? getItem(activeFallbackIndex)?.id ?? getItem(0)?.id ?? null;
-
-  if (activeId !== deletedId) return selectedId;
-
-  const nextItem = getItem(deletedIndex + 1) ?? getItem(deletedIndex - 1);
-
-  return nextItem?.id ?? null;
+  return Math.min(deletedIndex, totalAfterDelete - 1);
 }
 
 export const computeItemKey = (index: number, item?: ClipboardItem) => {

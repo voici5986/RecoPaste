@@ -102,6 +102,7 @@ function shouldHandoffEditableKeyboard(
   event: KeyboardEvent,
 ) {
   if (event.type !== "keydown") return false;
+  if (event.isComposing || event.keyCode === 229) return false;
   if (!target.closest(EDITABLE_GLOBAL_KEYBOARD_SELECTOR)) return false;
 
   return EDITABLE_GLOBAL_HANDOFF_KEYS.has(event.key);

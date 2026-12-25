@@ -16,6 +16,7 @@ import type {
   ClipboardApp,
   ClipboardGroupInput,
   ClipboardGroupRecord,
+  ClipboardItem,
   ClipboardItemPage,
   ClipboardItemQuery,
   ClipboardKind,
@@ -730,6 +731,15 @@ export const listClipboardItems = (
     "commands:labels.loadClipboardList",
     { query },
     signal,
+  );
+};
+
+/** 按 ID 读取一条列表记录，供虚拟列表缓存裁剪后的快捷动作恢复使用。 */
+export const getClipboardItem = (id: string) => {
+  return call<ClipboardItem | null>(
+    TAURI_COMMAND.GET_CLIPBOARD_ITEM,
+    "commands:labels.loadClipboardItem",
+    { id },
   );
 };
 

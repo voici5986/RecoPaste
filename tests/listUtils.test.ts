@@ -2,7 +2,9 @@ import { expect, test } from "vitest";
 import {
   getAllowedClipboardActions,
   getNextKeyboardIndex,
+  getNextSelectionIndexAfterDelete,
   getOpenClipboardAction,
+  getQuickPasteItem,
   shouldRefreshDeduplicatedClipboardItem,
 } from "@/pages/Clipboard/components/listUtils";
 import type { ClipboardAction, ClipboardItem } from "@/types/clipboard";
@@ -45,6 +47,33 @@ test("导航索引遵守列表边界并忽略越界的待处理目标", () => {
   expect(getNextKeyboardIndex(getSelectedIndex, 0, null, 0, "ArrowDown")).toBe(
     null,
   );
+});
+
+test("搜索中 Enter 优先使用显式选中项，否则使用第一条结果", () => {
+  const first = { id: "first" } as ClipboardItem;
+  const third = { id: "third" } as ClipboardItem;
+  const items = new Map([
+    [0, first],
+    [2, third],
+  ]);
+  const getItem = (index: number) => items.get(index) ?? null;
+  const findItemById = (id: string) => {
+    for (const item of items.values()) {
+      if (item.id === id) return item;
+    }
+
+    return null;
+  };
+
+  expect(getQuickPasteItem("term", "third", 0, getItem, findItemById)).toBe(
+    third,
+  );
+  expect(getQuickPasteItem("term", null, 0, getItem, findItemById)).toBe(first);
+});
+
+test("删除缓存外的末尾选中项时回退到前一项索引", () => {
+  expect(getNextSelectionIndexAfterDelete(149, 150)).toBe(148);
+  expect(getNextSelectionIndexAfterDelete(0, 1)).toBe(null);
 });
 
 test("Windows 菜单保留 Explorer 动作并按保护状态过滤删除", () => {

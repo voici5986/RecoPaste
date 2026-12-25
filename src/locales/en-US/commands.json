@@ -1,6 +1,6 @@
 {
   "clearConfirm": {
-    "content": "Matching clipboard history will be removed and cannot be restored. Clear it?",
+    "content": "Automatic cleanup always keeps favorite and pinned records. The options below affect this manual clear only. Cleared records cannot be restored. Continue?",
     "deleteFavorites": "Delete favorite records",
     "deletePinned": "Delete pinned records",
     "title": "Clear records"
@@ -33,6 +33,7 @@
     "isClipboardOrPreviewForeground": "Check clipboard or preview window foreground state",
     "loadApps": "Load apps",
     "loadClipboardGroups": "Load groups",
+    "loadClipboardItem": "Load clipboard item",
     "loadClipboardList": "Load list",
     "loadPreviewContent": "Load preview content",
     "loadPreviewState": "Load preview state",

@@ -1,6 +1,6 @@
 {
   "clearConfirm": {
-    "content": "清空后无法恢复，确定删除符合下方选项的剪贴板历史吗？",
+    "content": "自动清理始终保留收藏和置顶记录。下面的选项只影响本次手动清空，清空后无法恢复，确定继续吗？",
     "deleteFavorites": "删除收藏记录",
     "deletePinned": "删除置顶记录",
     "title": "清空记录"
@@ -33,6 +33,7 @@
     "isClipboardOrPreviewForeground": "检查剪贴板或预览窗口前台状态",
     "loadApps": "加载应用",
     "loadClipboardGroups": "加载分组",
+    "loadClipboardItem": "加载剪贴板记录",
     "loadClipboardList": "加载列表",
     "loadPreviewContent": "加载预览内容",
     "loadPreviewState": "加载预览状态",

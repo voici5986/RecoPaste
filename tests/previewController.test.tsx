@@ -14,6 +14,7 @@ import { deferred } from "./deferred";
 
 const mocks = vi.hoisted(() => {
   return {
+    activeItemAvailable: true,
     lifecycle: { generation: 1, phase: "visible", visible: true },
     listeners: new Map<string, (event: { payload: unknown }) => void>(),
   };
@@ -103,13 +104,29 @@ let itemElementMap: Map<string, HTMLDivElement>;
 let itemElement: HTMLDivElement;
 let itemRect: DOMRect;
 let showRequestId: number;
+let resolvedItem: ClipboardItem | null;
+let resolveActiveItem: ReturnType<
+  typeof vi.fn<() => Promise<ClipboardItem | null>>
+>;
 
 function Probe() {
   const itemElementMapRef = useRef(itemElementMap);
   controller = useClipboardPreviewController({
-    getActiveItem: () => item,
+    getActiveItem: () => {
+      return mocks.activeItemAvailable ? item : null;
+    },
+    getFallbackPreviewAnchor: (pointerY) => {
+      return {
+        height: 40,
+        left: 10,
+        pointerY,
+        top: 100,
+        width: 300,
+      };
+    },
     itemElementMapRef,
     onHoverSelect: () => {},
+    resolveActiveItem,
   });
 
   return null;
@@ -308,6 +325,11 @@ beforeEach(async () => {
   closeClipboardPreview.mockReset().mockResolvedValue();
   isClipboardOrPreviewForeground.mockReset().mockResolvedValue(false);
   showRequestId = 0;
+  mocks.activeItemAvailable = true;
+  resolvedItem = item;
+  resolveActiveItem = vi.fn(async () => {
+    return resolvedItem;
+  });
   showClipboardPreview.mockReset().mockImplementation(async (itemId) => {
     return {
       itemId,
@@ -349,6 +371,35 @@ afterEach(async () => {
 
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+test("window blur 会取消尚未完成的 Space active item 恢复", async () => {
+  mocks.activeItemAvailable = false;
+  const pending = deferred<ClipboardItem | null>();
+  resolveActiveItem.mockReturnValueOnce(pending.promise);
+  isClipboardOrPreviewForeground.mockResolvedValue(true);
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+    window.dispatchEvent(new Event("blur"));
+  });
+
+  await act(async () => {
+    pending.resolve(item);
+    await pending.promise;
+    await Promise.resolve();
+  });
+
+  expect(isClipboardOrPreviewForeground).not.toHaveBeenCalled();
+  expect(showClipboardPreview).not.toHaveBeenCalled();
+  expect(closeClipboardPreview).not.toHaveBeenCalled();
+  expect(controller.previewSession).toBeNull();
 });
 
 test("hover 打开后 window blur 时预览窗口仍在前台则保留预览", async () => {
@@ -826,6 +877,171 @@ test("Space keydown 打开 keyboard preview，真实 keyup 关闭它", async () 
         key: " ",
       }),
     );
+  });
+
+  expect(closeClipboardPreview).toHaveBeenCalledTimes(1);
+  expect(controller.previewSession).toBeNull();
+});
+
+test("缓存外选中项恢复后使用可见卡片锚点打开预览", async () => {
+  mocks.activeItemAvailable = false;
+  itemElementMap.delete(item.id);
+  resolveActiveItem.mockResolvedValueOnce(item);
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(resolveActiveItem).toHaveBeenCalledTimes(1);
+  expect(showClipboardPreview).toHaveBeenCalledWith(
+    item.id,
+    expect.objectContaining({ left: 10, top: 100 }),
+  );
+  expect(controller.previewSession).toEqual({
+    itemId: item.id,
+    trigger: "keyboard",
+  });
+});
+
+test("缓存外选中项恢复期间忽略 Space 重复键", async () => {
+  mocks.activeItemAvailable = false;
+  const pending = deferred<ClipboardItem | null>();
+  resolveActiveItem.mockReturnValueOnce(pending.promise);
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+        repeat: true,
+      }),
+    );
+  });
+
+  expect(resolveActiveItem).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    pending.resolve(item);
+    await pending.promise;
+    await Promise.resolve();
+  });
+
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+});
+
+test("Space 松开会取消尚未完成的缓存外选中项恢复", async () => {
+  mocks.activeItemAvailable = false;
+  const pending = deferred<ClipboardItem | null>();
+  resolveActiveItem.mockReturnValueOnce(pending.promise);
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+  });
+
+  await act(async () => {
+    pending.resolve(item);
+    await pending.promise;
+    await Promise.resolve();
+  });
+
+  expect(showClipboardPreview).not.toHaveBeenCalled();
+  expect(controller.previewSession).toBeNull();
+});
+
+test("Space 恢复选中项失败后记录错误，下一次按键仍能打开预览", async () => {
+  mocks.activeItemAvailable = false;
+  const error = new Error("preview lookup failed");
+  resolveActiveItem.mockRejectedValueOnce(error);
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", { key: " " }),
+    );
+  });
+
+  expect(log.error).toHaveBeenCalledWith(
+    "resolve keyboard preview failed",
+    error,
+  );
+  expect(showClipboardPreview).not.toHaveBeenCalled();
+  expect(controller.previewSession).toBeNull();
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", { key: " " }),
+    );
+  });
+
+  expect(controller.previewSession).toEqual({
+    itemId: item.id,
+    trigger: "keyboard",
+  });
+});
+
+test("Space 松开后前端忽略迟到的显示回执并保持会话关闭", async () => {
+  const pendingShow = deferred<ClipboardPreviewState | null>();
+  showClipboardPreview.mockReturnValueOnce(pendingShow.promise);
+
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+    await Promise.resolve();
+  });
+
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+  expect(controller.previewSession).toEqual({
+    itemId: item.id,
+    trigger: "keyboard",
+  });
+
+  await act(async () => {
+    window.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        cancelable: true,
+        code: "Space",
+        key: " ",
+      }),
+    );
+  });
+
+  await act(async () => {
+    pendingShow.resolve(previewStateFor(item.id, 42, 9));
+    await pendingShow.promise;
+    await Promise.resolve();
   });
 
   expect(closeClipboardPreview).toHaveBeenCalledTimes(1);

@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import type { PreviewAnchorRect } from "@/commands";
 import { closeClipboardPreview } from "@/commands";
 import type { ClipboardItem } from "@/types/clipboard";
 import type { PreviewHoverDelayMs } from "@/types/settings";
@@ -22,6 +23,8 @@ export interface PreviewSession {
 
 export interface UseClipboardPreviewControllerOptions {
   getActiveItem: () => ClipboardItem | null;
+  getFallbackPreviewAnchor: (pointerY?: number) => PreviewAnchorRect | null;
+  resolveActiveItem: () => Promise<ClipboardItem | null>;
   itemElementMapRef: RefObject<Map<string, HTMLDivElement>>;
   onHoverSelect: (id: string) => void;
 }

@@ -4,12 +4,14 @@ import type {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { useSnapshot } from "valtio";
+import type { PreviewAnchorRect } from "@/commands";
 import {
   deleteClipboardItem,
+  getClipboardItem,
   hideWindow,
   listClipboardGroups,
   openClipboardItemLink,
@@ -55,6 +57,7 @@ import {
   requiresClipboardItemDeleteConfirmation,
 } from "@/utils/clipboardItemDeletion";
 import { cn } from "@/utils/cn";
+import { log } from "@/utils/log";
 import {
   isSpaceKey,
   useClipboardPreviewController,
@@ -65,6 +68,11 @@ import {
 } from "./ClipboardListPrimitives";
 import ClipboardCard from "./cards/ClipboardCard";
 import {
+  type ClipboardActionDispatchOptions,
+  type ClipboardUserAction,
+  dispatchClipboardAction,
+} from "./clipboardActionDispatcher";
+import {
   computeItemKey,
   countLeadingPinnedItems,
   getAllowedClipboardActions,
@@ -72,8 +80,9 @@ import {
   getCurrentGroupName,
   getEmptyDescription,
   getNextKeyboardIndex,
+  getNextSelectionIndexAfterDelete,
   getOpenClipboardAction,
-  getSelectedIdAfterDelete,
+  getQuickPasteItem,
   shouldRefreshCurrentGroup,
   shouldRefreshDeduplicatedClipboardItem,
 } from "./listUtils";
@@ -81,6 +90,21 @@ import NoteModal from "./NoteModal";
 
 /** 前 10 项的快捷键：index 0-8 对应 1-9，index 9 对应 0 */
 const KEY_HINTS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
+
+const QUICK_ACTION_REASONS: Record<ItemAction, string> = {
+  copy: "quickCopy",
+  copyPlain: "quickCopyPlain",
+  delete: "quickDelete",
+  note: "quickNote",
+  openLink: "quickOpenLink",
+  paste: "quickPaste",
+  pastePath: "quickPastePath",
+  pastePlain: "quickPastePlain",
+  pinItem: "quickPinItem",
+  reveal: "quickReveal",
+  sendEmail: "quickSendEmail",
+  star: "quickStar",
+};
 
 interface ClipboardUpdatedPayload {
   cleanup?: number;
@@ -127,17 +151,30 @@ const List: FC = () => {
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const isAtTopRef = useRef(true);
   const itemElementMapRef = useRef(new Map<string, HTMLDivElement>());
+  const selectedIdRef = useRef<string | null>(null);
+  const selectedIndexRef = useRef<number | null>(null);
+  const lastKnownSelectedIndexRef = useRef<number | null>(null);
+  const selectionOrderInvalidatedRef = useRef(false);
+  const resolveActiveItemRef = useRef<() => Promise<ClipboardItem | null>>(
+    async () => {
+      return null;
+    },
+  );
   const closePreviewRef = useRef<(reason: string) => void>(() => {});
   const displaySettingsMountedRef = useRef(false);
   const keywordRef = useRef("");
   const pendingKeyboardTargetRef = useRef<{
+    afterDelete?: boolean;
     index: number;
     total: number;
+    requested: boolean;
   } | null>(null);
   const pendingQuickPasteRef = useRef<{
+    firstResultRequested: boolean;
     queryKey: string;
     keyword: string;
     plain: boolean;
+    selectedId: string | null;
     target: Promise<number | null>;
     submitting: boolean;
   } | null>(null);
@@ -185,6 +222,7 @@ const List: FC = () => {
     fetching,
     hasFetchFailure,
     hasPendingRefresh,
+    loadItemAt,
     loadRange,
     loadedInitial,
     loading,
@@ -195,6 +233,7 @@ const List: FC = () => {
     retryFailedRanges,
     removeItemById,
     total,
+    totalFailed,
     totalValid,
   } = useClipboardItems(
     {
@@ -205,6 +244,56 @@ const List: FC = () => {
     },
     !lifecycle.visible && lifecycle.phase !== "hiddenWarm",
   );
+  const totalRef = useRef(total);
+  totalRef.current = total;
+
+  /**
+   * 同步更新选中 ID 与索引，避免渲染前的键盘事件读取旧引用。
+   */
+  const setSelectedState = useCallback(
+    (id: string | null, index?: number | null) => {
+      selectedIdRef.current = id;
+      selectionOrderInvalidatedRef.current = false;
+      selectedIndexRef.current =
+        id === null ? null : (index ?? getItemIndexById(id));
+      if (id === null) {
+        lastKnownSelectedIndexRef.current = null;
+      } else if (selectedIndexRef.current !== null) {
+        lastKnownSelectedIndexRef.current = selectedIndexRef.current;
+      }
+      setSelectedId(id);
+    },
+    [getItemIndexById],
+  );
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+    if (selectedId === null) {
+      selectedIndexRef.current = null;
+      selectionOrderInvalidatedRef.current = false;
+      return;
+    }
+
+    const currentIndex = getItemIndexById(selectedId);
+    if (
+      currentIndex !== null &&
+      (!selectionOrderInvalidatedRef.current || (cacheValid && !fetching))
+    ) {
+      selectedIndexRef.current = currentIndex;
+      lastKnownSelectedIndexRef.current = currentIndex;
+      selectionOrderInvalidatedRef.current = false;
+      return;
+    }
+
+    if (selectionOrderInvalidatedRef.current || !cacheValid) {
+      selectedIndexRef.current = null;
+    }
+
+    if (selectionOrderInvalidatedRef.current && cacheValid && !fetching) {
+      setSelectedState(null);
+    }
+  }, [cacheValid, fetching, getItemIndexById, selectedId, setSelectedState]);
+
   const topItemCount = countLeadingPinnedItems(getItem);
   const firstItem = getItem(firstVisibleIndex);
   const firstRow = useFirstVisibleMetric({
@@ -225,8 +314,12 @@ const List: FC = () => {
     previewSession,
   } = useClipboardPreviewController({
     getActiveItem,
+    getFallbackPreviewAnchor: resolveFallbackPreviewAnchor,
     itemElementMapRef,
     onHoverSelect: selectItem,
+    resolveActiveItem: () => {
+      return resolveActiveItemRef.current();
+    },
   });
   closePreviewRef.current = closePreview;
   reloadCurrentRangeRef.current = reloadCurrentRange;
@@ -259,7 +352,7 @@ const List: FC = () => {
     ) {
       pendingQuickPasteRef.current = null;
     }
-    setSelectedId(null);
+    setSelectedState(null);
     clipboardStatsState.total = null;
     if (keywordRef.current !== keyword) keywordRef.current = keyword;
     deferredReloadRef.current = false;
@@ -316,7 +409,7 @@ const List: FC = () => {
     if (payload.cleanup !== void 0) {
       if (windowLifecycleState.visible) {
         closePreview("cleanup");
-        setSelectedId(null);
+        setSelectedState(null);
       }
       deferredReloadRef.current = false;
       // cleanup 是全局删除数，当前筛选总数只能由下一次精确查询校正。
@@ -327,7 +420,7 @@ const List: FC = () => {
     if (payload.imported) {
       if (windowLifecycleState.visible) {
         closePreview("backupImport");
-        setSelectedId(null);
+        setSelectedState(null);
       }
       requestReloadAtTop();
       return;
@@ -419,7 +512,7 @@ const List: FC = () => {
 
     if (!scrollToTopOnOpen) return;
 
-    setSelectedId(null);
+    setSelectedState(null);
     virtuosoRef.current?.scrollToIndex({ behavior: "auto", index: 0 });
   };
 
@@ -488,29 +581,64 @@ const List: FC = () => {
     const target = pendingKeyboardTargetRef.current;
     if (!target) return;
 
-    if (
-      !windowLifecycleState.visible ||
-      target.total !== total ||
-      target.index < 0 ||
-      target.index >= total
-    ) {
+    if (!windowLifecycleState.visible) {
+      pendingKeyboardTargetRef.current = null;
+      return;
+    }
+
+    if (target.afterDelete && totalFailed) {
+      pendingKeyboardTargetRef.current = null;
+      return;
+    }
+
+    if (!cacheValid) {
+      if (!fetching && hasFetchFailure) pendingKeyboardTargetRef.current = null;
+      return;
+    }
+    const targetTotal = totalValid ? total : Math.max(total, target.total);
+    if (target.index < 0 || target.index >= targetTotal) {
       pendingKeyboardTargetRef.current = null;
       return;
     }
 
     const item = getItem(target.index);
-    if (!item) return;
+    if (!item) {
+      // 先等视口刷新提交，避免更快的离屏页抢先替换整份失效缓存。
+      if (!target.requested) {
+        target.requested = true;
+        loadItemAt(target.index);
+        return;
+      }
+      if (fetching) return;
+      pendingKeyboardTargetRef.current = null;
+      return;
+    }
 
+    if (target.afterDelete && !totalValid) return;
     pendingKeyboardTargetRef.current = null;
-    setSelectedId(item.id);
+    setSelectedState(item.id, target.index);
     virtuosoRef.current?.scrollIntoView({
       behavior: "smooth",
       index: target.index,
     });
     handleKeyboardPreviewMove(item);
-  }, [getItem, handleKeyboardPreviewMove, total]);
+  }, [
+    cacheValid,
+    fetching,
+    getItem,
+    handleKeyboardPreviewMove,
+    hasFetchFailure,
+    loadItemAt,
+    setSelectedState,
+    total,
+    totalFailed,
+    totalValid,
+  ]);
 
-  useEffect(() => {
+  /**
+   * 查询已就绪时直接处理 Enter，仍在加载时随查询结果继续。只写 ref 不会触发渲染。
+   */
+  const consumePendingPaste = useCallback(() => {
     const pending = pendingQuickPasteRef.current;
     if (!pending) return;
     if (clipboardWindowState.savedClipsOpen || pending.keyword !== keyword) {
@@ -518,50 +646,96 @@ const List: FC = () => {
       return;
     }
     if (queryKeyword !== pending.keyword) return;
-    if (hasFetchFailure && !fetching && !queryReady) {
+    if (hasFetchFailure && !fetching && (!queryReady || !cacheValid)) {
       pendingQuickPasteRef.current = null;
       return;
     }
     if (!queryReady || fetching || pending.submitting) return;
+    if (!cacheValid) {
+      reloadCurrentRange(deferredRefreshTotalRef.current);
+      return;
+    }
 
-    const item = pending.keyword
-      ? getItem(0)
-      : (getItem(firstVisibleIndex) ?? getItem(0));
-    if (total <= 0 || !item) {
+    const item = getQuickPasteItem(
+      pending.keyword,
+      pending.selectedId,
+      firstVisibleIndex,
+      getItem,
+      findItemById,
+    );
+    if (total <= 0) {
       pendingQuickPasteRef.current = null;
       return;
     }
 
-    // 捕获前台与等待搜索并行完成。等待 IPC 的间隙仍允许隐藏窗口、取消或替换这次请求。
-    pending.submitting = true;
-    const submit = async () => {
-      const sequence = await pending.target;
-      if (pendingQuickPasteRef.current !== pending) return;
-      pendingQuickPasteRef.current = null;
-      if (
-        sequence === null ||
-        !windowLifecycleState.visible ||
-        clipboardWindowState.savedClipsOpen
-      )
+    if (!item && pending.selectedId === null) {
+      if (pending.firstResultRequested) {
+        pendingQuickPasteRef.current = null;
         return;
-      if (pending.queryKey !== buildQuickPasteQueryKey(clipboardViewState))
-        return;
+      }
 
-      closePreview("quickPasteSearchResult");
-      await pasteHistoryItem(item.id, pending.plain, sequence);
+      pending.firstResultRequested = true;
+      const targetIndex = pending.keyword.length > 0 ? 0 : firstVisibleIndex;
+      loadItemAt(targetIndex);
+      return;
+    }
+
+    /**
+     * 前台目标和选中项都可异步返回，提交前重新核对当前请求、筛选与选中身份。
+     */
+    const submit = async () => {
+      pending.submitting = true;
+      try {
+        const resolved = item ?? (await resolveActiveItemRef.current());
+        if (!resolved || pendingQuickPasteRef.current !== pending) return;
+        const sequence = await pending.target;
+        if (
+          pendingQuickPasteRef.current !== pending ||
+          sequence === null ||
+          !windowLifecycleState.visible ||
+          clipboardWindowState.savedClipsOpen ||
+          pending.queryKey !== buildQuickPasteQueryKey(clipboardViewState)
+        )
+          return;
+        if (
+          pending.selectedId !== null &&
+          (resolved.id !== pending.selectedId ||
+            selectedIdRef.current !== pending.selectedId ||
+            selectionOrderInvalidatedRef.current)
+        )
+          return;
+
+        pendingQuickPasteRef.current = null;
+        closePreview("quickPasteSearchResult");
+        await pasteHistoryItem(resolved.id, pending.plain, sequence);
+      } catch (error) {
+        log.error("resolve pending paste failed", error);
+      } finally {
+        if (pendingQuickPasteRef.current === pending) {
+          pendingQuickPasteRef.current = null;
+        }
+      }
     };
     void submit();
   }, [
+    cacheValid,
     closePreview,
     fetching,
+    findItemById,
     hasFetchFailure,
+    loadItemAt,
     getItem,
     firstVisibleIndex,
     keyword,
     queryKeyword,
     queryReady,
+    reloadCurrentRange,
     total,
   ]);
+
+  useEffect(() => {
+    consumePendingPaste();
+  }, [consumePendingPaste]);
 
   /**
    * 删除 / 收藏 / 备注命令均不广播 clipboard://updated，故就地改本地镜像，
@@ -569,6 +743,25 @@ const List: FC = () => {
    */
   const removeItem = (id: string) => {
     pendingKeyboardTargetRef.current = null;
+    const removedIndex = getItemIndexById(id);
+    if (selectedIdRef.current !== null && selectedIdRef.current !== id) {
+      if (removedIndex === null) {
+        invalidateSelectedIndex();
+        selectedIndexRef.current = null;
+      } else if (
+        selectedIndexRef.current !== null &&
+        removedIndex < selectedIndexRef.current
+      ) {
+        selectedIndexRef.current -= 1;
+      }
+      if (
+        removedIndex !== null &&
+        lastKnownSelectedIndexRef.current !== null &&
+        removedIndex < lastKnownSelectedIndexRef.current
+      ) {
+        lastKnownSelectedIndexRef.current -= 1;
+      }
+    }
     removeItemById(id);
   };
 
@@ -581,6 +774,7 @@ const List: FC = () => {
    */
   const handleFavoriteToggled = (id: string, isFavorite: boolean) => {
     if (range === "favorite" && !isFavorite) {
+      clearSelectionForRemovedItem(id);
       removeItem(id);
       return;
     }
@@ -598,7 +792,7 @@ const List: FC = () => {
   ) => {
     if (keyword.trim().length > 0) {
       pendingKeyboardTargetRef.current = null;
-      setSelectedId(null);
+      setSelectedState(null);
       invalidateTotal();
       reloadCurrentRange();
       return;
@@ -632,6 +826,7 @@ const List: FC = () => {
     await updateClipboardItemGroup(item.id, nextGroupId);
 
     if (groupId !== null && groupId !== nextGroupId) {
+      clearSelectionForRemovedItem(item.id);
       removeItem(item.id);
       return;
     }
@@ -644,12 +839,125 @@ const List: FC = () => {
    */
   function getActiveItem() {
     if (total === 0) return null;
+    if (selectionOrderInvalidatedRef.current) {
+      return getItem(firstVisibleIndex) ?? getItem(0);
+    }
 
     if (selectedId === null) {
       return getItem(firstVisibleIndex) ?? getItem(0);
     }
 
     return findItemById(selectedId);
+  }
+
+  /**
+   * 键盘预览可借用已挂载卡片定位，不改变预览的目标条目。
+   */
+  function resolveFallbackPreviewAnchor(
+    pointerY?: number,
+  ): PreviewAnchorRect | null {
+    const firstVisibleItem = getItem(firstVisibleIndex) ?? getItem(0) ?? null;
+    const elements = itemElementMapRef.current;
+    const preferred = firstVisibleItem
+      ? elements.get(firstVisibleItem.id)
+      : null;
+    for (const element of new Set([preferred, ...elements.values()])) {
+      const rect = element?.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+
+      return {
+        height: rect.height,
+        left: rect.left,
+        pointerY,
+        top: rect.top,
+        width: rect.width,
+      };
+    }
+    return null;
+  }
+
+  function clearSelectionForRemovedItem(id: string) {
+    if (selectedIdRef.current !== id) return;
+
+    setSelectedState(null);
+  }
+
+  /**
+   * 排序或数据刷新开始后暂时冻结旧索引，直到新缓存完成校正。
+   */
+  function invalidateSelectedIndex() {
+    if (selectedIdRef.current !== null) {
+      selectionOrderInvalidatedRef.current = true;
+      selectedIndexRef.current = null;
+    }
+  }
+
+  /**
+   * 缓存被裁剪后按稳定 ID 恢复条目，避免快捷键误落到当前视口的另一条记录。
+   */
+  async function resolveItemById(id: string) {
+    const cached = findItemById(id);
+    if (cached) return cached;
+
+    try {
+      return await getClipboardItem(id);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 解析当前快捷键目标。显式选中项优先，缓存缺失时只按该 ID 恢复。
+   */
+  async function resolveActiveItem() {
+    if (selectionOrderInvalidatedRef.current) return null;
+
+    const active = getActiveItem();
+    if (active) return active;
+
+    const id = selectedIdRef.current;
+    if (!id) return null;
+
+    const item = await resolveItemById(id);
+    if (selectedIdRef.current !== id || selectionOrderInvalidatedRef.current)
+      return null;
+    if (!item || !isItemInCurrentView(item)) return null;
+
+    return item;
+  }
+
+  /**
+   * 校验单条恢复结果仍符合当前非文本筛选条件。
+   */
+  function isItemInCurrentView(item: ClipboardItem) {
+    if (range === "favorite" && !item.isFavorite) return false;
+    if (groupId !== null && item.groupId !== groupId) return false;
+    if (category !== null && item.kind !== category) return false;
+
+    return true;
+  }
+
+  resolveActiveItemRef.current = resolveActiveItem;
+
+  /**
+   * 缓存缺失时异步恢复同一选中 ID，再执行快捷动作。
+   */
+  function runWithActiveItem(action: (item: ClipboardItem) => void) {
+    const active = getActiveItem();
+    if (active) {
+      action(active);
+      return;
+    }
+
+    const resolve = async () => {
+      try {
+        const item = await resolveActiveItem();
+        if (item) action(item);
+      } catch (error) {
+        log.error("resolve keyboard action failed", error);
+      }
+    };
+    void resolve();
   }
 
   /**
@@ -667,12 +975,12 @@ const List: FC = () => {
   };
 
   /**
-   * 快捷键触发的删除：由当前设置决定确认策略，仅在 Rust 删除成功后同步本地镜像。
+   * 统一删除动作入口：按当前设置决定确认策略，仅在 Rust 删除成功后同步本地镜像。
    */
-  const handleShortcutDelete = async (id: string) => {
-    const target = findItemById(id);
+  const handleDeleteItem = async (target: ClipboardItem) => {
+    if (!canDeleteItem(target)) return;
 
-    if (!target || !canDeleteItem(target)) return;
+    const id = target.id;
 
     if (previewSession?.itemId === id) closePreview("delete");
 
@@ -683,68 +991,128 @@ const List: FC = () => {
 
     if (!deleted) return;
 
-    setSelectedId(
-      getSelectedIdAfterDelete(
-        getItem,
-        getItemIndexById,
-        firstVisibleIndex,
-        selectedId,
-        id,
-      ),
+    const wasSelected = selectedIdRef.current === id;
+    const knownDeletedIndex = selectionOrderInvalidatedRef.current
+      ? null
+      : (getItemIndexById(id) ??
+        (wasSelected
+          ? (selectedIndexRef.current ?? lastKnownSelectedIndexRef.current)
+          : null));
+    const totalBeforeDelete = totalRef.current;
+    const nextIndex = getNextSelectionIndexAfterDelete(
+      knownDeletedIndex,
+      totalBeforeDelete,
     );
+    const nextItem =
+      nextIndex === null || knownDeletedIndex === null
+        ? null
+        : nextIndex === knownDeletedIndex
+          ? getItem(knownDeletedIndex + 1)
+          : getItem(knownDeletedIndex - 1);
+
     removeItem(id);
+
+    if (!wasSelected) return;
+
+    if (nextIndex === null) {
+      setSelectedState(null);
+      return;
+    }
+
+    if (nextItem) {
+      setSelectedState(nextItem.id, nextIndex);
+      return;
+    }
+
+    setSelectedState(null);
+    pendingKeyboardTargetRef.current = {
+      afterDelete: true,
+      index: nextIndex,
+      requested: false,
+      total: Math.max(0, totalBeforeDelete - 1),
+    };
   };
 
   /**
-   * 快捷键触发的收藏切换：读当前项的 isFavorite 计算下一态，
-   * Rust 返回真实状态后走统一的 `handleFavoriteToggled`（favorite 分组内取消会移除）。
+   * 统一收藏动作入口：读取当前状态并使用 Rust 返回的新状态更新列表。
+   * favorite 分组内取消收藏时会移除条目。
    */
-  const handleShortcutToggleFavorite = async (id: string) => {
-    const current = findItemById(id);
+  const handleToggleFavorite = async (current: ClipboardItem) => {
+    const next = await toggleClipboardItemFavorite(
+      current.id,
+      !current.isFavorite,
+    );
 
-    if (!current) return;
-
-    const next = await toggleClipboardItemFavorite(id, !current.isFavorite);
-
-    handleFavoriteToggled(id, next);
+    handleFavoriteToggled(current.id, next);
   };
 
   /**
    * 切换条目置顶态；置顶影响排序，成功后刷新当前范围以继续信任后端顺序。
    */
-  const handleTogglePinned = async (id: string) => {
-    const current = findItemById(id);
+  const handleTogglePinned = async (current: ClipboardItem) => {
+    const next = await toggleClipboardItemPinned(current.id, !current.isPinned);
 
-    if (!current) return;
-
-    const next = await toggleClipboardItemPinned(id, !current.isPinned);
-
-    patchItem(id, { isPinned: next });
+    patchItem(current.id, { isPinned: next });
     pendingKeyboardTargetRef.current = null;
+    invalidateSelectedIndex();
     reloadCurrentRange();
   };
 
   /**
-   * 按当前条目后端声明的可用动作执行“打开”：链接 / 邮箱 / 定位文件共用 Ctrl+O。
+   * 卡片快捷操作可能阻止鼠标事件冒泡，在派发动作时也取消等待中的删除定位。
    */
-  const handleShortcutOpen = async (
+  const dispatchItemAction = async (
+    action: ClipboardUserAction,
     item: ClipboardItem,
-    action: ClipboardAction,
+    options: ClipboardActionDispatchOptions = {},
   ) => {
-    if (previewSession?.itemId === item.id) closePreview("shortcutOpen");
-
-    switch (action) {
-      case "openLink":
-        await openClipboardItemLink(item.id, false);
-        return;
-      case "sendEmail":
-        await openClipboardItemLink(item.id, true);
-        return;
-      case "revealInExplorer":
-        await revealClipboardItem(item.id);
-        return;
-      default:
-        return;
+    cancelDeleteRecovery();
+    pendingQuickPasteRef.current = null;
+    try {
+      await dispatchClipboardAction(
+        action,
+        item,
+        {
+          copy: async (target, plain, reason) => {
+            if (previewSession?.itemId === target.id) closePreview(reason);
+            await writeToClipboard(target.id, plain);
+          },
+          delete: (target) => {
+            return handleDeleteItem(target);
+          },
+          editNote: (target, reason) => {
+            handleOpenNote(target, reason);
+          },
+          moveToGroup: (target, groupId) => {
+            return handleMoveToGroup(target, groupId);
+          },
+          openLink: async (target, mailto, reason) => {
+            closePreview(reason);
+            await openClipboardItemLink(target.id, mailto);
+          },
+          paste: async (target, plain, reason) => {
+            closePreview(reason);
+            await pasteHistoryItem(target.id, plain);
+          },
+          reveal: async (target, reason) => {
+            if (previewSession?.itemId === target.id) closePreview(reason);
+            await revealClipboardItem(target.id);
+          },
+          saveImage: async (target, reason) => {
+            if (previewSession?.itemId === target.id) closePreview(reason);
+            await saveClipboardImageToFile(target.id);
+          },
+          toggleFavorite: (target) => {
+            return handleToggleFavorite(target);
+          },
+          togglePinned: (target) => {
+            return handleTogglePinned(target);
+          },
+        },
+        options,
+      );
+    } catch (error) {
+      log.error("clipboard action failed", { action, error });
     }
   };
 
@@ -756,72 +1124,38 @@ const List: FC = () => {
   const handleMenuActionRef = useRef<
     (payload: ClipboardMenuActionPayload) => void
   >(() => {});
-  handleMenuActionRef.current = (payload) => {
+  handleMenuActionRef.current = async (payload) => {
     const { action, groupId: targetGroupId, itemId } = payload;
-    const target = findItemById(itemId);
+    const target = await resolveItemById(itemId);
 
     if (!target) return;
 
-    switch (action) {
-      case "paste":
-        closePreview("paste");
-        void pasteHistoryItem(target.id, false);
-        return;
-      case "pasteAsPlainText":
-      case "pasteAsPath":
-        closePreview("pastePlain");
-        void pasteHistoryItem(target.id, true);
-        return;
-      case "copy":
-        if (previewSession?.itemId === target.id) closePreview("copy");
-        writeToClipboard(target.id, false);
-        return;
-      case "saveImage":
-        if (previewSession?.itemId === target.id) closePreview("saveImage");
-        saveClipboardImageToFile(target.id);
-        return;
-      case "openLink":
-        if (previewSession?.itemId === target.id) closePreview("openLink");
-        openClipboardItemLink(target.id, false);
-        return;
-      case "sendEmail":
-        if (previewSession?.itemId === target.id) closePreview("sendEmail");
-        openClipboardItemLink(target.id, true);
-        return;
-      case "revealInExplorer":
-        if (previewSession?.itemId === target.id) closePreview("reveal");
-        revealClipboardItem(target.id);
-        return;
-      case "toggleFavorite":
-        handleShortcutToggleFavorite(target.id);
-        return;
-      case "togglePinned":
-        handleTogglePinned(target.id);
-        return;
-      case "moveToGroup":
-        if (!targetGroupId) return;
-
-        void handleMoveToGroup(target, targetGroupId);
-        return;
-      case "editNote":
-        handleOpenNote(target, "editNote");
-        return;
-      case "delete":
-        if (!canDeleteItem(target)) return;
-
-        handleShortcutDelete(target.id);
-        return;
-    }
+    void dispatchItemAction(action, target, {
+      groupId: targetGroupId,
+      reason: action === "pasteAsPath" ? "pastePath" : action,
+    });
   };
 
   const handleMenuActionEvent = (event: { payload: unknown }) => {
+    cancelDeleteRecovery();
+    pendingQuickPasteRef.current = null;
     handleMenuActionRef.current(event.payload as ClipboardMenuActionPayload);
   };
 
   useTauriListen(TAURI_EVENT.CLIPBOARD_MENU_ACTION, handleMenuActionEvent);
 
+  /**
+   * 新操作优先于仍在等待分页的删除后选中恢复，普通键盘导航可继续。
+   */
+  function cancelDeleteRecovery() {
+    if (pendingKeyboardTargetRef.current?.afterDelete) {
+      pendingKeyboardTargetRef.current = null;
+    }
+  }
+
   const handleKeyDown = (event: KeyboardEvent) => {
     if (!windowLifecycleState.visible) return;
+    if (event.isComposing || event.keyCode === 229) return;
 
     const eventModifierPressed = event.ctrlKey;
 
@@ -829,6 +1163,7 @@ const List: FC = () => {
 
     if (event.key === "Escape") {
       event.preventDefault();
+      pendingQuickPasteRef.current = null;
       closeTopEscapeLayer();
 
       return;
@@ -836,6 +1171,7 @@ const List: FC = () => {
 
     if (event.key === "Enter") {
       event.preventDefault();
+      cancelDeleteRecovery();
 
       const currentKeyword = clipboardViewState.keyword.trim();
       const currentQueryKey = buildQuickPasteQueryKey({
@@ -844,32 +1180,48 @@ const List: FC = () => {
         keyword: currentKeyword,
         range: clipboardViewState.range,
       });
+      pendingQuickPasteRef.current = null;
+      const sameQuery =
+        currentKeyword === keyword && currentKeyword === queryKeyword;
+      const targetId =
+        sameQuery && !selectionOrderInvalidatedRef.current
+          ? selectedIdRef.current
+          : null;
       if (
-        currentKeyword !== keyword ||
-        currentKeyword !== queryKeyword ||
-        !queryReady ||
-        fetching
+        sameQuery &&
+        queryReady &&
+        !fetching &&
+        (cacheValid || !currentKeyword)
       ) {
-        pendingQuickPasteRef.current = {
-          keyword: currentKeyword,
-          plain: eventModifierPressed,
-          queryKey: currentQueryKey,
-          submitting: false,
-          target: reservePasteTarget(),
-        };
-        return;
+        if (total === 0) return;
+        const activeItem = getQuickPasteItem(
+          currentKeyword,
+          targetId,
+          firstVisibleIndex,
+          getItem,
+          findItemById,
+        );
+        if (activeItem) {
+          closePreview("enterPaste");
+          void pasteHistoryItem(activeItem.id, eventModifierPressed);
+          return;
+        }
       }
 
-      pendingQuickPasteRef.current = null;
-      if (total === 0) return;
-
-      const activeItem = currentKeyword ? getItem(0) : getActiveItem();
-
-      if (!activeItem) return;
-
-      closePreview("enterPaste");
-      void pasteHistoryItem(activeItem.id, eventModifierPressed);
-
+      pendingQuickPasteRef.current = {
+        firstResultRequested: false,
+        keyword: currentKeyword,
+        plain: eventModifierPressed,
+        queryKey: currentQueryKey,
+        selectedId: targetId,
+        submitting: false,
+        target: reservePasteTarget(),
+      };
+      if (sameQuery && queryReady && !cacheValid && !fetching) {
+        reloadCurrentRange(deferredRefreshTotalRef.current);
+      } else if (sameQuery) {
+        consumePendingPaste();
+      }
       return;
     }
 
@@ -886,11 +1238,11 @@ const List: FC = () => {
     ) {
       event.preventDefault();
 
-      const activeItem = getActiveItem();
-
-      if (!activeItem) return;
-
-      handleShortcutDelete(activeItem.id);
+      runWithActiveItem((activeItem) => {
+        void dispatchItemAction("delete", activeItem, {
+          reason: "shortcutDelete",
+        });
+      });
 
       return;
     }
@@ -901,30 +1253,25 @@ const List: FC = () => {
       !shouldUseNativeCopy(event)
     ) {
       event.preventDefault();
+      cancelDeleteRecovery();
 
-      const activeItem = getActiveItem();
-
-      if (!activeItem) return;
-
-      if (previewSession?.itemId === activeItem.id)
-        closePreview("shortcutCopy");
-
-      writeToClipboard(activeItem.id, false);
+      runWithActiveItem((activeItem) => {
+        void dispatchItemAction("copy", activeItem, { reason: "shortcutCopy" });
+      });
 
       return;
     }
 
     if (eventModifierPressed && event.key.toLowerCase() === "o") {
-      const activeItem = getActiveItem();
-
-      if (!activeItem) return;
-
-      const openAction = getOpenClipboardAction(activeItem.availableActions);
-
-      if (!openAction) return;
-
       event.preventDefault();
-      void handleShortcutOpen(activeItem, openAction);
+      runWithActiveItem((activeItem) => {
+        const openAction = getOpenClipboardAction(activeItem.availableActions);
+        if (!openAction) return;
+
+        void dispatchItemAction(openAction, activeItem, {
+          reason: "shortcutOpen",
+        });
+      });
 
       return;
     }
@@ -932,11 +1279,11 @@ const List: FC = () => {
     if (eventModifierPressed && event.key.toLowerCase() === "d") {
       event.preventDefault();
 
-      const activeItem = getActiveItem();
-
-      if (!activeItem) return;
-
-      handleShortcutToggleFavorite(activeItem.id);
+      runWithActiveItem((activeItem) => {
+        void dispatchItemAction("toggleFavorite", activeItem, {
+          reason: "shortcutFavorite",
+        });
+      });
 
       return;
     }
@@ -944,11 +1291,11 @@ const List: FC = () => {
     if (eventModifierPressed && event.key.toLowerCase() === "t") {
       event.preventDefault();
 
-      const activeItem = getActiveItem();
-
-      if (!activeItem) return;
-
-      handleTogglePinned(activeItem.id);
+      runWithActiveItem((activeItem) => {
+        void dispatchItemAction("togglePinned", activeItem, {
+          reason: "shortcutPinned",
+        });
+      });
 
       return;
     }
@@ -956,11 +1303,11 @@ const List: FC = () => {
     if (eventModifierPressed && event.key.toLowerCase() === "m") {
       event.preventDefault();
 
-      const activeItem = getActiveItem();
-
-      if (!activeItem) return;
-
-      handleOpenNote(activeItem, "shortcutNote");
+      runWithActiveItem((activeItem) => {
+        void dispatchItemAction("editNote", activeItem, {
+          reason: "shortcutNote",
+        });
+      });
 
       return;
     }
@@ -968,6 +1315,7 @@ const List: FC = () => {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
 
     event.preventDefault();
+    pendingQuickPasteRef.current = null;
 
     const next = getNextKeyboardTarget(event);
 
@@ -1014,6 +1362,7 @@ const List: FC = () => {
    */
   function requestReloadAtTop(refreshTotal = true) {
     pendingKeyboardTargetRef.current = null;
+    invalidateSelectedIndex();
 
     if (!windowLifecycleState.visible) {
       deferredReloadRef.current = false;
@@ -1080,7 +1429,9 @@ const List: FC = () => {
   return (
     <div
       className="relative flex-1 overflow-hidden"
+      onPointerDownCapture={cancelDeleteRecovery}
       onPointerLeave={handlePreviewAreaPointerLeave}
+      onWheelCapture={cancelDeleteRecovery}
       role="listbox"
     >
       <VirtuosoScroller>{renderVirtuoso}</VirtuosoScroller>
@@ -1134,74 +1485,21 @@ const List: FC = () => {
         : void 0;
 
     const handleQuickPaste = () => {
-      closePreview("quickPaste");
-      void pasteHistoryItem(item.id, false);
+      void dispatchItemAction("paste", item, { reason: "quickPaste" });
     };
 
     const handleOpenLink = () => {
-      closePreview("openLink");
-      openClipboardItemLink(item.id, item.subKind === "email");
+      void dispatchItemAction(
+        item.subKind === "email" ? "sendEmail" : "openLink",
+        item,
+        { reason: "openLink" },
+      );
     };
 
-    const handleEditNote = () => {
-      handleOpenNote(item, "editNote");
-    };
-
-    const handleQuickAction = async (action: ItemAction) => {
-      if (action === "delete" && !canDeleteItem(item)) return;
-
-      switch (action) {
-        case "paste":
-          closePreview("quickPaste");
-          await pasteHistoryItem(item.id, false);
-          return;
-        case "pastePlain":
-          closePreview("quickPastePlain");
-          await pasteHistoryItem(item.id, true);
-          return;
-        case "pastePath":
-          closePreview("quickPastePath");
-          await pasteHistoryItem(item.id, true);
-          return;
-        case "copy":
-          if (previewSession?.itemId === item.id) closePreview("quickCopy");
-          await writeToClipboard(item.id, false);
-          return;
-        case "copyPlain":
-          if (previewSession?.itemId === item.id) {
-            closePreview("quickCopyPlain");
-          }
-          await writeToClipboard(item.id, true);
-          return;
-        case "openLink":
-          if (previewSession?.itemId === item.id) {
-            closePreview("quickOpenLink");
-          }
-          await openClipboardItemLink(item.id, false);
-          return;
-        case "sendEmail":
-          if (previewSession?.itemId === item.id) {
-            closePreview("quickSendEmail");
-          }
-          await openClipboardItemLink(item.id, true);
-          return;
-        case "reveal":
-          if (previewSession?.itemId === item.id) closePreview("quickReveal");
-          await revealClipboardItem(item.id);
-          return;
-        case "note":
-          handleEditNote();
-          return;
-        case "pinItem":
-          await handleTogglePinned(item.id);
-          return;
-        case "star":
-          await handleShortcutToggleFavorite(item.id);
-          return;
-        case "delete":
-          await handleShortcutDelete(item.id);
-          return;
-      }
+    const handleQuickAction = (action: ItemAction) => {
+      return dispatchItemAction(action, item, {
+        reason: QUICK_ACTION_REASONS[action],
+      });
     };
 
     const handleMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -1212,29 +1510,33 @@ const List: FC = () => {
 
         if (middleClick === "singleClickPaste") {
           selectItem(item.id);
-          closePreview("middleClickPaste");
-          void pasteHistoryItem(item.id, false);
+          void dispatchItemAction("paste", item, {
+            reason: "middleClickPaste",
+          });
           return;
         }
 
         if (middleClick === "singleClickPastePlain") {
           selectItem(item.id);
-          closePreview("middleClickPastePlain");
-          void pasteHistoryItem(item.id, true);
+          void dispatchItemAction("pastePlain", item, {
+            reason: "middleClickPastePlain",
+          });
           return;
         }
 
         if (middleClick === "singleClickCopy") {
           selectItem(item.id);
-          closePreview("middleClickCopy");
-          writeToClipboard(item.id, false);
+          void dispatchItemAction("copy", item, {
+            reason: "middleClickCopy",
+          });
           return;
         }
 
         if (middleClick === "singleClickCopyPlain") {
           selectItem(item.id);
-          closePreview("middleClickCopyPlain");
-          writeToClipboard(item.id, true);
+          void dispatchItemAction("copyPlain", item, {
+            reason: "middleClickCopyPlain",
+          });
         }
 
         return;
@@ -1243,14 +1545,16 @@ const List: FC = () => {
       selectItem(item.id);
 
       if (autoPaste === "singleClickPaste") {
-        closePreview("singleClickPaste");
-        void pasteHistoryItem(item.id, false);
+        void dispatchItemAction("paste", item, {
+          reason: "singleClickPaste",
+        });
         return;
       }
 
       if (autoPaste === "singleClickCopy") {
-        closePreview("singleClickCopy");
-        writeToClipboard(item.id, false);
+        void dispatchItemAction("copy", item, {
+          reason: "singleClickCopy",
+        });
       }
     };
 
@@ -1262,14 +1566,16 @@ const List: FC = () => {
 
     const handleDoubleClick = () => {
       if (autoPaste === "doubleClickPaste") {
-        closePreview("doubleClickPaste");
-        void pasteHistoryItem(item.id, false);
+        void dispatchItemAction("paste", item, {
+          reason: "doubleClickPaste",
+        });
         return;
       }
 
       if (autoPaste === "doubleClickCopy") {
-        closePreview("doubleClickCopy");
-        writeToClipboard(item.id, false);
+        void dispatchItemAction("copy", item, {
+          reason: "doubleClickCopy",
+        });
       }
     };
 
@@ -1294,7 +1600,7 @@ const List: FC = () => {
           hintKey={hintKey}
           isLinkActive={isModifierPressed}
           isSelected={
-            selectedId === null
+            selectedId === null || selectionOrderInvalidatedRef.current
               ? index === firstVisibleIndex
               : item.id === selectedId
           }
@@ -1325,22 +1631,80 @@ const List: FC = () => {
    * 根据方向键计算下一项。
    */
   function getNextKeyboardTarget(event: KeyboardEvent) {
+    const pendingRecovery = pendingKeyboardTargetRef.current;
+    if (pendingRecovery?.afterDelete) {
+      const recoveryTotal = totalValid ? total : pendingRecovery.total;
+      const recoveryNextIndex = getNextKeyboardIndex(
+        getItemIndexById,
+        firstVisibleIndex,
+        null,
+        recoveryTotal,
+        event.key,
+        pendingRecovery.index,
+      );
+      if (recoveryNextIndex === null) return null;
+
+      const item = cacheValid ? getItem(recoveryNextIndex) : null;
+      if (item && totalValid) return { index: recoveryNextIndex, item };
+
+      pendingKeyboardTargetRef.current = {
+        afterDelete: true,
+        index: recoveryNextIndex,
+        requested: cacheValid,
+        total: recoveryTotal,
+      };
+      if (cacheValid && !item) loadItemAt(recoveryNextIndex);
+      return null;
+    }
+
+    const navigationTotal = totalValid
+      ? total
+      : Math.max(total, pendingRecovery?.total ?? 0);
+    const pendingIndex = pendingRecovery?.index ?? null;
+    const activeSelectedId = selectedIdRef.current;
+    const selectedIndex = selectionOrderInvalidatedRef.current
+      ? null
+      : (getItemIndexById(activeSelectedId ?? "") ??
+        selectedIndexRef.current ??
+        lastKnownSelectedIndexRef.current);
+    if (
+      activeSelectedId !== null &&
+      selectedIndex === null &&
+      pendingIndex === null
+    ) {
+      return null;
+    }
+    if (
+      activeSelectedId !== null &&
+      pendingIndex === null &&
+      selectedIndex !== null &&
+      (selectedIndex < 0 || selectedIndex >= navigationTotal)
+    ) {
+      return null;
+    }
+
     const nextIndex = getNextKeyboardIndex(
       getItemIndexById,
       firstVisibleIndex,
-      selectedId,
-      total,
+      activeSelectedId,
+      navigationTotal,
       event.key,
-      pendingKeyboardTargetRef.current?.total === total
-        ? pendingKeyboardTargetRef.current.index
-        : null,
+      pendingIndex ?? selectedIndex,
     );
     if (nextIndex === null) return null;
 
     const item = getItem(nextIndex);
     if (!item) {
-      pendingKeyboardTargetRef.current = { index: nextIndex, total };
-      loadRange(nextIndex, nextIndex);
+      pendingKeyboardTargetRef.current = {
+        index: nextIndex,
+        requested: cacheValid,
+        total,
+      };
+      if (cacheValid) {
+        loadItemAt(nextIndex);
+      } else if (!fetching) {
+        reloadCurrentRange(deferredRefreshTotalRef.current);
+      }
       return null;
     }
 
@@ -1351,15 +1715,17 @@ const List: FC = () => {
    * 直接选中条目时取消尚未完成的键盘导航。
    */
   function selectItem(id: string) {
+    pendingQuickPasteRef.current = null;
     pendingKeyboardTargetRef.current = null;
-    setSelectedId(id);
+    setSelectedState(id);
   }
 
   /**
    * 统一完成即时或分页加载后的键盘选中、滚动与预览移动。
    */
   function applyKeyboardTarget(index: number, item: ClipboardItem) {
-    selectItem(item.id);
+    pendingKeyboardTargetRef.current = null;
+    setSelectedState(item.id, index);
     virtuosoRef.current?.scrollIntoView({ behavior: "smooth", index });
     handleKeyboardPreviewMove(item);
   }

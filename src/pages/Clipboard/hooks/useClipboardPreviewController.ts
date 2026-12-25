@@ -64,7 +64,13 @@ interface PreviewPointerPayload {
 export function useClipboardPreviewController(
   options: UseClipboardPreviewControllerOptions,
 ) {
-  const { getActiveItem, itemElementMapRef, onHoverSelect } = options;
+  const {
+    getActiveItem,
+    getFallbackPreviewAnchor,
+    itemElementMapRef,
+    onHoverSelect,
+    resolveActiveItem,
+  } = options;
   const lifecycle = useWindowLifecycle();
   const previousWindowVisibleRef = useRef(lifecycle.visible);
   const [previewSession, setPreviewSession] = useState<PreviewSession | null>(
@@ -81,6 +87,8 @@ export function useClipboardPreviewController(
   const blurCheckRequestIdRef = useRef(0);
   const previewMoveFrameRef = useRef<number | null>(null);
   const previewMoveInFlightRef = useRef(false);
+  const keyboardPreviewResolvePendingRef = useRef(false);
+  const keyboardPreviewResolveTokenRef = useRef(0);
   const previewMoveTargetRef = useRef<{
     item: ClipboardItem;
     pointerY?: number;
@@ -173,6 +181,11 @@ export function useClipboardPreviewController(
   }, [lifecycle.phase, lifecycle.visible]);
 
   const handleWindowBlur = async () => {
+    if (keyboardPreviewResolvePendingRef.current) {
+      keyboardPreviewResolveTokenRef.current += 1;
+      keyboardPreviewResolvePendingRef.current = false;
+    }
+
     if (!previewSessionRef.current) return;
 
     const previewSessionGeneration = previewSessionGenerationRef.current;
@@ -216,6 +229,8 @@ export function useClipboardPreviewController(
    * 关闭预览窗口并清理本地预览会话。
    */
   const closePreview = (reason: string) => {
+    keyboardPreviewResolveTokenRef.current += 1;
+    keyboardPreviewResolvePendingRef.current = false;
     previewOpenRequestIdRef.current += 1;
     previewShownRef.current = null;
     cancelHoverPreview();
@@ -378,17 +393,46 @@ export function useClipboardPreviewController(
     event.preventDefault();
 
     if (!previewSettings.spaceEnabled) return;
-    if (event.repeat && previewSession?.trigger === "keyboard") return;
+    if (
+      event.repeat &&
+      (previewSessionRef.current?.trigger === "keyboard" ||
+        keyboardPreviewResolvePendingRef.current)
+    )
+      return;
 
     cancelHoverPreview();
     cancelHoverHide();
     cancelPreviewMoveFrame();
 
-    const activeItem = getActiveItem();
+    const resolveToken = keyboardPreviewResolveTokenRef.current + 1;
+    keyboardPreviewResolveTokenRef.current = resolveToken;
+    keyboardPreviewResolvePendingRef.current = true;
 
-    if (!activeItem) return;
-
-    void openPreviewForItem(activeItem, "keyboard");
+    /**
+     * 按键松开或会话切换会使本次恢复失效，旧回执不能重开预览或清除新请求。
+     */
+    const openResolvedItem = async () => {
+      try {
+        const activeItem = getActiveItem();
+        const resolvedItem = activeItem ?? (await resolveActiveItem());
+        if (
+          resolveToken !== keyboardPreviewResolveTokenRef.current ||
+          !windowLifecycleState.visible ||
+          !settingsState.clipboard.preview.spaceEnabled
+        )
+          return;
+        if (resolvedItem) await openPreviewForItem(resolvedItem, "keyboard");
+      } catch (error) {
+        if (resolveToken === keyboardPreviewResolveTokenRef.current) {
+          log.error("resolve keyboard preview failed", error);
+        }
+      } finally {
+        if (resolveToken === keyboardPreviewResolveTokenRef.current) {
+          keyboardPreviewResolvePendingRef.current = false;
+        }
+      }
+    };
+    void openResolvedItem();
   };
 
   /**
@@ -399,7 +443,11 @@ export function useClipboardPreviewController(
 
     event.preventDefault();
 
-    if (previewSession?.trigger !== "keyboard") return;
+    keyboardPreviewResolveTokenRef.current += 1;
+    keyboardPreviewResolvePendingRef.current = false;
+    cancelKeyboardPreviewFrame();
+
+    if (previewSessionRef.current?.trigger !== "keyboard") return;
 
     closePreview("spaceUp");
   };
@@ -447,7 +495,11 @@ export function useClipboardPreviewController(
   ) => {
     if (!windowLifecycleState.visible) return;
 
-    const anchor = resolvePreviewAnchor(item.id, pointerY);
+    const anchor = resolvePreviewAnchor(
+      item.id,
+      pointerY,
+      trigger === "keyboard",
+    );
     if (!anchor) return;
 
     const previousSession = previewSessionRef.current;
@@ -661,9 +713,14 @@ export function useClipboardPreviewController(
   function resolvePreviewAnchor(
     itemId: string,
     pointerY?: number,
+    allowFallback = false,
   ): PreviewAnchorRect | null {
     const rect = itemElementMapRef.current.get(itemId)?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      if (!allowFallback) return null;
+
+      return getFallbackPreviewAnchor(pointerY);
+    }
 
     return {
       height: rect.height,

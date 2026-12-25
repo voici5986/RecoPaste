@@ -66,6 +66,7 @@ export const useClipboardItems = (
   const loadingRangesRef = useRef<ClipboardItemsRange[]>([]);
   const failedRangesRef = useRef<ClipboardItemsRange[]>([]);
   const loadedInitialRef = useRef(false);
+  const pointIndexRef = useRef<number | null>(null);
   const viewRangeRef = useRef<ClipboardItemsRange>({
     end: PAGE_SIZE - 1,
     start: 0,
@@ -74,6 +75,7 @@ export const useClipboardItems = (
   const [items, setItems] = useState(() => new Map<number, ClipboardItem>());
   const [cacheValid, setCacheValid] = useState(false);
   const [total, setTotal] = useState(0);
+  const [totalFailed, setTotalFailed] = useState(false);
   const [totalValid, setTotalValid] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadedInitial, setLoadedInitial] = useState(false);
@@ -226,6 +228,7 @@ export const useClipboardItems = (
   const commitTotalValid = useCallback((nextTotalValid: boolean) => {
     totalValidRef.current = nextTotalValid;
     setTotalValid(nextTotalValid);
+    if (nextTotalValid) setTotalFailed(false);
   }, []);
 
   /**
@@ -245,7 +248,9 @@ export const useClipboardItems = (
             limit: 0,
             offset: 0,
           });
-          if (token !== requestTokenRef.current || page.total === null) {
+          if (token !== requestTokenRef.current) return null;
+          if (page.total === null) {
+            if (!totalValidRef.current) setTotalFailed(true);
             return null;
           }
 
@@ -254,7 +259,12 @@ export const useClipboardItems = (
           commitTotalValid(true);
 
           const nextItems = new Map(itemsRef.current);
-          trimCache(nextItems, viewRangeRef.current, nextTotal);
+          trimCache(
+            nextItems,
+            viewRangeRef.current,
+            nextTotal,
+            pointIndexRef.current,
+          );
           const nextLoadedIndices = new Set(loadedIndicesRef.current);
           for (const index of nextLoadedIndices) {
             if (index >= nextTotal || !nextItems.has(index)) {
@@ -268,6 +278,9 @@ export const useClipboardItems = (
 
           return nextTotal;
         } catch {
+          if (token === requestTokenRef.current && !totalValidRef.current) {
+            setTotalFailed(true);
+          }
           return null;
         } finally {
           totalRequestsRef.current.delete(token);
@@ -291,6 +304,7 @@ export const useClipboardItems = (
   }, []);
 
   const resetLoadingRanges = useCallback(() => {
+    setTotalFailed(false);
     loadingRangesRef.current = [];
     setLoadingRangeCount(0);
   }, []);
@@ -514,7 +528,12 @@ export const useClipboardItems = (
         }
         leading.forEach(cacheRow);
 
-        trimCache(nextItems, viewRangeRef.current, nextTotal);
+        trimCache(
+          nextItems,
+          viewRangeRef.current,
+          nextTotal,
+          pointIndexRef.current,
+        );
         for (const index of nextLoadedIndices) {
           if (!nextItems.has(index)) nextLoadedIndices.delete(index);
         }
@@ -652,6 +671,7 @@ export const useClipboardItems = (
   );
 
   const resetAndReload = useCallback(() => {
+    pointIndexRef.current = null;
     commitCacheValid(false);
     commitTotal(0);
     commitTotalValid(false);
@@ -782,6 +802,17 @@ export const useClipboardItems = (
     });
   }, [fetchRange, resetLoadingRanges]);
 
+  /**
+   * 点取仅额外保留最近的目标行，文件补全和刷新仍跟随实际视口。
+   */
+  const loadItemAt = useCallback(
+    (index: number) => {
+      pointIndexRef.current = index;
+      void fetchRange(index, index, { token: requestTokenRef.current });
+    },
+    [fetchRange],
+  );
+
   const loadRange = useCallback(
     (startIndex: number, endIndex: number) => {
       viewRangeRef.current = {
@@ -873,7 +904,12 @@ export const useClipboardItems = (
       }
 
       const nextTotal = Math.max(0, totalRef.current - 1);
-      trimCache(nextItems, viewRangeRef.current, nextTotal);
+      trimCache(
+        nextItems,
+        viewRangeRef.current,
+        nextTotal,
+        pointIndexRef.current,
+      );
       commitItems(nextItems);
       commitTotal(nextTotal);
       void fetchRange(
@@ -989,6 +1025,7 @@ export const useClipboardItems = (
     invalidateItems,
     invalidateTotal,
     loadedInitial,
+    loadItemAt,
     loading,
     loadingMore: loadingRangeCount > 0 && loadedInitial,
     loadRange,
@@ -1000,6 +1037,7 @@ export const useClipboardItems = (
     removeItemById,
     retryFailedRanges,
     total,
+    totalFailed,
     totalValid,
   };
 };
@@ -1125,6 +1163,7 @@ function trimCache(
   items: Map<number, ClipboardItem>,
   viewRange: ClipboardItemsRange,
   total: number,
+  pointIndex: number | null,
 ) {
   for (const index of items.keys()) {
     if (index >= total) items.delete(index);
@@ -1137,7 +1176,7 @@ function trimCache(
   const leadingPinnedEnd = getLeadingPinnedEnd(items);
 
   for (const [index] of items) {
-    if (index <= leadingPinnedEnd) continue;
+    if (index <= leadingPinnedEnd || index === pointIndex) continue;
     if (index < keepStart || index > keepEnd) items.delete(index);
   }
 }

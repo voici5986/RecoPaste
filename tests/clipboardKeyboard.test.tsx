@@ -112,3 +112,39 @@ test("面板从搜索框切到按钮后仍能接收键盘输入", async () => {
   expect(setClipboardWindowEditing).toHaveBeenCalledWith(true);
   expect(setClipboardWindowEditing).not.toHaveBeenCalledWith(false);
 });
+
+test("输入法组合输入期间不把 Enter 或方向键交给列表快捷键", () => {
+  const input = container.querySelector("input") as HTMLInputElement;
+  input.setAttribute("data-allow-global-keyboard", "true");
+  input.focus();
+
+  for (const key of ["Enter", "ArrowDown"]) {
+    const event = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+      key,
+    });
+    input.dispatchEvent(event);
+  }
+
+  expect(mocks.keyDown).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(input);
+});
+
+test("IME 兼容 keyCode 229 时不触发全局快捷键", () => {
+  const input = container.querySelector("input") as HTMLInputElement;
+  input.setAttribute("data-allow-global-keyboard", "true");
+  input.focus();
+
+  const event = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    key: "Enter",
+  });
+  Object.defineProperty(event, "keyCode", { configurable: true, value: 229 });
+  input.dispatchEvent(event);
+
+  expect(mocks.keyDown).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(input);
+});

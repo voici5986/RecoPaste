@@ -417,6 +417,55 @@ test("首屏不等待精确计数返回", async () => {
   expect(result.totalValid).toBe(true);
 });
 
+test.each(["异常", "空值"])(
+  "精确计数返回%s不阻塞分页，重新计数成功后清除失败",
+  async (failure) => {
+    list.mockResolvedValueOnce({ ...page(0, 60), total: null });
+    if (failure === "异常")
+      list.mockRejectedValueOnce(new Error("count failed"));
+    else list.mockResolvedValueOnce({ hasMore: true, list: [], total: null });
+    await act(async () => {
+      result.reloadCurrentRange(true);
+    });
+
+    expect(result.totalFailed).toBe(true);
+    expect(result.totalValid).toBe(false);
+    expect(result.hasFetchFailure).toBe(false);
+    expect(result.getItem(0)?.id).toBe("0");
+    await act(async () => {
+      result.loadRange(90, 100);
+    });
+    expect(result.totalFailed).toBe(false);
+    expect(result.totalValid).toBe(true);
+    expect(result.getItem(90)?.id).toBe("90");
+  },
+);
+
+test("查询切换清除计数失败并忽略迟到的旧计数空值", async () => {
+  const old = deferred<ClipboardItemPage>();
+  const current = deferred<ClipboardItemPage>();
+  list.mockImplementation(async (query) => {
+    if (!query.includeTotal) return { ...pageForQuery(query), total: null };
+    if (query.keyword === "failed") throw new Error("count failed");
+    return query.keyword === "old" ? old.promise : current.promise;
+  });
+  await render("failed");
+  expect(result.totalFailed).toBe(true);
+  await render("old");
+  expect(result.totalFailed).toBe(false);
+  await render("current");
+  await act(async () => {
+    old.resolve({ hasMore: true, list: [], total: null });
+  });
+  expect(result.totalFailed).toBe(false);
+  expect(result.totalValid).toBe(false);
+  await act(async () => {
+    current.resolve(page(0, 0));
+  });
+  expect(result.totalValid).toBe(true);
+  expect(result.totalFailed).toBe(false);
+});
+
 test("筛选切换同时取消旧分页与旧计数的读取信号", async () => {
   const original = list.mock.calls[0][0].signal;
   expect(original?.aborted).toBe(false);
@@ -985,6 +1034,67 @@ test("回滚到被旧请求覆盖的范围后，总数变化仍补齐可见缺�
   });
   expect(result.total).toBe(299);
   expect(result.getItem(60)?.id).toBe("61");
+});
+
+test("深页刷新期间新增记录时忽略旧响应并保留新范围", async () => {
+  const old = deferred<ClipboardItemPage>();
+  const previous = page(30, 90);
+  list.mockReturnValueOnce(old.promise);
+
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+
+  rows.unshift({ ...rows[0], id: "inserted" });
+  await act(async () => {
+    result.invalidateTotal();
+    result.loadRange(60, 70);
+  });
+
+  expect(result.getItem(60)?.id).toBe("59");
+  await act(async () => {
+    old.resolve(previous);
+  });
+
+  expect(result.getItem(60)?.id).toBe("59");
+});
+
+test("点加载索引零不会裁剪实际视口缓存", async () => {
+  rows = Array.from({ length: 700 }, (_, index) => {
+    return { id: String(index), isPinned: false } as ClipboardItem;
+  });
+
+  await render("deep");
+  await act(async () => {
+    result.loadRange(390, 509);
+  });
+  await act(async () => {
+    result.loadRange(450, 479);
+  });
+  expect(result.getItem(0)).toBeFalsy();
+  expect(result.getItem(450)?.id).toBe("450");
+
+  const point = deferred<ClipboardItemPage>();
+  list.mockReturnValueOnce(point.promise);
+  await act(async () => {
+    result.loadItemAt(0);
+    result.loadRange(451, 480);
+  });
+  await act(async () => {
+    point.resolve({ ...page(0), total: null });
+  });
+
+  expect(result.getItem(0)?.id).toBe("0");
+  expect(result.getItem(1)).toBeFalsy();
+  for (let index = 450; index <= 480; index += 1) {
+    expect(result.getItem(index)?.id).toBe(String(index));
+  }
+  list.mockClear();
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  expect(list.mock.calls[0][0]).toMatchObject({ limit: 120, offset: 420 });
+  expect(result.getItem(479)?.id).toBe("479");
 });
 
 test("跨页置顶在深页恢复与删除后保持完整", async () => {
