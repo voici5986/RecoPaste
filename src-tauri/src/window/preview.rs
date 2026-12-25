@@ -49,7 +49,7 @@ const PREVIEW_HIDE_DELAY_MS: u64 = 180;
 const PREVIEW_PREWARM_DELAY_MS: u64 = 250;
 const PREVIEW_DESTROY_RETRY_DELAY_MS: u64 = 600;
 
-static PREVIEW_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
+static PREVIEW_VISIBILITY_GATE: PreviewVisibilityGate = PreviewVisibilityGate::new();
 static PREVIEW_SESSION_ID: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 static PREVIEW_GEOMETRY_INVALIDATION_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -146,6 +146,91 @@ enum PreviewWindowCreation {
     Prewarm,
 }
 
+/// 查询开始就排定顺序，但只有真正提交的显示或关闭才会替换当前窗口及其退出计时器。
+struct PreviewVisibilityGate {
+    latest: AtomicU64,
+    active: AtomicU64,
+}
+
+impl PreviewVisibilityGate {
+    const fn new() -> Self {
+        Self {
+            latest: AtomicU64::new(0),
+            active: AtomicU64::new(0),
+        }
+    }
+
+    /// 推进最新请求编号，使尚未提交的旧查询失效。
+    fn begin_request(&self) -> u64 {
+        self.latest.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// 在首次轮询数据库查询之前登记显示请求，关闭和后续显示都可令它过期。
+    async fn resolve_show<T>(
+        &self,
+        lookup: impl std::future::Future<Output = Result<Option<T>>>,
+    ) -> Result<Option<(u64, T)>> {
+        let request_id = self.begin_request();
+        let item = lookup.await?;
+        Ok(item
+            .filter(|_| self.is_latest(request_id))
+            .map(|item| (request_id, item)))
+    }
+
+    fn is_latest(&self, request_id: u64) -> bool {
+        self.latest.load(Ordering::SeqCst) == request_id
+    }
+
+    fn is_active(&self, request_id: u64) -> bool {
+        self.active.load(Ordering::SeqCst) == request_id
+    }
+
+    /// 在窗口线程检查排队期间是否被更新请求替换，再准备并显示窗口。
+    fn show<T>(
+        &self,
+        request_id: u64,
+        prepare: impl FnOnce() -> Result<bool>,
+        show: impl FnOnce(bool) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if !self.is_latest(request_id) {
+            return Ok(None);
+        }
+        let was_visible = prepare()?;
+        if !self.is_latest(request_id) {
+            return Ok(None);
+        }
+        self.active.store(request_id, Ordering::SeqCst);
+        show(was_visible).map(Some)
+    }
+
+    /// 未完成的查询不能取消关闭，只有已提交的新显示或关闭能替换它。
+    fn close<T>(&self, request_id: u64, close: impl FnOnce() -> T) -> Option<T> {
+        if self.active.load(Ordering::SeqCst) > request_id {
+            return None;
+        }
+        self.active.store(request_id, Ordering::SeqCst);
+        Some(close())
+    }
+
+    fn hide_if_active<T>(&self, request_id: u64, hide: impl FnOnce() -> T) -> Option<T> {
+        self.is_active(request_id).then(hide)
+    }
+}
+
+/// Wry 在窗口线程内直接执行闭包，后台调用则等待结果，等待期间不持有预览锁。
+fn on_preview_thread<T: Send + 'static>(
+    app: &AppHandle,
+    apply: impl FnOnce(&AppHandle) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(apply(&handle));
+    })
+    .map_err(|error| anyhow::anyhow!(error))?;
+    receiver.recv().map_err(|error| anyhow::anyhow!(error))?
+}
+
 impl PreviewWindowCreation {
     fn hidden_reason(&self) -> &'static str {
         match self {
@@ -155,22 +240,23 @@ impl PreviewWindowCreation {
     }
 }
 
-/// 打开预览窗口或切换当前预览条目；版本时间戳由调用方从数据库读取。
+/// 打开预览窗口或切换当前预览条目；查询结果只在请求仍为最新且窗口可见时提交。
 pub async fn show_clipboard_preview(
     app: &AppHandle,
     item_id: String,
     anchor: PreviewAnchorRect,
-    item_updated_at: DateTime<Utc>,
+    lookup: impl std::future::Future<Output = Result<Option<DateTime<Utc>>>>,
 ) -> Result<Option<ClipboardPreviewState>> {
+    let Some((request_id, item_updated_at)) = PREVIEW_VISIBILITY_GATE.resolve_show(lookup).await?
+    else {
+        return Ok(None);
+    };
     validate_anchor(&anchor)?;
 
     if PREVIEW_SUPPRESSED.load(Ordering::SeqCst) || !is_clipboard_window_visible(app) {
-        close_clipboard_preview_now(app)?;
         return Ok(None);
     }
 
-    let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
-    let session_id = preview_session_id_for_show();
     let window = ensure_preview_window(app)?;
     let geometry_generation = PREVIEW_GEOMETRY_INVALIDATION_GENERATION.load(Ordering::SeqCst);
     let monitor = resolve_preview_monitor(app)?;
@@ -178,47 +264,52 @@ pub async fn show_clipboard_preview(
     let scale_factor = monitor.scale_factor();
     let clipboard_window = clipboard_window_rect(app);
     let layout = build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
-    let window_was_visible = window.is_visible().unwrap_or(false);
-
-    if window_was_visible {
-        if apply_preview_window_bounds(&window, &work_area)? {
-            raise_preview_window(&window)?;
+    on_preview_thread(app, move |app| {
+        if PREVIEW_SUPPRESSED.load(Ordering::SeqCst) || !is_clipboard_window_visible(app) {
+            return Ok(None);
         }
-    } else {
-        prepare_preview_window_for_show(&window, &work_area)?;
-    }
-    PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
+        PREVIEW_VISIBILITY_GATE.show(
+            request_id,
+            || {
+                let window_was_visible = window.is_visible().unwrap_or(false);
+                if window_was_visible {
+                    if apply_preview_window_bounds(&window, &work_area)? {
+                        raise_preview_window(&window)?;
+                    }
+                } else {
+                    prepare_preview_window_for_show(&window, &work_area)?;
+                }
+                PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
 
-    let state = ClipboardPreviewState {
-        request_id,
-        session_id,
-        item_id,
-        item_updated_at,
-        anchor,
-        scale_factor,
-        work_area: PreviewWorkArea {
-            x: work_area.position.x,
-            y: work_area.position.y,
-            width: work_area.size.width,
-            height: work_area.size.height,
-        },
-        layout,
-        clipboard_window,
-    };
+                Ok(window_was_visible)
+            },
+            |window_was_visible| {
+                let session_id = preview_session_id_for_show();
+                let state = ClipboardPreviewState {
+                    request_id,
+                    session_id,
+                    item_id,
+                    item_updated_at,
+                    anchor,
+                    scale_factor,
+                    work_area: PreviewWorkArea {
+                        x: work_area.position.x,
+                        y: work_area.position.y,
+                        width: work_area.size.width,
+                        height: work_area.size.height,
+                    },
+                    layout,
+                    clipboard_window,
+                };
 
-    if PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id {
-        return Ok(None);
-    }
-
-    if !commit_preview_state(Some(&window), Some(state.clone()), Some(request_id))? {
-        return Ok(None);
-    }
-
-    if !window_was_visible {
-        show_preview_window(app, &window)?;
-    }
-
-    Ok(Some(state))
+                commit_preview_state(Some(&window), Some(state.clone()), request_id)?;
+                if !window_was_visible {
+                    show_preview_window(app, &window)?;
+                }
+                Ok(state)
+            },
+        )
+    })
 }
 
 /// 只移动当前条目的预览锚点，不触碰窗口可见性或条目 payload 请求代次。
@@ -302,10 +393,12 @@ pub fn update_clipboard_preview_position(
         if refresh_geometry {
             PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
         }
-        return Ok(PREVIEW_REQUEST_ID.load(Ordering::SeqCst) == request_id);
+        return Ok(PREVIEW_VISIBILITY_GATE.is_active(request_id));
     }
 
-    let applied = commit_preview_state(Some(&window), Some(next_state), Some(request_id));
+    let applied = on_preview_thread(app, move |_| {
+        commit_preview_state(Some(&window), Some(next_state), request_id)
+    });
     if refresh_geometry && matches!(applied, Ok(true)) {
         PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
     }
@@ -314,33 +407,44 @@ pub fn update_clipboard_preview_position(
 
 /// 隐藏预览窗口并清空当前预览状态。
 pub fn close_clipboard_preview(app: &AppHandle) -> Result<()> {
-    let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Some(window) = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-        if !commit_preview_state(Some(&window), None, Some(request_id))? {
-            return Ok(());
-        }
-        schedule_preview_window_hide(app.clone(), window, request_id);
-    } else {
-        commit_preview_state(None, None, Some(request_id))?;
-    }
-
-    Ok(())
+    close_preview(app, false)
 }
 
 /// 立即隐藏预览窗口并清空状态；用于剪贴板窗口隐藏等不需要退出动画的路径。
 pub fn close_clipboard_preview_now(app: &AppHandle) -> Result<()> {
-    let request_id = PREVIEW_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
+    close_preview(app, true)
+}
 
-    if let Some(window) = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-        if !commit_preview_state(Some(&window), None, Some(request_id))? {
-            return Ok(());
-        }
-        hide_preview_window(app, &window)?;
-    } else {
-        commit_preview_state(None, None, Some(request_id))?;
+/// 关闭先取消在途查询，在窗口线程一次完成清空状态和隐藏或安排退出动画。
+fn close_preview(app: &AppHandle, immediate: bool) -> Result<()> {
+    let request_id = PREVIEW_VISIBILITY_GATE.begin_request();
+    on_preview_thread(app, move |app| {
+        PREVIEW_VISIBILITY_GATE
+            .close(request_id, || {
+                let window = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL);
+                let cleared = commit_preview_state(window.as_ref(), None, request_id);
+                finish_close(cleared, || {
+                    if let Some(window) = window {
+                        if immediate {
+                            hide_preview_window(app, &window)?;
+                        } else {
+                            schedule_preview_window_hide(app.clone(), window, request_id);
+                        }
+                    }
+                    Ok(())
+                })
+            })
+            .unwrap_or(Ok(()))
+    })
+}
+
+/// 广播失败时状态已清空，仍需隐藏原生窗口，并向调用方返回广播错误。
+fn finish_close(cleared: Result<bool>, hide: impl FnOnce() -> Result<()>) -> Result<()> {
+    if matches!(cleared, Ok(false)) {
+        return Ok(());
     }
-
-    Ok(())
+    hide()?;
+    cleared.map(|_| ())
 }
 
 /// 剪贴板窗口开始隐藏时压制后续过期 show 请求，并立即收起预览窗口。
@@ -502,26 +606,25 @@ fn build_clipboard_preview_window_inner(
     Ok(())
 }
 
-/// 原子提交预览状态并广播，避免旧 show/position 事件越过新状态。
+/// 所有提交均在窗口线程串行广播；状态锁只保护状态和鼠标命中区域的同步。
 fn commit_preview_state(
     window: Option<&WebviewWindow>,
     state: Option<ClipboardPreviewState>,
-    expected_request_id: Option<u64>,
+    expected_request_id: u64,
 ) -> Result<bool> {
     let mut guard = PREVIEW_STATE.lock().unwrap_or_else(|poisoned| {
         log::error!("preview state mutex poisoned on commit, recovering");
         poisoned.into_inner()
     });
 
-    if expected_request_id
-        .is_some_and(|request_id| PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id)
-    {
+    if !PREVIEW_VISIBILITY_GATE.is_active(expected_request_id) {
         return Ok(false);
     }
 
     *guard = state.clone();
     if let Some(window) = window {
         pointer::sync_layout(window.app_handle(), state.as_ref(), None);
+        drop(guard);
         window
             .emit(PREVIEW_UPDATED_EVENT, &state)
             .map_err(|error| anyhow::anyhow!(error))?;
@@ -619,14 +722,11 @@ fn schedule_preview_window_hide(app: AppHandle, window: WebviewWindow, request_i
         if shutdown.is_shutdown_requested() {
             return;
         }
-        if PREVIEW_REQUEST_ID.load(Ordering::SeqCst) != request_id {
-            return;
-        }
-        if get_clipboard_preview_state().ok().flatten().is_some() {
-            return;
-        }
-
-        if let Err(error) = hide_preview_window(&app, &window) {
+        if let Err(error) = on_preview_thread(&app, move |app| {
+            PREVIEW_VISIBILITY_GATE
+                .hide_if_active(request_id, || hide_preview_window(app, &window))
+                .unwrap_or(Ok(()))
+        }) {
             log::error!("hide preview window after exit animation failed: {error}");
         }
     });
@@ -683,7 +783,7 @@ fn prepare_preview_window_for_show(
 
 /// 平台 show 收口点；成功后推进生命周期到 `Visible`，使未触发的空闲销毁计时器过期。
 fn show_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    raise_preview_window(window)?;
+    set_preview_visibility(window, Some(true))?;
 
     lifecycle::on_shown(app, CLIPBOARD_PREVIEW_WINDOW_LABEL);
 
@@ -694,7 +794,7 @@ fn show_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
 /// 对已隐藏窗口的重复 hide（如剪贴板窗口隐藏时的压制路径）也会走到这里，
 /// 由生命周期管理器对重复进入 `HiddenWarm` 去重计时。
 fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    set_preview_visibility(window, false)?;
+    set_preview_visibility(window, Some(false))?;
 
     lifecycle::on_hidden(app, CLIPBOARD_PREVIEW_WINDOW_LABEL, "preview-hide");
 
@@ -702,17 +802,17 @@ fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
 }
 
 fn raise_preview_window(window: &WebviewWindow) -> Result<()> {
-    set_preview_visibility(window, true)
+    set_preview_visibility(window, None)
 }
 
 /// 直接以 NOACTIVATE 显示并置顶。tao 对已创建窗口调用 ShowWindow(SW_SHOW) 会打断搜索编辑。
-fn set_preview_visibility(window: &WebviewWindow, visible: bool) -> Result<()> {
+fn set_preview_visibility(window: &WebviewWindow, visible: Option<bool>) -> Result<()> {
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
     let hwnd = HWND(raw_hwnd.0);
-    let visibility = if visible {
-        SWP_SHOWWINDOW
-    } else {
-        SWP_HIDEWINDOW
+    let visibility = match visible {
+        Some(true) => SWP_SHOWWINDOW,
+        Some(false) => SWP_HIDEWINDOW,
+        None => Default::default(),
     };
 
     unsafe {
@@ -1014,6 +1114,122 @@ impl PreviewRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn close_before_delayed_show_prevents_preview_visibility() {
+        let gate = PreviewVisibilityGate::new();
+        let mut visible = false;
+        let completed = gate
+            .resolve_show(async {
+                gate.close(gate.begin_request(), || visible = false);
+                Ok(Some(()))
+            })
+            .await
+            .unwrap();
+        if let Some((request_id, ())) = completed {
+            gate.show(
+                request_id,
+                || Ok(false),
+                |_| {
+                    visible = true;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+        assert!(!visible, "the preview reopened after close during lookup");
+    }
+
+    #[tokio::test]
+    async fn new_show_survives_older_show_and_delayed_hide() {
+        let gate = PreviewVisibilityGate::new();
+        let close = gate.begin_request();
+        let mut visible = Some("previous");
+        gate.close(close, || visible = None);
+        let (old, _) = gate
+            .resolve_show(async { Ok(Some(())) })
+            .await
+            .unwrap()
+            .unwrap();
+        let (new, _) = gate
+            .resolve_show(async { Ok(Some(())) })
+            .await
+            .unwrap()
+            .unwrap();
+
+        gate.show(
+            new,
+            || Ok(false),
+            |_| {
+                visible = Some("new");
+                Ok(())
+            },
+        )
+        .unwrap();
+        gate.show(
+            old,
+            || Ok(false),
+            |_| {
+                visible = Some("old");
+                Ok(())
+            },
+        )
+        .unwrap();
+        gate.hide_if_active(close, || visible = None);
+
+        assert_eq!(visible, Some("new"));
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_lookup_preserves_delayed_hide() {
+        let gate = PreviewVisibilityGate::new();
+        let mut visible = true;
+        let close = gate.begin_request();
+        gate.close(close, || ());
+
+        assert!(gate
+            .resolve_show(async { Ok(None::<()>) })
+            .await
+            .unwrap()
+            .is_none());
+        assert!(gate
+            .resolve_show::<()>(async { Err(anyhow::anyhow!("lookup failed").into()) })
+            .await
+            .is_err());
+        gate.hide_if_active(close, || visible = false);
+
+        assert!(!visible);
+    }
+
+    #[test]
+    fn failed_window_preparation_preserves_delayed_hide() {
+        let gate = PreviewVisibilityGate::new();
+        let close = gate.begin_request();
+        gate.close(close, || ());
+        let mut visible = true;
+        let failed = gate.show(
+            gate.begin_request(),
+            || Err(anyhow::anyhow!("resize failed").into()),
+            |_| {
+                visible = true;
+                Ok(())
+            },
+        );
+        assert!(failed.is_err());
+        gate.hide_if_active(close, || visible = false);
+        assert!(!visible);
+    }
+
+    #[test]
+    fn failed_close_notification_still_hides_window() {
+        let mut visible = true;
+        let failed = finish_close(Err(anyhow::anyhow!("emit failed").into()), || {
+            visible = false;
+            Ok(())
+        });
+        assert!(failed.is_err());
+        assert!(!visible);
+    }
 
     fn sample_preview_state() -> ClipboardPreviewState {
         ClipboardPreviewState {

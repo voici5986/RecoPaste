@@ -173,12 +173,11 @@ pub async fn show_clipboard_preview(
     anchor: PreviewAnchorRect,
 ) -> Result<Option<ClipboardPreviewState>> {
     let _task = super::track_operation(&app, "show-clipboard-preview")?;
-    let pool = db.pool().await;
-    let Some(item_updated_at) = find_item_updated_at_by_id(&pool, &item_id).await? else {
-        return Ok(None);
+    let lookup = async {
+        let pool = db.pool().await;
+        find_item_updated_at_by_id(&pool, &item_id).await
     };
-
-    window::preview::show_clipboard_preview(&app, item_id, anchor, item_updated_at).await
+    window::preview::show_clipboard_preview(&app, item_id.clone(), anchor, lookup).await
 }
 
 /// 更新当前预览会话的锚点并核对屏幕几何，仅几何变化时调整窗口并置顶。
