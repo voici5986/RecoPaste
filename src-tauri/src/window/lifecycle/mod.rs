@@ -415,20 +415,33 @@ pub fn release_keepalive(app: &AppHandle, label: &str, owner: &str) {
 
 /// 返回所有登记窗口的生命周期调试快照。
 pub fn snapshot(app: &AppHandle) -> Vec<LifecycleSnapshot> {
-    let now = Instant::now();
     let Some(manager) = manager(app) else {
         return Vec::new();
     };
 
+    collect_snapshot(&manager, |label| {
+        let window = app.get_webview_window(label)?;
+        Some(window.is_visible().unwrap_or(false))
+    })
+}
+
+/// 原生窗口查询可能同步等待主线程，而主线程显示引导窗口时也要更新生命周期。
+/// 先在锁外查询所有窗口，再读状态。None 表示窗口不存在，Some(false) 表示已创建但隐藏。
+fn collect_snapshot(
+    manager: &WindowLifecycleManager,
+    mut window_visibility: impl FnMut(&str) -> Option<bool>,
+) -> Vec<LifecycleSnapshot> {
+    let windows: Vec<_> = descriptors()
+        .iter()
+        .map(|descriptor| (descriptor, window_visibility(descriptor.label)))
+        .collect();
+
+    let now = Instant::now();
     manager.with_states(|states| {
-        descriptors()
-            .iter()
-            .map(|descriptor| {
-                let window = app.get_webview_window(descriptor.label);
-                let visible = window
-                    .as_ref()
-                    .and_then(|window| window.is_visible().ok())
-                    .unwrap_or(false);
+        windows
+            .into_iter()
+            .map(|(descriptor, visibility)| {
+                let visible = visibility.unwrap_or(false);
                 let Some(state) = states.get_mut(descriptor.label) else {
                     return LifecycleSnapshot {
                         dirty_owner_count: 0,
@@ -437,7 +450,7 @@ pub fn snapshot(app: &AppHandle) -> Vec<LifecycleSnapshot> {
                         keepalive_count: 0,
                         label: descriptor.label.to_owned(),
                         last_active_ago_ms: 0,
-                        phase: if window.is_some() {
+                        phase: if visibility.is_some() {
                             LifecyclePhase::Created
                         } else {
                             LifecyclePhase::NotCreated
@@ -459,7 +472,7 @@ pub fn snapshot(app: &AppHandle) -> Vec<LifecycleSnapshot> {
                     last_active_ago_ms: now
                         .saturating_duration_since(state.last_active_at)
                         .as_millis(),
-                    phase: snapshot_phase(state, window.is_some()),
+                    phase: snapshot_phase(state, visibility.is_some()),
                     retain_policy: descriptor.retain_policy.as_str(),
                     visible,
                 }
@@ -710,6 +723,47 @@ fn idle_destroy_secs(app: &AppHandle) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_snapshot_allows_onboarding_to_be_shown_during_visibility_query() {
+        use super::super::{CLIPBOARD_WINDOW_LABEL, ONBOARDING_WINDOW_LABEL};
+
+        let manager = WindowLifecycleManager::new();
+        let snapshots = collect_snapshot(&manager, |label| {
+            // 用 try_lock 模拟响应可见性查询前必须完成的主线程 on_shown，避免回归时卡住测试。
+            let mut states = manager.states.try_lock().expect(
+                "window queries must not block the UI thread from updating lifecycle state",
+            );
+            match label {
+                CLIPBOARD_WINDOW_LABEL => {
+                    let mut state = RuntimeState::new();
+                    state.transition_phase(LifecyclePhase::Visible, Instant::now());
+                    states.insert(ONBOARDING_WINDOW_LABEL.to_owned(), state);
+                    Some(false)
+                }
+                ONBOARDING_WINDOW_LABEL => Some(true),
+                _ => None,
+            }
+        });
+
+        let onboarding = snapshots
+            .iter()
+            .find(|s| s.label == ONBOARDING_WINDOW_LABEL)
+            .unwrap();
+        assert_eq!(onboarding.phase, LifecyclePhase::Visible);
+        assert_eq!(onboarding.generation, 1);
+        assert!(onboarding.visible);
+        let clipboard = snapshots
+            .iter()
+            .find(|s| s.label == CLIPBOARD_WINDOW_LABEL)
+            .unwrap();
+        assert_eq!(clipboard.phase, LifecyclePhase::Created);
+        assert!(!clipboard.visible);
+        assert!(snapshots
+            .iter()
+            .filter(|s| s.label != CLIPBOARD_WINDOW_LABEL && s.label != ONBOARDING_WINDOW_LABEL)
+            .all(|s| s.phase == LifecyclePhase::NotCreated && !s.visible));
+    }
 
     #[test]
     fn preview_window_is_idle_destroyable_after_hidden_creation() {
