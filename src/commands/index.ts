@@ -153,6 +153,8 @@ export interface ClipboardPreviewPayload {
   /** 原始纯文本的 Unicode 码点数，已遮蔽或没有纯文本时不返回。 */
   textCharCount: number | null;
   imagePath: string | null;
+  /** 仅预览候选大图和尺寸未知的旧记录携带图片库文件名。 */
+  previewImageFile?: string;
   imageWidth: number | null;
   imageHeight: number | null;
   size: number | null;
@@ -844,6 +846,21 @@ export const getClipboardImagePath = async (
 
     return null;
   }
+};
+
+/**
+ * 读取独立预览用的 PNG 字节，保留二进制传输和本次预览的取消信号。
+ */
+export const getClipboardPreviewImage = (
+  fileName: string,
+  maxEdge: number,
+  signal: AbortSignal,
+) => {
+  return invokeRead<ArrayBuffer>(
+    TAURI_COMMAND.GET_CLIPBOARD_PREVIEW_IMAGE,
+    { fileName, maxEdge },
+    signal,
+  );
 };
 
 /**

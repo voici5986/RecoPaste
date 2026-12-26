@@ -1,6 +1,6 @@
 import { Empty } from "antd";
 import type { TFunction } from "i18next";
-import { type FC, memo, useMemo } from "react";
+import { type FC, memo, type RefCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 import type {
@@ -27,15 +27,20 @@ import {
   PREVIEW_TEXT_LINE_HEIGHT,
   PREVIEW_TEXT_VERTICAL_PADDING,
 } from "../constants";
+import type { PreviewMeasuredSize } from "../measurement";
 import type { TextPresentation } from "../textPresentation";
 import {
   buildTextPreviewRowIndex,
   buildTextPreviewRows,
   getTextPreviewRow,
 } from "../textRows";
+import PreviewImage from "./PreviewImage";
 
 export interface PreviewContentProps {
   payload: ClipboardPreviewPayload | null;
+  imageEdge?: number;
+  onImageSize?: (size: PreviewMeasuredSize) => void;
+  renderedBodyRef?: RefCallback<HTMLDivElement>;
   textMode: TextPreviewMode;
   onRenderFailure?: (reason: TextPreviewFallback) => void;
 }
@@ -59,7 +64,6 @@ interface TextRowProps {
 interface TextMeasureProps {
   maxPanelHeight: number;
   text: string;
-  textMode: TextPreviewMode;
 }
 
 interface FilePreviewRowProps {
@@ -152,7 +156,14 @@ export const PreviewHeader = memo(PreviewHeaderComponent);
  * 按 payload kind 分发到基础 viewer。
  */
 const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
-  const { payload, textMode, onRenderFailure } = props;
+  const {
+    payload,
+    textMode,
+    onRenderFailure,
+    imageEdge,
+    onImageSize,
+    renderedBodyRef,
+  } = props;
   const { t } = useTranslation("preview");
 
   if (!payload) {
@@ -166,7 +177,16 @@ const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
     );
   }
 
-  if (payload.kind === "image") return <ImageViewer payload={payload} />;
+  if (payload.kind === "image") {
+    return (
+      <PreviewImage
+        key={`${payload.imagePath}:${imageEdge}`}
+        maxEdge={imageEdge}
+        onImageSize={onImageSize}
+        payload={payload}
+      />
+    );
+  }
 
   if (payload.kind === "files") return <FilesViewer payload={payload} />;
 
@@ -174,6 +194,7 @@ const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
     <TextViewer
       onRenderFailure={onRenderFailure}
       payload={payload}
+      renderedBodyRef={renderedBodyRef}
       textMode={textMode}
     />
   );
@@ -185,7 +206,7 @@ export const PreviewContent = memo(PreviewContentComponent);
  * 文本预览与测量共用已确定的视图，只有原文建立虚拟行索引。
  */
 const TextViewer: FC<PreviewContentProps & PayloadViewerProps> = (props) => {
-  const { payload, textMode, onRenderFailure } = props;
+  const { payload, textMode, onRenderFailure, renderedBodyRef } = props;
   const { t } = useTranslation("preview");
   const text = payload.text ?? "";
   const rowIndex = useMemo(() => {
@@ -210,12 +231,14 @@ const TextViewer: FC<PreviewContentProps & PayloadViewerProps> = (props) => {
 
   if (textMode !== "plainText") {
     return (
-      <ScrollArea className="h-full min-h-0" contentClassName="px-4 py-2">
-        <RenderedTextPreview
-          format={textMode}
-          onRenderFailure={onRenderFailure}
-          text={text}
-        />
+      <ScrollArea className="h-full min-h-0">
+        <div className="px-4 py-2" ref={renderedBodyRef}>
+          <RenderedTextPreview
+            format={textMode}
+            onRenderFailure={onRenderFailure}
+            text={text}
+          />
+        </div>
       </ScrollArea>
     );
   }
@@ -266,22 +289,11 @@ const TextRow: FC<TextRowProps> = (props) => {
  * 复用可见行的排版。每行至少占一个行高，达到面板上限后无需测量剩余文本。
  */
 const TextMeasure: FC<TextMeasureProps> = (props) => {
-  const { maxPanelHeight, text, textMode } = props;
+  const { maxPanelHeight, text } = props;
   const bodyHeight = Math.max(
     1,
     maxPanelHeight - PREVIEW_PANEL_HEADER_HEIGHT - PREVIEW_PANEL_BORDER_TOTAL,
   );
-
-  if (textMode !== "plainText") {
-    return (
-      <div
-        className="overflow-hidden px-4 py-2"
-        style={{ maxHeight: bodyHeight }}
-      >
-        <RenderedTextPreview format={textMode} text={text} />
-      </div>
-    );
-  }
 
   const rowLimit = Math.max(
     1,
@@ -349,40 +361,6 @@ const TextModeControls: FC<TextModeControlsProps> = (props) => {
           </button>
         );
       })}
-    </div>
-  );
-};
-
-/**
- * 图片预览：使用原图路径渲染，缺失时降级为空状态。
- */
-const ImageViewer: FC<PayloadViewerProps> = (props) => {
-  const { payload } = props;
-  const { t } = useTranslation("preview");
-  const imageWidth = payload.imageWidth ?? void 0;
-  const imageHeight = payload.imageHeight ?? void 0;
-
-  if (!payload.imagePath || !payload.imageExists) {
-    return (
-      <div className="flex min-h-24 items-center justify-center">
-        <Empty
-          description={t("empty.imageMissing")}
-          image={Empty.PRESENTED_IMAGE_SIMPLE}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex h-full min-h-0 items-center justify-center p-4">
-      <AssetImage
-        alt={t("image.alt")}
-        className="h-auto max-h-full max-w-full object-contain"
-        draggable={false}
-        height={imageHeight}
-        src={payload.imagePath}
-        width={imageWidth}
-      />
     </div>
   );
 };

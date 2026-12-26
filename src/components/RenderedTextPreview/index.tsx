@@ -134,7 +134,7 @@ const RenderedTextPreview: FC<RenderedTextPreviewProps> = (props) => {
 };
 
 /**
- * 测量和可见预览共用正在处理的任务，重新挂载时优先复用最近成功的结果。
+ * 相同文本和格式共用正在处理的任务，重新挂载时优先复用最近成功的结果。
  */
 async function renderPreviewOnce(
   format: RenderedFormat,

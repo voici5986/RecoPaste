@@ -216,6 +216,30 @@ pub async fn get_clipboard_image_path(
         .await
 }
 
+/// 独立预览按物理像素取临时 PNG，空响应表示无需缩小。只接受图片库内的哈希名。
+#[tauri::command]
+pub async fn get_clipboard_preview_image(
+    app: AppHandle,
+    store: State<'_, ImageStore>,
+    file_name: String,
+    max_edge: u32,
+    read_id: Option<String>,
+) -> Result<tauri::ipc::Response> {
+    let _task = super::track_operation(&app, "get_clipboard_preview_image")?;
+    app.state::<crate::core::read_request::ReadRequests>()
+        .run(read_id, async {
+            let bytes = crate::clipboard::display_image::load(
+                &app.state::<AppSupervisor>(),
+                store.inner().clone(),
+                file_name,
+                max_edge,
+            )
+            .await?;
+            Ok(tauri::ipc::Response::new(bytes))
+        })
+        .await
+}
+
 /// 把 `clipboard_apps.icon_file`（形如 `<hash>.png`）解析为磁盘绝对路径，
 /// 供前端用 `convertFileSrc` 渲染。文件名复用图片同款防穿越校验。
 #[tauri::command]

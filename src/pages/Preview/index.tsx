@@ -42,8 +42,9 @@ import {
   resolveDynamicPanelRect,
   resolveEffectivePanelSize,
   resolveMeasurePanelStyle,
+  resolvePreviewImageEdge,
 } from "./layout";
-import { useMeasuredPanelSize } from "./measurement";
+import { type PreviewMeasuredSize, useMeasuredPanelSize } from "./measurement";
 import { usePreviewMotion } from "./motion";
 import {
   resolveTextPresentation,
@@ -80,6 +81,9 @@ const Preview: FC = () => {
   const [previewState, setPreviewState] =
     useState<ClipboardPreviewState | null>(null);
   const [payloadResetToken, setPayloadResetToken] = useState(0);
+  const [loadedImageSize, setLoadedImageSize] = useState<
+    (PreviewMeasuredSize & { key: string }) | null
+  >(null);
   const [manualView, setManualView] = useState<{
     key: string;
     selection: TextPreviewSelection;
@@ -103,6 +107,12 @@ const Preview: FC = () => {
   const viewKey = visibleState
     ? `${visibleState.sessionId}:${visibleState.itemId}:${visibleState.itemUpdatedAt}`
     : "";
+  const handleImageSize = useCallback(
+    (size: PreviewMeasuredSize) => {
+      setLoadedImageSize({ ...size, key: viewKey });
+    },
+    [viewKey],
+  );
   const currentView = manualView?.key === viewKey ? manualView : null;
   const selection = currentView?.selection ?? defaultTextMode;
   const requestedPresentation = useMemo(() => {
@@ -120,11 +130,21 @@ const Preview: FC = () => {
       : requestedPresentation;
   const textMode = presentation?.mode ?? "plainText";
 
+  const measureRenderedBody = textMode !== "plainText";
   const { ref: panelMeasureRef, size: measuredPanelSize } =
-    useMeasuredPanelSize(payload, visibleState?.layout.panelRect.width ?? 0);
+    useMeasuredPanelSize(
+      payload,
+      visibleState?.layout.panelRect.width ?? 0,
+      measureRenderedBody,
+    );
   const active = previewState !== null;
   const effectivePanelSize = visibleState
-    ? resolveEffectivePanelSize(visibleState.layout, measuredPanelSize, payload)
+    ? resolveEffectivePanelSize(
+        visibleState.layout,
+        measuredPanelSize,
+        payload,
+        loadedImageSize?.key === viewKey ? loadedImageSize : void 0,
+      )
     : measuredPanelSize;
   const panelRect = visibleState
     ? resolveDynamicPanelRect(visibleState.layout, {
@@ -290,28 +310,29 @@ const Preview: FC = () => {
         />
       </motion.svg>
 
-      <div
-        aria-hidden="true"
-        className="rounded-2 border-ant-border bg-ant-container pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-0 flex-col overflow-visible border shadow-lg"
-        ref={panelMeasureRef}
-        style={panelMeasureStyle}
-      >
-        <PreviewHeader {...headerProps} />
+      {!measureRenderedBody && (
+        <div
+          aria-hidden="true"
+          className="rounded-2 border-ant-border bg-ant-container pointer-events-none invisible absolute top-0 left-0 z-0 flex w-fit max-w-120 min-w-0 flex-col overflow-visible border shadow-lg"
+          ref={panelMeasureRef}
+          style={panelMeasureStyle}
+        >
+          <PreviewHeader {...headerProps} />
 
-        {payload?.kind === "text" && payload.text ? (
-          <PreviewTextMeasure
-            maxPanelHeight={layout.panelRect.height}
-            text={payload.text}
-            textMode={textMode}
-          />
-        ) : (
-          shouldRenderMeasuredContent(payload) && (
-            <div className="min-h-0">
-              <PreviewContent payload={payload} textMode={textMode} />
-            </div>
-          )
-        )}
-      </div>
+          {payload?.kind === "text" && payload.text ? (
+            <PreviewTextMeasure
+              maxPanelHeight={layout.panelRect.height}
+              text={payload.text}
+            />
+          ) : (
+            shouldRenderMeasuredContent(payload) && (
+              <div className="min-h-0">
+                <PreviewContent payload={payload} textMode={textMode} />
+              </div>
+            )
+          )}
+        </div>
+      )}
 
       <motion.div
         animate={active ? "open" : "closed"}
@@ -336,8 +357,15 @@ const Preview: FC = () => {
             })}
           >
             <PreviewContent
+              imageEdge={resolvePreviewImageEdge(
+                layout.panelRect,
+                payload,
+                visibleState.scaleFactor,
+              )}
+              onImageSize={handleImageSize}
               onRenderFailure={handleRenderFailure}
               payload={payload}
+              renderedBodyRef={measureRenderedBody ? panelMeasureRef : void 0}
               textMode={textMode}
             />
           </div>
@@ -358,6 +386,7 @@ function shouldRenderMeasuredContent(
 ) {
   if (!payload || payload.kind === "text") return true;
   if (payload.kind === "files") return payload.files.length === 0;
+  if (payload.previewImageFile) return false;
 
   return (
     payload.kind === "image" &&

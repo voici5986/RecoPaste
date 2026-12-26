@@ -26,6 +26,7 @@ export function resolveEffectivePanelSize(
   layout: ClipboardPreviewState["layout"],
   measuredSize: PreviewMeasuredSize,
   payload: ClipboardPreviewPayload | null,
+  loadedImageSize?: PreviewMeasuredSize,
 ): PreviewMeasuredSize {
   if (!payload) {
     return measuredSize;
@@ -43,12 +44,43 @@ export function resolveEffectivePanelSize(
     return measuredSize;
   }
 
-  const imageSize = resolveImagePanelSize(
-    layout,
-    payload.imageWidth,
-    payload.imageHeight,
-  );
-  return imageSize ?? measuredSize;
+  const size = storedImageSize(payload) ?? loadedImageSize;
+  if (size) return resolveImagePanelSize(layout, size);
+
+  // 未知尺寸的候选图在加载完成前占用最大面板，不挂载第二份图片。
+  return payload.previewImageFile ? layout.panelRect : measuredSize;
+}
+
+/**
+ * 旧记录可能只缺一个维度，不能把残留的单边尺寸与原图的自然尺寸混用。
+ */
+export function storedImageSize(payload: ClipboardPreviewPayload) {
+  const { imageWidth: width, imageHeight: height } = payload;
+  if (!width || !height || width <= 0 || height <= 0) return null;
+
+  return { height, width };
+}
+
+/**
+ * 用面板可用上限和 DPI 计算请求长边，避免图片加载后面板收缩改变请求 key。
+ */
+export function resolvePreviewImageEdge(
+  panel: PreviewMeasuredSize,
+  payload: ClipboardPreviewPayload | null,
+  scaleFactor: number,
+) {
+  if (!payload?.previewImageFile) return void 0;
+
+  const { width, height } = imageBounds({
+    height: panel.height,
+    width: resolvePanelWidth(panel.width),
+  });
+  const size = storedImageSize(payload);
+  const edge = size
+    ? Math.max(size.width, size.height) *
+      Math.min(width / size.width, height / size.height, 1)
+    : Math.max(width, height);
+  return Math.ceil(edge * scaleFactor);
 }
 
 /**
@@ -140,26 +172,15 @@ function rawDynamicPanelRect(
  */
 function resolveImagePanelSize(
   layout: ClipboardPreviewState["layout"],
-  imageWidth: number | null,
-  imageHeight: number | null,
-): PreviewMeasuredSize | null {
-  if (!imageWidth || !imageHeight || imageWidth <= 0 || imageHeight <= 0) {
-    return null;
-  }
-
+  size: PreviewMeasuredSize,
+): PreviewMeasuredSize {
+  const { width: imageWidth, height: imageHeight } = size;
   const maxPanelWidth = resolvePanelWidth(layout.panelRect.width);
   const maxPanelHeight = layout.panelRect.height;
-  const maxImageWidth = Math.max(
-    1,
-    maxPanelWidth - PREVIEW_PANEL_BORDER_TOTAL - PREVIEW_PANEL_IMAGE_PADDING_X,
-  );
-  const maxImageHeight = Math.max(
-    1,
-    maxPanelHeight -
-      PREVIEW_PANEL_BORDER_TOTAL -
-      PREVIEW_PANEL_HEADER_HEIGHT -
-      PREVIEW_PANEL_IMAGE_PADDING_Y,
-  );
+  const { width: maxImageWidth, height: maxImageHeight } = imageBounds({
+    height: maxPanelHeight,
+    width: maxPanelWidth,
+  });
   const scale = Math.min(
     1,
     maxImageWidth / imageWidth,
@@ -176,6 +197,25 @@ function resolveImagePanelSize(
       maxPanelHeight,
     ),
     width: maxPanelWidth,
+  };
+}
+
+/**
+ * 图片只占面板的内容区，去除标题、边框和内边距。
+ */
+function imageBounds(panel: PreviewMeasuredSize) {
+  return {
+    height: Math.max(
+      1,
+      panel.height -
+        PREVIEW_PANEL_BORDER_TOTAL -
+        PREVIEW_PANEL_HEADER_HEIGHT -
+        PREVIEW_PANEL_IMAGE_PADDING_Y,
+    ),
+    width: Math.max(
+      1,
+      panel.width - PREVIEW_PANEL_BORDER_TOTAL - PREVIEW_PANEL_IMAGE_PADDING_X,
+    ),
   };
 }
 

@@ -5,10 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ClipboardPreviewPayload } from "@/commands";
 import * as commands from "@/commands";
 import RenderedTextPreview from "@/components/RenderedTextPreview";
-import {
-  PreviewContent,
-  PreviewTextMeasure,
-} from "@/pages/Preview/components/PreviewContent";
+import { PreviewContent } from "@/pages/Preview/components/PreviewContent";
 import { MAX_RENDERED_PREVIEW_CHARS } from "@/utils/textPreviewMode";
 import * as textPreviewRenderer from "@/utils/textPreviewRenderer";
 
@@ -85,7 +82,11 @@ test("renders sanitized Markdown and opens only HTTP links through the system op
   expect(openExternalUrl).toHaveBeenCalledWith("https://example.com");
 });
 
-test("shares a Markdown render between measurement and visible preview", async () => {
+test("Markdown 只挂载一份可见正文，测量引用指向同一份内容", async () => {
+  const ref = { current: null as HTMLDivElement | null };
+  const measure = (node: HTMLDivElement | null) => {
+    ref.current = node;
+  };
   const renderMarkdownPreview = vi.spyOn(
     textPreviewRenderer,
     "renderMarkdownPreview",
@@ -112,14 +113,11 @@ test("shares a Markdown render between measurement and visible preview", async (
   try {
     await act(async () => {
       root.render(
-        <>
-          <PreviewTextMeasure
-            maxPanelHeight={600}
-            text={text}
-            textMode="markdown"
-          />
-          <PreviewContent payload={payload} textMode="markdown" />
-        </>,
+        <PreviewContent
+          payload={payload}
+          renderedBodyRef={measure}
+          textMode="markdown"
+        />,
       );
       await import("@/utils/textPreviewRenderer");
       await Promise.resolve();
@@ -127,7 +125,10 @@ test("shares a Markdown render between measurement and visible preview", async (
     });
 
     expect(renderMarkdownPreview).toHaveBeenCalledTimes(1);
-    expect(container.querySelectorAll("h1")).toHaveLength(2);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    expect(ref.current?.querySelector("h1")).toBe(
+      container.querySelector("h1"),
+    );
   } finally {
     renderMarkdownPreview.mockRestore();
   }

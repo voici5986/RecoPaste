@@ -1,4 +1,6 @@
 export const PREVIEW_CACHE_LIMIT = 16;
+export const PREVIEW_CACHE_TEXT_BYTES = 4 * 1024 * 1024;
+export const PREVIEW_CACHE_ITEM_TEXT_BYTES = 512 * 1024;
 export const PREVIEW_PANEL_GAP = 40;
 export const PREVIEW_PANEL_MARGIN = 32;
 export const PREVIEW_PANEL_MIN_HEIGHT = 96;

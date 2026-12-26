@@ -6,7 +6,11 @@ import {
   useState,
 } from "react";
 import type { ClipboardPreviewPayload } from "@/commands";
-import { PREVIEW_PANEL_FALLBACK_SIZE } from "./constants";
+import {
+  PREVIEW_PANEL_BORDER_TOTAL,
+  PREVIEW_PANEL_FALLBACK_SIZE,
+  PREVIEW_PANEL_HEADER_HEIGHT,
+} from "./constants";
 
 export interface PreviewMeasuredSize {
   height: number;
@@ -19,38 +23,45 @@ export interface MeasuredPanelSizeState {
 }
 
 /**
- * 监听隐藏测量层尺寸（包括字体替换和宽度变化引起的重排），并把内容自然尺寸同步给动态面板布局。
+ * 格式化文本直接观察滚动区内正文的自然高度，避免同时挂载两份 Markdown 或代码 DOM。
+ * 原文虚拟列表和空状态仍使用隐藏测量层。
  */
 export function useMeasuredPanelSize(
   payload: ClipboardPreviewPayload | null,
   width: number,
+  renderedBody = false,
 ): MeasuredPanelSizeState {
   const nodeRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<PreviewMeasuredSize>(
     PREVIEW_PANEL_FALLBACK_SIZE,
   );
 
-  const ref = useCallback((nextNode: HTMLDivElement | null) => {
-    nodeRef.current = nextNode;
-    if (!nextNode) return;
+  const ref = useCallback(
+    (nextNode: HTMLDivElement | null) => {
+      nodeRef.current = nextNode;
+      if (!nextNode) return;
 
-    const node = nextNode;
+      const node = nextNode;
 
-    const observer = new ResizeObserver(() => {
-      syncMeasuredPanelSize(node, setSize);
-    });
-    observer.observe(node);
+      const observer = new ResizeObserver(() => {
+        if (nodeRef.current === node)
+          syncMeasuredPanelSize(node, setSize, renderedBody);
+      });
+      observer.observe(node);
 
-    return () => {
-      nodeRef.current = null;
-      observer.disconnect();
-    };
-  }, []);
+      return () => {
+        nodeRef.current = null;
+        observer.disconnect();
+      };
+    },
+    [renderedBody],
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 内容和宽度提交后须在绘制前读取新布局。
   useLayoutEffect(() => {
-    if (nodeRef.current) syncMeasuredPanelSize(nodeRef.current, setSize);
-  }, [payload, width]);
+    if (nodeRef.current)
+      syncMeasuredPanelSize(nodeRef.current, setSize, renderedBody);
+  }, [payload, width, renderedBody]);
 
   return { ref, size };
 }
@@ -61,8 +72,18 @@ export function useMeasuredPanelSize(
 function syncMeasuredPanelSize(
   node: HTMLDivElement,
   setSize: React.Dispatch<React.SetStateAction<PreviewMeasuredSize>>,
+  renderedBody: boolean,
 ) {
-  const rect = node.getBoundingClientRect();
+  // 可见面板有缩放动画。offsetHeight 不受祖先 transform 影响。
+  const rect = renderedBody
+    ? {
+        height:
+          node.offsetHeight +
+          PREVIEW_PANEL_HEADER_HEIGHT +
+          PREVIEW_PANEL_BORDER_TOTAL,
+        width: node.offsetWidth + PREVIEW_PANEL_BORDER_TOTAL,
+      }
+    : node.getBoundingClientRect();
   const nextSize = {
     height: Math.ceil(rect.height),
     width: Math.ceil(rect.width),

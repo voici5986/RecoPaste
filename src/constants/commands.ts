@@ -19,6 +19,7 @@ export const TAURI_COMMAND = {
   FINISH_ONBOARDING: "finish_onboarding",
   GET_CLIPBOARD_IMAGE_PATH: "get_clipboard_image_path",
   GET_CLIPBOARD_ITEM: "get_clipboard_item",
+  GET_CLIPBOARD_PREVIEW_IMAGE: "get_clipboard_preview_image",
   GET_CLIPBOARD_PREVIEW_PAYLOAD: "get_clipboard_preview_payload",
   GET_CLIPBOARD_PREVIEW_STATE: "get_clipboard_preview_state",
   GET_CLIPBOARD_WINDOW_PINNED: "get_clipboard_window_pinned",

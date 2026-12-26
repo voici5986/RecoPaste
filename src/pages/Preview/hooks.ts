@@ -101,7 +101,12 @@ export function usePreviewPayload(
   useEffect(() => {
     if (!active || itemId === null || requestId === null) {
       setPayloadResult((current) => {
-        return current?.payload?.isSensitive ? null : current;
+        // 退出动画结束后 renderState 也会清空，释放未进入 LRU 的大正文。
+        return itemId === null ||
+          requestId === null ||
+          current?.payload?.isSensitive
+          ? null
+          : current;
       });
       return;
     }
@@ -127,6 +132,15 @@ export function usePreviewPayload(
       });
       return;
     }
+
+    setPayloadResult((current) => {
+      return current?.itemId === itemId &&
+        current.itemUpdatedAt === itemUpdatedAt &&
+        current.requestId === requestId &&
+        current.redactSecrets === redactSecrets
+        ? current
+        : null;
+    });
 
     async function loadPayload() {
       try {

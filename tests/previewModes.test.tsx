@@ -12,14 +12,23 @@ import { settingsState } from "@/stores/settings";
 import { MAX_AUTO_HIGHLIGHT_CHARS } from "@/utils/textPreviewLimits";
 import * as detection from "@/utils/textPreviewMode";
 import { MAX_RENDERED_PREVIEW_CHARS } from "@/utils/textPreviewMode";
+import { deferred } from "./deferred";
 
 const listeners = new Map<string, (event: { payload: unknown }) => void>();
 
 vi.mock("@/commands", () => {
   return {
+    getClipboardPreviewImage: vi.fn(),
     getClipboardPreviewPayload: vi.fn(),
     getClipboardPreviewState: vi.fn(),
     setClipboardPreviewPanelHeight: vi.fn(),
+  };
+});
+vi.mock("@tauri-apps/api/core", () => {
+  return {
+    convertFileSrc: (file: string) => {
+      return `http://asset.localhost/${file}`;
+    },
   };
 });
 vi.mock("@/hooks/useTauriListen", () => {
@@ -56,13 +65,6 @@ vi.mock("react-i18next", () => {
     },
   };
 });
-vi.mock("@/pages/Preview/measurement", () => {
-  return {
-    useMeasuredPanelSize: () => {
-      return { ref: null, size: { height: 160, width: 480 } };
-    },
-  };
-});
 vi.mock("@/components/VirtuosoScroller", () => {
   return {
     default: (props: { children: (options: object) => ReactNode }) => {
@@ -78,6 +80,26 @@ vi.mock("react-virtuoso", () => {
   };
 });
 
+// jsdom 不做排版，只替换浏览器尺寸通知，保留预览页实际的测量和高度上报。
+const resizeCallbacks = new Map<Element, () => void>();
+class PreviewResizeObserver {
+  constructor(private readonly resize: () => void) {}
+
+  observe(node: Element) {
+    resizeCallbacks.set(node, this.resize);
+  }
+
+  unobserve(node: Element) {
+    resizeCallbacks.delete(node);
+  }
+
+  disconnect() {
+    for (const [node, resize] of resizeCallbacks) {
+      if (resize === this.resize) resizeCallbacks.delete(node);
+    }
+  }
+}
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -85,7 +107,10 @@ let requestId = 0;
 
 beforeEach(async () => {
   listeners.clear();
+  vi.stubGlobal("ResizeObserver", PreviewResizeObserver);
+  vi.mocked(commands.setClipboardPreviewPanelHeight).mockClear();
   vi.mocked(commands.getClipboardPreviewPayload).mockReset();
+  vi.mocked(commands.getClipboardPreviewImage).mockReset();
   settingsState.clipboard.preview.textMode = "plainText";
   settingsState.clipboard.sensitive.redactSecrets = false;
   container = document.createElement("div");
@@ -101,6 +126,8 @@ afterEach(async () => {
     root.unmount();
   });
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  resizeCallbacks.clear();
 });
 
 /**
@@ -113,12 +140,13 @@ async function emitPreviewUpdated(payload: ClipboardPreviewState | null) {
 }
 
 /**
- * 使用真实预览页、文本模式控件、内容切换动画和渲染器，替换 IPC 与虚拟布局。
+ * 使用真实预览页、内容切换动画和渲染器，替换 IPC 与虚拟布局。
  */
 async function showText(
   text: string | null,
   subKind: ClipboardPreviewPayload["subKind"] = null,
   options: Partial<ClipboardPreviewPayload> = {},
+  panelHeight = 480,
 ) {
   requestId += 1;
   const id = options.id ?? String(requestId);
@@ -131,7 +159,7 @@ async function showText(
     itemUpdatedAt: updatedAt,
     layout: {
       overlayRect: { height: 800, left: 0, top: 0, width: 1200 },
-      panelRect: { height: 480, left: 340, top: 32, width: 480 },
+      panelRect: { height: panelHeight, left: 340, top: 32, width: 480 },
       placement: "right",
       sourceRect: anchor,
     },
@@ -162,6 +190,218 @@ async function showText(
 
   return state;
 }
+
+const imagePayload = {
+  imageExists: true,
+  imageHeight: 2160,
+  imagePath: "wide.png",
+  imageWidth: 3840,
+  kind: "image",
+  previewImageFile: "wide.png",
+} as const;
+
+test("普通预览立即使用原图，候选大图等待二进制结果，切图后释放临时 URL", async () => {
+  const create = vi
+    .spyOn(URL, "createObjectURL")
+    .mockReturnValue("blob:preview");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const request = vi.mocked(commands.getClipboardPreviewImage);
+  const { promise, resolve } = deferred<ArrayBuffer>();
+  request.mockReturnValueOnce(promise);
+  await showText(null, null, {
+    ...imagePayload,
+    imageHeight: 1080,
+    imagePath: "small.png",
+    imageWidth: 1920,
+    previewImageFile: void 0,
+  });
+  expect(request).not.toHaveBeenCalled();
+  expect(container.querySelector("img")?.src).toContain("small.png");
+  const wideState = await showText(null, null, imagePayload);
+  expect(container.querySelector("img")).toBeNull();
+  expect(request).toHaveBeenCalledWith(
+    "wide.png",
+    446,
+    expect.any(AbortSignal),
+  );
+  await act(async () => {
+    resolve(new ArrayBuffer(12));
+  });
+  expect(create).toHaveBeenCalledOnce();
+  expect(container.querySelector("img")?.src).toBe("blob:preview");
+  expect(container.querySelectorAll("img")).toHaveLength(1);
+  await emitPreviewUpdated({
+    ...wideState,
+    anchor: { ...wideState.anchor, top: 90 },
+  });
+  expect(request).toHaveBeenCalledOnce();
+  expect(revoke).not.toHaveBeenCalled();
+  await showText("# More");
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:preview");
+});
+
+test("切图或 DPI 改变时中止旧图，旧请求晚到不会覆盖新图，退出后临时 URL 被回收", async () => {
+  const create = vi
+    .spyOn(URL, "createObjectURL")
+    .mockReturnValue("blob:scaled");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const request = vi.mocked(commands.getClipboardPreviewImage);
+  const { promise, resolve } = deferred<ArrayBuffer>();
+  request
+    .mockReturnValueOnce(promise)
+    .mockResolvedValueOnce(new ArrayBuffer(8));
+  const state = await showText(null, null, imagePayload);
+  const signal = request.mock.calls[0][2];
+  await emitPreviewUpdated({ ...state, scaleFactor: 2 });
+  expect(signal.aborted).toBe(true);
+  expect(request.mock.calls[1][1]).toBe(892);
+  await act(async () => {
+    resolve(new ArrayBuffer(32));
+  });
+  expect(create).toHaveBeenCalledOnce();
+  expect(container.querySelector("img")?.src).toBe("blob:scaled");
+  await emitPreviewUpdated(null);
+  await act(async () => {
+    await new Promise((done) => {
+      window.setTimeout(done, 170);
+    });
+  });
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:scaled");
+  expect(container.querySelector("img")).toBeNull();
+});
+
+/**
+ * jsdom 不解码图片，用实际 img 节点触发浏览器的加载完成事件。
+ */
+async function loadPreviewImage(width: number, height: number) {
+  const image = container.querySelector("img") as HTMLImageElement;
+  Object.defineProperties(image, {
+    naturalHeight: { value: height },
+    naturalWidth: { value: width },
+  });
+  await act(async () => {
+    image.dispatchEvent(new Event("load"));
+  });
+  return image;
+}
+
+test("旧记录回退原图后按自然尺寸收缩面板，不重挂图片或重复请求", async () => {
+  const request = vi.mocked(commands.getClipboardPreviewImage);
+  request.mockResolvedValueOnce(new ArrayBuffer(0));
+  const legacy = {
+    ...imagePayload,
+    imageHeight: null,
+    imageWidth: null,
+  };
+  const state = await showText(null, null, legacy, 600);
+  const report = vi.mocked(commands.setClipboardPreviewPanelHeight);
+  expect(report).toHaveBeenLastCalledWith(
+    state.requestId,
+    state.sessionId,
+    600,
+  );
+  expect(request).toHaveBeenCalledWith(
+    "wide.png",
+    518,
+    expect.any(AbortSignal),
+  );
+  const image = await loadPreviewImage(120, 60);
+  expect(image.src).toContain("wide.png");
+  expect(report).toHaveBeenLastCalledWith(
+    state.requestId,
+    state.sessionId,
+    142,
+  );
+  expect(container.querySelectorAll("img")).toHaveLength(1);
+  expect(container.querySelector("img")).toBe(image);
+  expect(request).toHaveBeenCalledOnce();
+
+  request.mockResolvedValueOnce(new ArrayBuffer(0));
+  const next = await showText(null, null, {
+    ...legacy,
+    imageHeight: 20,
+    imageWidth: 0,
+  });
+  const nextImage = container.querySelector("img") as HTMLImageElement;
+  expect(nextImage).not.toBe(image);
+  expect(nextImage.hasAttribute("width")).toBe(false);
+  expect(nextImage.hasAttribute("height")).toBe(false);
+  expect(report).toHaveBeenLastCalledWith(next.requestId, next.sessionId, 480);
+  await loadPreviewImage(960, 120);
+  expect(report).toHaveBeenLastCalledWith(next.requestId, next.sessionId, 138);
+});
+
+test("旧记录收到临时 PNG 后按比例调整面板，保留同一张缩图直到切走", async () => {
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:legacy");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const request = vi.mocked(commands.getClipboardPreviewImage);
+  request.mockResolvedValueOnce(new ArrayBuffer(12));
+  const state = await showText(
+    null,
+    null,
+    {
+      ...imagePayload,
+      imageHeight: null,
+      imageWidth: null,
+    },
+    600,
+  );
+  const image = await loadPreviewImage(777, 437);
+  expect(commands.setClipboardPreviewPanelHeight).toHaveBeenLastCalledWith(
+    state.requestId,
+    state.sessionId,
+    333,
+  );
+  expect(container.querySelector("img")).toBe(image);
+  expect(container.querySelectorAll("img")).toHaveLength(1);
+  expect(request).toHaveBeenCalledOnce();
+  expect(revoke).not.toHaveBeenCalled();
+  await showText("# Next");
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:legacy");
+});
+
+test("生成预览失败时手动加载原图，文件缺失时不提供重试入口", async () => {
+  const request = vi.mocked(commands.getClipboardPreviewImage);
+  request.mockRejectedValueOnce(new Error("preview frame too large"));
+  await showText(null, null, {
+    ...imagePayload,
+    imageHeight: 1_000,
+    imageWidth: 20_000,
+  });
+  expect(container.textContent).toContain("empty.imageUnavailable");
+  expect(container.textContent).not.toContain("empty.imageMissing");
+  expect(container.querySelector("img")).toBeNull();
+  const button = container.querySelector("button");
+  expect(button?.textContent).toBe("image.showOriginal");
+  await act(async () => {
+    button?.click();
+  });
+  expect(container.querySelector("img")?.src).toContain("wide.png");
+  await showText(null, null, {
+    ...imagePayload,
+    imageExists: false,
+    previewImageFile: void 0,
+  });
+  expect(container.textContent).toContain("empty.imageMissing");
+  expect(container.querySelector("button")).toBeNull();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+test("临时 PNG 加载失败时立即回收 URL，切走后不会重复回收", async () => {
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:invalid");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.mocked(commands.getClipboardPreviewImage).mockResolvedValueOnce(
+    new ArrayBuffer(1),
+  );
+  await showText(null, null, imagePayload);
+  await act(async () => {
+    container.querySelector("img")?.dispatchEvent(new Event("error"));
+  });
+  expect(container.textContent).toContain("image.showOriginal");
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:invalid");
+  await showText("Next");
+  expect(revoke).toHaveBeenCalledOnce();
+});
 
 /**
  * 通过真实按钮切换视图，并验证同一时间只有当前按钮被选中。
@@ -217,6 +457,40 @@ test("从原文点击自动、代码、Markdown 和原文，切换条目后仅�
   );
 });
 
+test("可见 Markdown 正文变化后重新上报命中高度，切换条目时断开旧观察", async () => {
+  await act(async () => {
+    settingsState.clipboard.preview.textMode = "auto";
+  });
+  const { requestId, sessionId } = await showText("# 短文\n\n**正文**");
+  const body = container.querySelector("fieldset")?.parentElement;
+  if (!body) throw new Error("missing formatted preview body");
+  expect(body.closest('[aria-hidden="true"]')).toBeNull();
+  const resize = resizeCallbacks.get(body);
+  if (!resize) throw new Error("missing formatted preview observer");
+  const offsetHeight = vi.spyOn(body, "offsetHeight", "get");
+  const report = vi.mocked(commands.setClipboardPreviewPanelHeight);
+
+  for (const [height, panel] of [
+    [97, 147],
+    [2651, 480],
+    [124, 174],
+  ]) {
+    offsetHeight.mockReturnValue(height);
+    await act(async () => {
+      resize();
+    });
+    expect(report).toHaveBeenLastCalledWith(requestId, sessionId, panel);
+  }
+
+  await showText("一条普通文本");
+  expect(resizeCallbacks.has(body)).toBe(false);
+  report.mockClear();
+  await act(async () => {
+    resize();
+  });
+  expect(report).not.toHaveBeenCalled();
+});
+
 test("预览初始模式跟随偏好设置", async () => {
   await act(async () => {
     settingsState.clipboard.preview.textMode = "auto";
@@ -268,7 +542,7 @@ test.each([null, "html", "rtf"] as const)(
     const detect = vi.spyOn(detection, "detectTextPreviewMode");
     const source = "# 标题😀";
     const state = await showText(source, kind, { size: 199 });
-    expect(container.querySelectorAll("h1")).toHaveLength(2);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
     expect(container.querySelector("[aria-pressed=true]")?.ariaLabel).toBe(
       "textMode.auto",
     );
@@ -286,9 +560,9 @@ test.each([null, "html", "rtf"] as const)(
     expect(container.querySelector("[data-virtual]")?.textContent).toBe(source);
     expect(container.querySelector("h1")).toBeNull();
     await selectMode("code");
-    expect(container.querySelectorAll("pre code")).toHaveLength(2);
+    expect(container.querySelectorAll("pre code")).toHaveLength(1);
     await selectMode("markdown");
-    expect(container.querySelectorAll("h1")).toHaveLength(2);
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
     expect(detect).toHaveBeenCalledTimes(1);
     const code = "const start = 1;\nconst end = 2;";
     await showText(code, kind);

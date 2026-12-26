@@ -8,6 +8,7 @@ import {
   resolveDynamicPanelRect,
   resolveEffectivePanelSize,
   resolveMeasurePanelStyle,
+  resolvePreviewImageEdge,
 } from "@/pages/Preview/layout";
 import { buildTextPreviewRows } from "@/pages/Preview/textRows";
 
@@ -74,6 +75,27 @@ test("uses the measured empty state for empty text and unavailable images with s
       imageWidth: 32,
     }),
   ).toEqual({ height: 114, width: 480 });
+});
+
+test("独立图片预览按最终内容区和系统缩放请求长边，普通图和旧记录不重复解码", () => {
+  const panel = layout.panelRect;
+  const wide = {
+    ...payload,
+    imageExists: true,
+    imageHeight: 2160,
+    imageWidth: 3840,
+    previewImageFile: "wide.png",
+  };
+  expect(resolvePreviewImageEdge(panel, payload, 2)).toBe(void 0);
+  expect(resolvePreviewImageEdge(panel, wide, 1)).toBe(446);
+  expect(resolvePreviewImageEdge(panel, wide, 2.25)).toBe(1004);
+  const tall = { ...wide, imageHeight: 3840, imageWidth: 2160 };
+  expect(resolvePreviewImageEdge(panel, tall, 1.5)).toBe(777);
+  const unknown = { ...wide, imageHeight: null, imageWidth: null };
+  expect(
+    resolveEffectivePanelSize(layout, { height: 160, width: 320 }, unknown),
+  ).toBe(panel);
+  expect(resolvePreviewImageEdge(panel, unknown, 2)).toBe(1036);
 });
 
 test("keeps measured and visible panel widths identical", () => {

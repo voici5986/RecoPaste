@@ -78,6 +78,9 @@ pub struct ClipboardPreviewPayload {
     /// 未遮蔽纯文本的 Unicode 标量数，在空白可视化和截断之前计算。
     pub text_char_count: Option<usize>,
     pub image_path: Option<String>,
+    /// 只在预览需要按面板尺寸缩图时提供已校验的内容哈希文件名。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_image_file: Option<String>,
     pub image_width: Option<i64>,
     pub image_height: Option<i64>,
     pub size: Option<i64>,
@@ -266,6 +269,7 @@ pub(crate) async fn build_clipboard_preview_payload(
     let mut text_char_count = None;
     let redacted = item.kind == ClipboardKind::Text && item.is_sensitive && redact_sensitive;
     let mut image_path = None;
+    let mut preview_image_file = None;
     let mut image_exists = false;
     let mut files = Vec::new();
     let mut total_files = 0;
@@ -300,7 +304,23 @@ pub(crate) async fn build_clipboard_preview_payload(
         }
         ClipboardKind::Image => {
             let path = context.image_store.origin_path(&item.content)?;
-            image_exists = path.exists();
+            if let Ok(metadata) = path.metadata() {
+                image_exists = metadata.is_file();
+                let dimensions = item
+                    .width
+                    .zip(item.height)
+                    .and_then(|(w, h)| Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?)));
+                // 缺少尺寸的旧记录也由解码器核对文件头，避免先把未知大图交给 WebView。
+                if image_exists
+                    && dimensions.is_none_or(|(w, h)| {
+                        w == 0
+                            || h == 0
+                            || super::display_image::needs_thumbnail(w, h, metadata.len())
+                    })
+                {
+                    preview_image_file = Some(item.content);
+                }
+            }
             image_path = Some(path_to_string(&path, "image path")?);
         }
         ClipboardKind::Files => {
@@ -324,6 +344,7 @@ pub(crate) async fn build_clipboard_preview_payload(
         text_state,
         text_char_count,
         image_path,
+        preview_image_file,
         image_width: item.width,
         image_height: item.height,
         size: if redacted { None } else { item.size },
@@ -1157,6 +1178,63 @@ mod tests {
         let whitespace = preview_json(item, true).await;
         assert_eq!(whitespace["text"], "**");
         assert_eq!(whitespace["textState"], "redacted");
+    }
+
+    #[tokio::test]
+    async fn only_preview_candidates_report_an_original_name_using_actual_disk_size() {
+        let pool = crate::db::test_support::memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let context = ClipboardQueryContext {
+            supervisor: &AppSupervisor::new(),
+            image_store: &ImageStore::for_test(dir.path().to_owned()),
+            app_icon_store: None,
+            file_icon_store: &FileIconStore::for_test(dir.path().to_owned()),
+        };
+        let stored = context
+            .image_store
+            .store(&crate::clipboard::payload::ImagePayload {
+                bytes: vec![0; 32],
+                width: 1920,
+                height: 1080,
+            })
+            .unwrap();
+        let path = context.image_store.origin_path(&stored.file_name).unwrap();
+        for (width, height, bytes, candidate) in [
+            (Some(1920), Some(1080), 10_000_000, false),
+            (Some(1080), Some(1920), 10_000_001, true),
+            (Some(1081), Some(1920), 100, true),
+            (None, Some(1080), 100, true),
+            (Some(0), None, 100, true),
+        ] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(bytes)
+                .unwrap();
+            let mut item = text_item(&stored.file_name);
+            item.kind = ClipboardKind::Image;
+            item.width = width;
+            item.height = height;
+            item.size = Some(32);
+            let payload = build_clipboard_preview_payload(&pool, &context, item, false)
+                .await
+                .unwrap();
+            assert!(payload.image_exists);
+            assert_eq!(payload.image_path.as_deref(), path.to_str());
+            assert_eq!(payload.size, Some(32));
+            assert_eq!(
+                payload.preview_image_file.as_deref(),
+                candidate.then_some(stored.file_name.as_str())
+            );
+            assert_eq!(
+                serde_json::to_value(payload)
+                    .unwrap()
+                    .get("previewImageFile")
+                    .is_some(),
+                candidate
+            );
+        }
     }
 
     #[tokio::test]

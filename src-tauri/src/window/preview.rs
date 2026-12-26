@@ -1523,6 +1523,7 @@ mod tests {
             text_state: None,
             text_char_count: None,
             image_path: None,
+            preview_image_file: None,
             image_width: None,
             image_height: None,
             size: None,
