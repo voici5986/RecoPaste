@@ -42,6 +42,7 @@ vi.mock("@/commands", () => {
     listClipboardItems: vi.fn(),
     openClipboardItemLink: vi.fn(),
     pasteClipboardItem: vi.fn(),
+    prewarmClipboardPreview: vi.fn(async () => {}),
     reservePasteTarget: vi.fn(),
     revealClipboardItem: vi.fn(),
     saveClipboardImageToFile: vi.fn(),
@@ -131,6 +132,7 @@ vi.mock("@/pages/Clipboard/hooks/useClipboardPreviewController", () => {
     }) => {
       mocks.fallbackAnchor = options.getFallbackPreviewAnchor;
       return {
+        cancelWheelHover: noop,
         closeHoverPreviewForScroll: noop,
         closePreview: noop,
         handleItemPointerEnter: noop,
@@ -138,7 +140,9 @@ vi.mock("@/pages/Clipboard/hooks/useClipboardPreviewController", () => {
         handleItemPointerMove: noop,
         handleKeyboardPreviewMove: noop,
         handlePreviewAreaPointerLeave: noop,
+        handlePreviewItemMount: noop,
         handlePreviewSpaceDown: noop,
+        handlePreviewWheel: noop,
         previewSession: null,
       };
     },
@@ -216,8 +220,10 @@ beforeEach(async () => {
         showOriginalPreview: false,
       },
       display: { fileMaxCount: 10 },
+      preview: { hoverEnabled: false, spaceEnabled: false },
       sensitive: { redactSecrets: false },
       window: {
+        lightweightMode: true,
         scrollToTopOnOpen: false,
         selectCategoryOnOpen: WINDOW_OPEN_SELECTION_PRESERVE,
         selectGroupOnOpen: WINDOW_OPEN_SELECTION_PRESERVE,
@@ -1558,4 +1564,100 @@ test("Dormant 阶段不查询，显示后补拉一次", async () => {
   });
 
   expect(listClipboardItems).toHaveBeenCalledTimes(callsAfterDormant + 2);
+});
+
+test("性能模式合并隐藏期间的更新，连续复制不会延长 200ms 窗口，唤醒时立即补刷", async () => {
+  vi.useFakeTimers();
+  mocks.lifecycle.visible = false;
+  mocks.lifecycle.phase = "hiddenWarm";
+  await act(async () => {
+    settingsState.clipboard.window.lightweightMode = false;
+    root.render(createElement(List));
+  });
+  const updated = mocks.listeners.get(TAURI_EVENT.CLIPBOARD_UPDATED);
+  listClipboardItems.mockClear();
+  await act(async () => {
+    updated?.({ payload: { kind: "text" } });
+    await vi.advanceTimersByTimeAsync(150);
+    updated?.({ payload: { deduplicated: true, kind: "text" } });
+    await vi.advanceTimersByTimeAsync(49);
+  });
+  expect(listClipboardItems).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(listClipboardItems).toHaveBeenCalledTimes(2);
+  listClipboardItems.mockClear();
+  await act(async () => {
+    updated?.({ payload: { kind: "text" } });
+  });
+  expect(listClipboardItems).not.toHaveBeenCalled();
+  mocks.lifecycle.visible = true;
+  mocks.lifecycle.phase = "visible";
+  await act(async () => {
+    root.render(createElement(List));
+  });
+  expect(listClipboardItems).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(listClipboardItems).toHaveBeenCalledTimes(2);
+});
+
+test("轻量模式无变更休眠后重开复用列表，不发出列表和计数请求", async () => {
+  mocks.lifecycle.visible = false;
+  mocks.lifecycle.phase = "dormant";
+  await act(async () => {
+    root.render(createElement(List));
+  });
+  listClipboardItems.mockClear();
+  mocks.lifecycle.visible = true;
+  mocks.lifecycle.phase = "visible";
+  await act(async () => {
+    root.render(createElement(List));
+  });
+  expect(listClipboardItems).not.toHaveBeenCalled();
+  expect(clipboardStatsState.total).toBe(90);
+});
+
+test("休眠期间有更新时切到性能模式立即补刷，无需再复制或打开窗口", async () => {
+  mocks.lifecycle.visible = false;
+  mocks.lifecycle.phase = "dormant";
+  await act(async () => {
+    root.render(createElement(List));
+  });
+  listClipboardItems.mockClear();
+  await act(async () => {
+    mocks.listeners.get(TAURI_EVENT.CLIPBOARD_UPDATED)?.({
+      payload: { kind: "text" },
+    });
+  });
+  expect(listClipboardItems).not.toHaveBeenCalled();
+  mocks.lifecycle.phase = "hiddenWarm";
+  await act(async () => {
+    settingsState.clipboard.window.lightweightMode = false;
+    root.render(createElement(List));
+  });
+  expect(listClipboardItems).toHaveBeenCalledTimes(2);
+});
+test("性能模式在首屏就绪后预热，关闭全部预览入口时跳过", async () => {
+  vi.useFakeTimers();
+  vi.mocked(commands.prewarmClipboardPreview).mockClear();
+  await act(async () => {
+    settingsState.clipboard.window.lightweightMode = false;
+    root.render(createElement(List));
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60);
+  });
+  expect(commands.prewarmClipboardPreview).not.toHaveBeenCalled();
+  await act(async () => {
+    settingsState.clipboard.preview.spaceEnabled = true;
+    root.render(createElement(List));
+  });
+  expect(commands.prewarmClipboardPreview).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60);
+  });
+  expect(commands.prewarmClipboardPreview).toHaveBeenCalledTimes(1);
 });

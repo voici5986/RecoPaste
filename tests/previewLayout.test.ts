@@ -140,3 +140,71 @@ test("reserves both borders for scaled images and file rows", () => {
     }).height,
   ).toBe(106);
 });
+
+test.each([360, 600, 720])(
+  "长内容跟随面板上限 %i，短内容保留自然高度",
+  (height) => {
+    const current = { ...layout, panelRect: { ...layout.panelRect, height } };
+    expect(
+      resolveDynamicPanelRect(current, { height: 1400, width: 480 }).height,
+    ).toBe(height);
+    expect(
+      resolveDynamicPanelRect(current, { height: 164, width: 480 }).height,
+    ).toBe(164);
+    expect(
+      resolveEffectivePanelSize(
+        current,
+        { height: 100, width: 480 },
+        {
+          ...payload,
+          imageExists: true,
+          imageHeight: 2500,
+        },
+      ).height,
+    ).toBe(height);
+    const file = {
+      exists: true,
+      isDir: false,
+      isImage: false,
+      name: "x",
+      path: "x",
+      size: null,
+    };
+    expect(
+      resolveEffectivePanelSize(
+        current,
+        { height: 100, width: 480 },
+        {
+          ...payload,
+          files: Array(30).fill(file),
+          kind: "files",
+          totalFiles: 30,
+        },
+      ).height,
+    ).toBe(height);
+  },
+);
+
+test("局部窗口内重新测高时，四个方向仍按显示器边界避让", () => {
+  for (const placement of ["right", "left", "bottom", "top"] as const) {
+    for (const height of [96, 290, 600]) {
+      const screen = {
+        ...layout,
+        placement,
+        sourceRect: { height: 36, left: 900, top: 730, width: 245 },
+      };
+      const local = {
+        ...screen,
+        overlayRect: { ...screen.overlayRect, left: -280, top: -150 },
+        sourceRect: { ...screen.sourceRect, left: 620, top: 580 },
+      };
+      const size = { height, width: 480 };
+      const expected = resolveDynamicPanelRect(screen, size);
+      expect(resolveDynamicPanelRect(local, size)).toEqual({
+        ...expected,
+        left: expected.left - 280,
+        top: expected.top - 150,
+      });
+    }
+  }
+});

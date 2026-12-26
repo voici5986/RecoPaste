@@ -39,7 +39,6 @@ import {
 import { resolveConnector } from "./geometry";
 import { usePreviewPayload, usePreviewRenderState } from "./hooks";
 import {
-  rectStyle,
   resolveDynamicPanelRect,
   resolveEffectivePanelSize,
   resolveMeasurePanelStyle,
@@ -254,7 +253,6 @@ const Preview: FC = () => {
     presentation,
   };
   const { layout } = visibleState;
-  const svgStyle = rectStyle(layout.overlayRect);
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-transparent">
@@ -262,12 +260,12 @@ const Preview: FC = () => {
         animate={active ? "open" : "closed"}
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-10 overflow-visible"
+        height="100%"
         initial="closed"
         role="presentation"
-        style={svgStyle}
         transition={PREVIEW_PANEL_TRANSITION}
         variants={PREVIEW_CONNECTOR_VARIANTS}
-        viewBox={`0 0 ${layout.overlayRect.width} ${layout.overlayRect.height}`}
+        width="100%"
       >
         <motion.path
           className="stroke-ant-primary"
@@ -301,7 +299,11 @@ const Preview: FC = () => {
         <PreviewHeader {...headerProps} />
 
         {payload?.kind === "text" && payload.text ? (
-          <PreviewTextMeasure text={payload.text} textMode={textMode} />
+          <PreviewTextMeasure
+            maxPanelHeight={layout.panelRect.height}
+            text={payload.text}
+            textMode={textMode}
+          />
         ) : (
           shouldRenderMeasuredContent(payload) && (
             <div className="min-h-0">
@@ -313,7 +315,7 @@ const Preview: FC = () => {
 
       <motion.div
         animate={active ? "open" : "closed"}
-        className="rounded-2 border-ant-border bg-ant-container absolute z-5 flex max-h-120 max-w-120 min-w-0 flex-col overflow-hidden border shadow-lg"
+        className="rounded-2 border-ant-border bg-ant-container absolute z-5 flex max-w-120 min-w-0 flex-col overflow-hidden border shadow-lg"
         initial="closed"
         style={motionLayout.panelStyle}
         transition={PREVIEW_PANEL_TRANSITION}

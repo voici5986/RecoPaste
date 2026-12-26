@@ -12,6 +12,7 @@ export const HOVER_DELAY_MS: Record<PreviewHoverDelayMs, number> = {
   ms500: 500,
   ms1000: 1000,
 };
+export const REPEAT_HOVER_DELAY_MS = 100;
 export const HOVER_HIDE_BUFFER_MS = 240;
 
 export type PreviewTrigger = "keyboard" | "hover";

@@ -1,14 +1,18 @@
 //! Windows 窗口管理：剪贴板窗口默认不可聚焦，输入控件编辑期间临时恢复可聚焦。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
 
 use super::{get_window, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL};
 use crate::core::{AppError, Result};
+use crate::settings::SettingsStore;
 use crate::{keyboard, mouse};
+
+static CLIPBOARD_EDITING: AtomicBool = AtomicBool::new(false);
 
 static EDIT_FOREGROUND: Mutex<EditForeground> = Mutex::new(EditForeground {
     clipboard: 0,
@@ -163,17 +167,19 @@ fn show_clipboard_window(app_handle: &AppHandle, quick_paste: bool) -> Result<()
     let window = get_window(app_handle, CLIPBOARD_WINDOW_LABEL)?;
     let hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
     remember_pre_edit_foreground(HWND(hwnd.0));
-    if !quick_paste {
-        window
-            .set_focusable(false)
-            .map_err(|e| anyhow::anyhow!(e))?;
-    }
+    let wants_focus = quick_paste
+        || app_handle
+            .try_state::<SettingsStore>()
+            .is_some_and(|store| store.snapshot().clipboard.search.default_focus);
+    window
+        .set_focusable(wants_focus)
+        .map_err(|e| anyhow::anyhow!(e))?;
 
     window.show().map_err(|e| anyhow::anyhow!(e))?;
     window.unminimize().map_err(|e| anyhow::anyhow!(e))?;
 
-    if quick_paste {
-        set_clipboard_window_editing(app_handle, true)?;
+    if wants_focus {
+        activate_clipboard_editor(&window)?;
         mouse::enable_outside_click_hide(app_handle);
     } else {
         finish_clipboard_editing(app_handle, None, PasteSource::History)?;
@@ -182,20 +188,40 @@ fn show_clipboard_window(app_handle: &AppHandle, quick_paste: bool) -> Result<()
     Ok(())
 }
 
+/// 只有当前可见且仍持有前台的编辑窗口才能跳过重复激活。
+fn should_skip_editing_enable(editing: bool, visible: bool, foreground: bool) -> bool {
+    editing && visible && foreground
+}
+
 pub fn set_clipboard_window_editing(app_handle: &AppHandle, editing: bool) -> Result<()> {
     if !editing {
         return finish_clipboard_editing(app_handle, None, PasteSource::History);
     }
 
     let window = get_window(app_handle, CLIPBOARD_WINDOW_LABEL)?;
-    if !window.is_visible().unwrap_or(false) {
+    let visible = window.is_visible().unwrap_or(false);
+    if !visible {
         return Ok(());
     }
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
-    remember_pre_edit_foreground(HWND(raw_hwnd.0));
-    keyboard::disable_navigation_keys();
+    let hwnd = HWND(raw_hwnd.0);
+    if should_skip_editing_enable(
+        CLIPBOARD_EDITING.load(Ordering::Relaxed),
+        visible,
+        unsafe { GetForegroundWindow() } == hwnd,
+    ) {
+        return Ok(());
+    }
+    remember_pre_edit_foreground(hwnd);
     window.set_focusable(true).map_err(|e| anyhow::anyhow!(e))?;
+    activate_clipboard_editor(&window)
+}
+
+/// 外部粘贴目标和可聚焦状态已在显示或进入编辑时准备好。
+fn activate_clipboard_editor(window: &tauri::WebviewWindow) -> Result<()> {
+    keyboard::disable_navigation_keys();
     window.set_focus().map_err(|e| anyhow::anyhow!(e))?;
+    CLIPBOARD_EDITING.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -255,6 +281,7 @@ fn finish_clipboard_editing(
         return Err(paste_target_unavailable(app_handle));
     }
 
+    CLIPBOARD_EDITING.store(false, Ordering::Relaxed);
     // tao 更新窗口样式时可能再次调用 ShowWindow，归还焦点必须在样式更新之后。
     window
         .set_focusable(false)
@@ -284,6 +311,7 @@ pub fn hide_window(app_handle: &AppHandle, label: &str) -> Result<()> {
     let window = get_window(app_handle, label)?;
     window.hide().map_err(|e| anyhow::anyhow!(e))?;
     if label == CLIPBOARD_WINDOW_LABEL {
+        CLIPBOARD_EDITING.store(false, Ordering::Relaxed);
         PENDING_PASTE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -399,6 +427,14 @@ mod tests {
         assert!(PasteTarget::resolve(clipboard, clipboard, None).is_none());
         assert!(PasteTarget::resolve(clipboard, clipboard, Some(1)).is_none());
         assert!(PasteTarget::resolve(clipboard, hwnd(0), Some(3)).is_none());
+    }
+
+    #[test]
+    fn skips_only_visible_foreground_editing_window() {
+        assert!(should_skip_editing_enable(true, true, true));
+        assert!(!should_skip_editing_enable(false, true, true));
+        assert!(!should_skip_editing_enable(true, false, true));
+        assert!(!should_skip_editing_enable(true, true, false));
     }
 
     #[test]

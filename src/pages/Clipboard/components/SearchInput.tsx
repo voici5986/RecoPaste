@@ -3,7 +3,9 @@ import type { ChangeEvent, CompositionEvent, FC } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import KeyHint from "@/components/KeyHint";
 import { prepareClipboardWindowEditableFocus } from "@/hooks/useClipboardWindowEditableFocus";
+import { useWindowLifecycle } from "@/hooks/useWindowLifecycle";
 import { clipboardWindowState } from "@/stores/clipboardWindow";
+import { windowLifecycleState } from "@/stores/windowLifecycle";
 
 interface SearchInputProps extends Omit<InputProps, "prefix"> {
   blurToken?: number;
@@ -29,7 +31,10 @@ const SearchInput: FC<SearchInputProps> = (props) => {
     ...rest
   } = props;
 
+  const { visible } = useWindowLifecycle();
   const inputRef = useRef<InputRef>(null);
+  const cancelFocusRetryRef = useRef<(() => void) | null>(null);
+  const waitForVisibleRef = useRef(false);
   const composingRef = useRef(false);
   const focusRequestRef = useRef(0);
   const quickPastePendingRef = useRef(false);
@@ -43,6 +48,8 @@ const SearchInput: FC<SearchInputProps> = (props) => {
   }, []);
 
   const cancelQuickPasteHandoff = useCallback(() => {
+    cancelFocusRetryRef.current?.();
+    waitForVisibleRef.current = false;
     focusRequestRef.current += 1;
     quickPastePendingRef.current = false;
     clearQuickPasteTimer();
@@ -52,17 +59,49 @@ const SearchInput: FC<SearchInputProps> = (props) => {
    * 原生聚焦返回前可能已隐藏窗口、打开收藏或开始输入，此时不能重新选中搜索内容。
    */
   const focusSearch = useCallback(async () => {
-    if (!inputRef.current || clipboardWindowState.savedClipsOpen) return;
-
+    cancelFocusRetryRef.current?.();
     const requestId = ++focusRequestRef.current;
+    const input = inputRef.current?.input;
+    if (!input || clipboardWindowState.savedClipsOpen) return;
+
+    const canFocus = () => {
+      return (
+        requestId === focusRequestRef.current &&
+        !clipboardWindowState.savedClipsOpen &&
+        windowLifecycleState.visible &&
+        inputRef.current?.input === input &&
+        document.contains(input) &&
+        document.activeElement !== input
+      );
+    };
+
     await prepareClipboardWindowEditableFocus();
-    if (
-      requestId !== focusRequestRef.current ||
-      clipboardWindowState.savedClipsOpen
-    )
-      return;
+    if (!canFocus()) return;
     inputRef.current?.focus({ cursor: "all" });
+    if (document.hasFocus()) return;
+
+    const cancelRetry = () => {
+      window.removeEventListener("focus", retryFocus);
+      window.clearTimeout(timer);
+      cancelFocusRetryRef.current = null;
+    };
+    const retryFocus = () => {
+      cancelRetry();
+      if (canFocus()) inputRef.current?.focus({ cursor: "all" });
+    };
+    const timer = window.setTimeout(retryFocus, 300);
+    window.addEventListener("focus", retryFocus, { once: true });
+    cancelFocusRetryRef.current = cancelRetry;
   }, []);
+
+  const handleSearchShortcut = () => {
+    const input = inputRef.current?.input;
+    if (input && document.activeElement === input) {
+      input.select();
+      return;
+    }
+    void focusSearch();
+  };
 
   useLayoutEffect(() => {
     if (blurToken <= 0) return;
@@ -93,8 +132,17 @@ const SearchInput: FC<SearchInputProps> = (props) => {
       quickPastePendingRef.current = false;
       quickPasteTimerRef.current = null;
     }, 1500);
-    void focusSearch();
+    // 快捷粘贴事件可能先于窗口可见通知到达。
+    waitForVisibleRef.current = !windowLifecycleState.visible;
+    if (!waitForVisibleRef.current) void focusSearch();
   }, [clearQuickPasteTimer, focusSearch, quickPasteToken]);
+
+  useLayoutEffect(() => {
+    if (!visible || !waitForVisibleRef.current) return;
+
+    waitForVisibleRef.current = false;
+    if (quickPastePendingRef.current) void focusSearch();
+  }, [visible, focusSearch]);
 
   useEffect(() => {
     const handleQuickPasteKeyDown = (event: KeyboardEvent) => {
@@ -170,7 +218,7 @@ const SearchInput: FC<SearchInputProps> = (props) => {
         <KeyHint
           hintKey="F"
           iconName="i-lucide:search"
-          onKeyPress={focusSearch}
+          onKeyPress={handleSearchShortcut}
         />
       }
       ref={inputRef}

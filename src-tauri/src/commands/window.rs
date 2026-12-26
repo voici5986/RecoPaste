@@ -165,6 +165,13 @@ pub async fn is_clipboard_or_preview_foreground(app: AppHandle) -> bool {
     window::is_clipboard_or_preview_foreground(&app)
 }
 
+/// 列表首屏或首次悬停时按当前运行模式准备预览窗口。
+#[tauri::command]
+pub async fn prewarm_clipboard_preview(app: AppHandle, hover: bool) -> Result<()> {
+    let _task = super::track_operation(&app, "prewarm-clipboard-preview")?;
+    window::preview::prewarm_clipboard_preview(&app, hover)
+}
+
 #[tauri::command]
 pub async fn show_clipboard_preview(
     app: AppHandle,

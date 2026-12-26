@@ -33,7 +33,7 @@ interface FetchRangeOptions {
 /**
  * 剪贴板列表 range cache：Rust 仍是查询、排序、搜索和 payload 裁剪的唯一真相；
  * 前端只按 Virtuoso 的可视范围缓存少量已加载行，避免无限滚动后持有完整列表。
- * 缓存保留在前端内存中；paused 时延迟查询，并在恢复后重载当前范围。
+ * 休眠保留已提交的视口，恢复时只补刷变更或未完成的查询。
  */
 export const useClipboardItems = (
   query: ClipboardItemQuery,
@@ -46,6 +46,7 @@ export const useClipboardItems = (
   const pausedRef = useRef(paused);
   const pendingResetRef = useRef(false);
   const pendingRefreshRef = useRef(false);
+  const pendingRefreshTotalRef = useRef(false);
   pausedRef.current = paused;
 
   const requestTokenRef = useRef(0);
@@ -299,6 +300,7 @@ export const useClipboardItems = (
   }, []);
 
   const commitPendingRefresh = useCallback((pending: boolean) => {
+    if (!pending) pendingRefreshTotalRef.current = false;
     pendingRefreshRef.current = pending;
     setHasPendingRefresh(pending);
   }, []);
@@ -621,11 +623,12 @@ export const useClipboardItems = (
 
   const reload = useCallback(
     (refreshTotal = true) => {
+      const shouldRefreshTotal = refreshTotal || pendingRefreshTotalRef.current;
       commitCacheValid(false);
       loadedIndicesRef.current.clear();
       failedRangesRef.current = [];
       setHasFetchFailure(false);
-      if (refreshTotal) {
+      if (shouldRefreshTotal) {
         commitTotalValid(false);
       }
       if (pausedRef.current) {
@@ -654,7 +657,7 @@ export const useClipboardItems = (
 
       void fetchRange(0, PAGE_SIZE - 1, {
         force: true,
-        refreshTotal: refreshTotal || !totalValidRef.current,
+        refreshTotal: shouldRefreshTotal || !totalValidRef.current,
         replace: true,
         token,
       });
@@ -732,14 +735,14 @@ export const useClipboardItems = (
       failedRangesRef.current = [];
       setHasFetchFailure(false);
       if (pausedRef.current) {
+        pendingRefreshTotalRef.current ||= refreshTotal !== false;
         commitPendingRefresh(true);
-        commitCacheValid(false);
-        loadedIndicesRef.current.clear();
-        if (refreshTotal === true || !totalValidRef.current) {
-          commitTotalValid(false);
-        }
         return;
       }
+      const shouldRefreshTotal =
+        pendingRefreshTotalRef.current ||
+        refreshTotal === true ||
+        !totalValidRef.current;
       commitPendingRefresh(false);
 
       const token = advanceReadGeneration(
@@ -752,8 +755,6 @@ export const useClipboardItems = (
       resetLoadingRanges();
       commitCacheValid(false);
       loadedIndicesRef.current.clear();
-      const shouldRefreshTotal =
-        refreshTotal === true || !totalValidRef.current;
       if (shouldRefreshTotal) commitTotalValid(false);
 
       const { end, start } = viewRangeRef.current;
@@ -912,6 +913,10 @@ export const useClipboardItems = (
       );
       commitItems(nextItems);
       commitTotal(nextTotal);
+      if (pausedRef.current) {
+        commitPendingRefresh(true);
+        return;
+      }
       void fetchRange(
         viewRangeRef.current.start - PRELOAD_ROWS,
         viewRangeRef.current.end + PRELOAD_ROWS,
@@ -925,6 +930,7 @@ export const useClipboardItems = (
     [
       commitItems,
       commitCacheValid,
+      commitPendingRefresh,
       commitTotal,
       fetchRange,
       getItemIndexById,
@@ -984,6 +990,8 @@ export const useClipboardItems = (
 
   useEffect(() => {
     if (paused) {
+      const hadInflightRange = loadingRangesRef.current.length > 0;
+      const hadIncompleteTotal = !totalValidRef.current;
       advanceReadGeneration(
         requestTokenRef,
         readControllerRef,
@@ -992,10 +1000,14 @@ export const useClipboardItems = (
         fileRetryScheduledRef,
       );
       resetLoadingRanges();
-      commitCacheValid(false);
-      commitTotalValid(false);
-      loadedIndicesRef.current.clear();
-      if (!pendingResetRef.current) commitPendingRefresh(true);
+      // 精确计数可在范围已提交后独立等待，取消后同样需要补刷。
+      if (
+        !pendingResetRef.current &&
+        (hadInflightRange || hadIncompleteTotal)
+      ) {
+        pendingRefreshTotalRef.current ||= hadIncompleteTotal;
+        commitPendingRefresh(true);
+      }
       return;
     }
 
@@ -1005,13 +1017,8 @@ export const useClipboardItems = (
       commitPendingRefresh(true);
       return;
     }
-  }, [
-    commitCacheValid,
-    commitPendingRefresh,
-    commitTotalValid,
-    paused,
-    resetLoadingRanges,
-  ]);
+    if (!pendingRefreshRef.current) void refreshVisibleFiles();
+  }, [commitPendingRefresh, paused, refreshVisibleFiles, resetLoadingRanges]);
 
   return {
     cacheValid,

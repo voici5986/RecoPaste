@@ -9,6 +9,10 @@ import type { SavedClip } from "@/types/savedClip";
 import { MAX_RENDERED_PREVIEW_CHARS } from "@/utils/textPreviewMode";
 import { deferred } from "./deferred";
 
+vi.mock("@/stores/windowLifecycle", () => {
+  return { windowLifecycleState: { visible: true } };
+});
+
 const mocks = vi.hoisted(() => ({
   buttonClickCount: 0,
   buttonHandlerLabels: [] as string[],

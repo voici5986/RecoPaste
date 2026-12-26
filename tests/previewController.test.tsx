@@ -24,6 +24,7 @@ vi.mock("@/commands", () => {
   return {
     closeClipboardPreview: vi.fn(async () => {}),
     isClipboardOrPreviewForeground: vi.fn(async () => false),
+    prewarmClipboardPreview: vi.fn(async () => {}),
     showClipboardPreview: vi.fn(async () => ({})),
     updateClipboardPreviewPosition: vi.fn(async () => true),
   };
@@ -44,6 +45,7 @@ vi.mock("@/stores/settings", async () => {
           hoverEnabled: true,
           spaceEnabled: true,
         },
+        window: { idleDestroySeconds: 60, lightweightMode: true },
       },
     }),
   };
@@ -97,6 +99,7 @@ const showClipboardPreview = vi.mocked(commands.showClipboardPreview);
 const updateClipboardPreviewPosition = vi.mocked(
   commands.updateClipboardPreviewPosition,
 );
+const hoverSelect = vi.fn();
 let controller: ReturnType<typeof useClipboardPreviewController>;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -125,7 +128,7 @@ function Probe() {
       };
     },
     itemElementMapRef,
-    onHoverSelect: () => {},
+    onHoverSelect: hoverSelect,
     resolveActiveItem,
   });
 
@@ -312,6 +315,9 @@ test("show 抛错时关闭已提交的预览状态", async () => {
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  vi.mocked(commands.prewarmClipboardPreview).mockClear();
+  settingsState.clipboard.window.lightweightMode = true;
+  hoverSelect.mockClear();
   mocks.listeners.clear();
   mocks.lifecycle.visible = true;
   mocks.lifecycle.phase = "visible";
@@ -369,6 +375,7 @@ afterEach(async () => {
     root.unmount();
   });
 
+  Reflect.deleteProperty(document, "elementFromPoint");
   vi.clearAllTimers();
   vi.useRealTimers();
 });
@@ -1069,4 +1076,178 @@ test("Space 接管同条目的 hover 预览时只更新锚点，不重开窗口"
     itemId: item.id,
     trigger: "keyboard",
   });
+});
+
+function hoverEvent(x = 60, y = 120) {
+  return { clientX: x, clientY: y } as React.PointerEvent<HTMLDivElement>;
+}
+
+async function advanceHover(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+async function changeVisibility(visible: boolean) {
+  mocks.lifecycle.visible = visible;
+  mocks.lifecycle.phase = visible ? "visible" : "hiddenWarm";
+  windowLifecycleState.visible = visible;
+  await act(async () => {
+    root.render(createElement(Probe));
+  });
+}
+
+function mockPointerHit(element: Element | null) {
+  const hit = vi.fn((_x: number, _y: number) => {
+    return element;
+  });
+  Object.defineProperty(document, "elementFromPoint", {
+    configurable: true,
+    value: hit,
+  });
+  return hit;
+}
+
+test("悬停显示中直接切换，关闭后等待 100ms，主窗口隐藏后重新使用设置延迟", async () => {
+  await openHoverPreview();
+  await act(async () => {
+    controller.handleItemPointerEnter(secondItem, hoverEvent());
+  });
+  expect(showClipboardPreview).toHaveBeenCalledTimes(2);
+  act(() => {
+    controller.closePreview("escape");
+  });
+  controller.handleItemPointerEnter(item, hoverEvent());
+  await advanceHover(99);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(2);
+  await advanceHover(1);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(3);
+  await changeVisibility(false);
+  await changeVisibility(true);
+  controller.handleItemPointerEnter(item, hoverEvent());
+  await advanceHover(299);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(3);
+  await advanceHover(1);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(4);
+});
+
+test("首次悬停被抑制时，下次仍等待设置延迟", async () => {
+  showClipboardPreview.mockResolvedValueOnce(null);
+  controller.handleItemPointerEnter(item, hoverEvent());
+  await advanceHover(300);
+  controller.handleItemPointerEnter(secondItem, hoverEvent());
+  await advanceHover(299);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+  await advanceHover(1);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(2);
+});
+
+test("多页滚动时指针不动，停滚 100ms 后只预览最终命中的卡片", async () => {
+  await openHoverPreview();
+  const child = document.createElement("span");
+  itemElementMap.get(secondItem.id)?.append(child);
+  const hit = mockPointerHit(child);
+  act(() => {
+    controller.handlePreviewWheel(60, 120);
+    controller.closeHoverPreviewForScroll();
+  });
+  await advanceHover(75);
+  controller.closeHoverPreviewForScroll();
+  await advanceHover(99);
+  expect(hit).not.toHaveBeenCalled();
+  await advanceHover(1);
+  expect(hit).toHaveBeenCalledWith(60, 120);
+  expect(hoverSelect).toHaveBeenLastCalledWith(secondItem.id);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(2);
+  expect(showClipboardPreview).toHaveBeenLastCalledWith(
+    secondItem.id,
+    expect.objectContaining({ pointerY: 120 }),
+  );
+});
+
+test("首次滚轮悬停等待设定延迟，命中占位后在虚拟行挂载时重新定位", async () => {
+  const placeholder = document.createElement("div");
+  placeholder.dataset.clipboardPlaceholder = "";
+  const hit = mockPointerHit(placeholder);
+  controller.handlePreviewWheel(60, 120);
+  controller.closeHoverPreviewForScroll();
+  await advanceHover(299);
+  expect(hit).not.toHaveBeenCalled();
+  await advanceHover(500);
+  expect(hit).toHaveBeenCalledTimes(1);
+  expect(showClipboardPreview).not.toHaveBeenCalled();
+  hit.mockReturnValue(itemElement);
+  controller.handlePreviewItemMount();
+  controller.handlePreviewItemMount();
+  await advanceHover(1);
+  expect(hit).toHaveBeenCalledTimes(2);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+});
+
+test("停滚时指针移到间隙、离开列表、主窗口隐藏和程序滚动都不打开预览", async () => {
+  const hit = mockPointerHit(null);
+  controller.handlePreviewWheel(60, 120);
+  controller.handlePreviewAreaPointerMove(hoverEvent(88, 155));
+  await advanceHover(300);
+  expect(hit).toHaveBeenCalledWith(88, 155);
+  hit.mockReturnValue(itemElement);
+  controller.handlePreviewWheel(60, 120);
+  controller.handlePreviewAreaPointerLeave(hoverEvent(0, 0));
+  controller.closeHoverPreviewForScroll();
+  await advanceHover(400);
+  controller.handlePreviewWheel(60, 120);
+  await changeVisibility(false);
+  await changeVisibility(true);
+  await advanceHover(400);
+  expect(hit).toHaveBeenCalledTimes(1);
+  expect(showClipboardPreview).not.toHaveBeenCalled();
+});
+
+test("滚动换行立即更新键盘操作目标，按键取消等待中的预览", async () => {
+  controller.handleItemPointerEnter(item, hoverEvent());
+  controller.handlePreviewWheel(60, 120);
+  controller.closeHoverPreviewForScroll();
+  controller.handleItemPointerEnter(secondItem, hoverEvent());
+  expect(hoverSelect).toHaveBeenLastCalledWith(secondItem.id);
+  controller.cancelWheelHover();
+  await advanceHover(400);
+  expect(showClipboardPreview).not.toHaveBeenCalled();
+});
+
+test("Space 预览不受滚轮恢复影响，松开后首次悬停仍等待设定时间", async () => {
+  const hit = mockPointerHit(itemElement);
+  await act(async () => {
+    controller.handlePreviewSpaceDown(
+      new KeyboardEvent("keydown", { code: "Space", key: " " }),
+    );
+  });
+  controller.handlePreviewWheel(60, 120);
+  controller.closeHoverPreviewForScroll();
+  await advanceHover(400);
+  expect(hit).not.toHaveBeenCalled();
+  expect(controller.previewSession?.trigger).toBe("keyboard");
+  await act(async () => {
+    window.dispatchEvent(
+      new KeyboardEvent("keyup", { code: "Space", key: " " }),
+    );
+  });
+  expect(controller.previewSession).toBeNull();
+  controller.handleItemPointerEnter(secondItem, hoverEvent());
+  await advanceHover(299);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(1);
+  await advanceHover(1);
+  expect(showClipboardPreview).toHaveBeenCalledTimes(2);
+});
+
+test("轻量模式在首次悬停计时开始时预热，快速切换不重复请求", async () => {
+  controller.handleItemPointerEnter(item, hoverEvent());
+  controller.handleItemPointerEnter(secondItem, hoverEvent());
+  expect(commands.prewarmClipboardPreview).toHaveBeenCalledTimes(1);
+  expect(commands.prewarmClipboardPreview).toHaveBeenCalledWith(true);
+  expect(showClipboardPreview).not.toHaveBeenCalled();
+  await changeVisibility(false);
+  await changeVisibility(true);
+  settingsState.clipboard.window.lightweightMode = false;
+  controller.handleItemPointerEnter(item, hoverEvent());
+  expect(commands.prewarmClipboardPreview).toHaveBeenCalledTimes(1);
 });

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as commands from "@/commands";
 import { TAURI_EVENT } from "@/constants/events";
 import Header from "@/pages/Clipboard/components/Header";
+import { replaceSearchInputText } from "@/pages/Clipboard/components/SearchInput";
 import { clipboardViewState } from "@/stores/clipboardView";
 import { clipboardWindowState } from "@/stores/clipboardWindow";
 import { deferred } from "./deferred";
@@ -35,6 +36,9 @@ vi.mock("@/hooks/useTauriListen", () => {
       mocks.settled = settled;
     },
   };
+});
+vi.mock("@/stores/windowLifecycle", () => {
+  return { windowLifecycleState: mocks.lifecycle };
 });
 vi.mock("@/hooks/useWindowLifecycle", () => {
   return {
@@ -85,8 +89,16 @@ vi.mock("@/components/Dropdown", () => {
 });
 vi.mock("@/components/KeyHint", () => {
   return {
-    default: () => {
-      return null;
+    default: (props: { hintKey: string; onKeyPress: () => void }) => {
+      return (
+        <button
+          data-key={props.hintKey}
+          onClick={props.onKeyPress}
+          type="button"
+        >
+          Shortcut
+        </button>
+      );
     },
   };
 });
@@ -131,6 +143,8 @@ afterEach(async () => {
   await act(async () => {
     root.unmount();
   });
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   container.remove();
   clipboardWindowState.savedClipsOpen = false;
 });
@@ -197,4 +211,78 @@ test("手动输入已经接管了首字符时，延迟聚焦不能重新选中�
   expect(search?.value).toBe("r");
   expect(search?.selectionStart).toBe(1);
   expect(search?.selectionEnd).toBe(1);
+});
+
+/**
+ * 模拟原生窗口已激活但 WebView 尚未接受首次 DOM 聚焦。
+ */
+async function delayDocumentFocus() {
+  vi.useFakeTimers();
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const input = container.querySelector("input") as HTMLInputElement;
+  const focus = vi.spyOn(input, "focus").mockImplementationOnce(() => {});
+  await act(async () => {
+    mocks.open();
+  });
+  expect(focus).toHaveBeenCalledTimes(1);
+  input.value = "search";
+  return { focus, input };
+}
+
+test("窗口延迟获得焦点时仅补选一次搜索内容", async () => {
+  const { focus, input } = await delayDocumentFocus();
+  window.dispatchEvent(new Event("focus"));
+  expect(document.activeElement).toBe(input);
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(input.value.length);
+  input.blur();
+  vi.advanceTimersByTime(350);
+  window.dispatchEvent(new Event("focus"));
+  expect(focus).toHaveBeenCalledTimes(2);
+});
+
+test("补偿聚焦不会重选已接管输入的搜索框", async () => {
+  const { focus, input } = await delayDocumentFocus();
+  await act(async () => {
+    input.focus();
+  });
+  input.value = "new";
+  input.setSelectionRange(2, 2);
+  window.dispatchEvent(new Event("focus"));
+  expect(focus).toHaveBeenCalledTimes(2);
+  expect(input.selectionStart).toBe(2);
+  expect(input.selectionEnd).toBe(2);
+});
+
+test.each(["hidden", "pointerdown", "timeout"])(
+  "%s 后不响应迟到的窗口焦点",
+  async (reason) => {
+    const { focus, input } = await delayDocumentFocus();
+    if (reason === "hidden") mocks.lifecycle.visible = false;
+    if (reason === "pointerdown")
+      window.dispatchEvent(new Event("pointerdown"));
+    if (reason === "timeout") {
+      vi.advanceTimersByTime(300);
+      expect(focus).toHaveBeenCalledTimes(2);
+      input.blur();
+    }
+    window.dispatchEvent(new Event("focus"));
+    vi.advanceTimersByTime(350);
+    expect(focus).toHaveBeenCalledTimes(reason === "timeout" ? 2 : 1);
+  },
+);
+
+test("搜索框已聚焦时再次按搜索快捷键全选已有搜索词", async () => {
+  await renderHeader(true);
+  const input = container.querySelector("input");
+  if (!input) throw new Error("missing search field");
+  await act(async () => {
+    input.focus();
+    replaceSearchInputText(input, "search");
+  });
+  await act(async () => {
+    input.setSelectionRange(6, 6);
+    container.querySelector<HTMLButtonElement>('[data-key="F"]')?.click();
+  });
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 6]);
 });

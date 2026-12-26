@@ -3447,6 +3447,7 @@ fn emit_saved_clips_updated(app: &AppHandle) {
 }
 
 fn emit_settings_updated(app: &AppHandle, settings: &crate::settings::Settings) {
+    crate::window::lifecycle::reconcile_idle_policy(app, &settings.clipboard.window);
     if let Err(err) = app.emit(SETTINGS_UPDATED_EVENT, settings) {
         log::warn!("emit settings import update failed: {err}");
     }

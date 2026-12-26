@@ -5,6 +5,7 @@ import { useSnapshot } from "valtio";
 import type { PreviewAnchorRect } from "@/commands";
 import {
   isClipboardOrPreviewForeground,
+  prewarmClipboardPreview,
   showClipboardPreview,
   updateClipboardPreviewPosition,
 } from "@/commands";
@@ -25,6 +26,7 @@ import {
   isSpaceKey,
   type PreviewSession,
   type PreviewTrigger,
+  REPEAT_HOVER_DELAY_MS,
   type UseClipboardPreviewControllerOptions,
 } from "./previewController";
 
@@ -76,6 +78,10 @@ export function useClipboardPreviewController(
   const [previewSession, setPreviewSession] = useState<PreviewSession | null>(
     null,
   );
+  const lastWarmupRef = useRef<number | null>(null);
+  const hoverShownSinceOpenRef = useRef(false);
+  const wheelPointRef = useRef<{ x: number; y: number } | null>(null);
+  const wheelTimerRef = useRef<number | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
   const pointerInPanelRef = useRef(false);
@@ -90,7 +96,7 @@ export function useClipboardPreviewController(
   const keyboardPreviewResolvePendingRef = useRef(false);
   const keyboardPreviewResolveTokenRef = useRef(0);
   const previewMoveTargetRef = useRef<{
-    item: ClipboardItem;
+    itemId: string;
     pointerY?: number;
   } | null>(null);
   const keyboardPreviewFrameRef = useRef<number | null>(null);
@@ -125,8 +131,13 @@ export function useClipboardPreviewController(
   }, []);
 
   useEffect(() => {
-    if (!previewSettings.hoverEnabled && previewSession?.trigger === "hover") {
+    if (!previewSettings.hoverEnabled) {
+      clearHoverTimer(wheelTimerRef);
+      wheelPointRef.current = null;
       clearHoverTimer(hoverTimerRef);
+      pendingHoverTargetRef.current = null;
+    }
+    if (!previewSettings.hoverEnabled && previewSession?.trigger === "hover") {
       clearHoverTimer(hoverHideTimerRef);
       commitPreviewSession(null);
       closeClipboardPreviewSilently("hoverDisabled");
@@ -151,6 +162,8 @@ export function useClipboardPreviewController(
 
   useEffect(() => {
     return () => {
+      clearHoverTimer(wheelTimerRef);
+      wheelPointRef.current = null;
       clearHoverTimer(hoverTimerRef);
       clearHoverTimer(hoverHideTimerRef);
       pendingHoverTargetRef.current = null;
@@ -177,10 +190,13 @@ export function useClipboardPreviewController(
       return;
     }
 
+    lastWarmupRef.current = null;
+    hoverShownSinceOpenRef.current = false;
     closePreview(lifecycle.phase);
   }, [lifecycle.phase, lifecycle.visible]);
 
   const handleWindowBlur = async () => {
+    cancelWheelHover();
     if (keyboardPreviewResolvePendingRef.current) {
       keyboardPreviewResolveTokenRef.current += 1;
       keyboardPreviewResolvePendingRef.current = false;
@@ -233,6 +249,7 @@ export function useClipboardPreviewController(
     keyboardPreviewResolvePendingRef.current = false;
     previewOpenRequestIdRef.current += 1;
     previewShownRef.current = null;
+    cancelWheelHover();
     cancelHoverPreview();
     cancelHoverHide();
     cancelPreviewMoveFrame();
@@ -250,10 +267,15 @@ export function useClipboardPreviewController(
   ) => {
     if (!windowLifecycleState.visible) return;
 
+    // 选中态必须立即跟随进入的卡片，不能让 Enter 和 Delete 在等待预览时操作上一项。
+    onHoverSelect(item.id);
+    const wheel = wheelPointRef.current;
+    if (wheel && wheel.x === event.clientX && wheel.y === event.clientY) return;
+
+    cancelWheelHover();
     const pointerY = event.clientY;
 
     pointerInPanelRef.current = false;
-    onHoverSelect(item.id);
 
     if (previewSessionRef.current?.itemId !== item.id) {
       cancelPreviewMoveFrame();
@@ -280,10 +302,11 @@ export function useClipboardPreviewController(
     if (previewSessionRef.current?.trigger === "hover") {
       if (previewSessionRef.current.itemId === item.id) return;
 
-      void openPreviewForItem(item, "hover", pointerY);
+      void openPreviewForItem(item.id, "hover", pointerY);
       return;
     }
 
+    warmForHover();
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = null;
 
@@ -294,8 +317,8 @@ export function useClipboardPreviewController(
 
       if (!target || target.item.id !== item.id) return;
 
-      void openPreviewForItem(target.item, "hover", target.pointerY);
-    }, HOVER_DELAY_MS[previewSettings.hoverDelayMs]);
+      void openPreviewForItem(target.item.id, "hover", target.pointerY);
+    }, hoverDelay());
   };
 
   /**
@@ -317,7 +340,7 @@ export function useClipboardPreviewController(
     if (previewSessionRef.current.itemId !== item.id) return;
 
     previewMoveTargetRef.current = {
-      item,
+      itemId: item.id,
       pointerY,
     };
     requestPreviewMoveFrame();
@@ -349,6 +372,7 @@ export function useClipboardPreviewController(
       return;
     }
 
+    cancelWheelHover();
     scheduleHoverHide("hoverAreaLeave");
   };
 
@@ -366,6 +390,7 @@ export function useClipboardPreviewController(
       return;
     }
 
+    cancelWheelHover();
     scheduleHoverHide("documentPointerOut");
   };
 
@@ -377,6 +402,7 @@ export function useClipboardPreviewController(
    * 浏览器取消后续指针事件时关闭 hover preview，避免预览残留。
    */
   const handleDocumentPointerCancel = () => {
+    cancelWheelHover();
     scheduleHoverHide("documentPointerCancel");
   };
 
@@ -400,6 +426,7 @@ export function useClipboardPreviewController(
     )
       return;
 
+    cancelWheelHover();
     cancelHoverPreview();
     cancelHoverHide();
     cancelPreviewMoveFrame();
@@ -421,7 +448,7 @@ export function useClipboardPreviewController(
           !settingsState.clipboard.preview.spaceEnabled
         )
           return;
-        if (resolvedItem) await openPreviewForItem(resolvedItem, "keyboard");
+        if (resolvedItem) await openPreviewForItem(resolvedItem.id, "keyboard");
       } catch (error) {
         if (resolveToken === keyboardPreviewResolveTokenRef.current) {
           log.error("resolve keyboard preview failed", error);
@@ -474,36 +501,135 @@ export function useClipboardPreviewController(
   };
 
   /**
-   * 滚动列表时关闭 hover preview，保留 keyboard preview。
+   * 轻量模式只在出现悬停意图时预热；连续扫过卡片不重复发送建窗请求。
    */
-  const closeHoverPreviewForScroll = () => {
-    if (previewSession?.trigger === "hover") {
-      closePreview("scroll");
+  function warmForHover() {
+    const { lightweightMode, idleDestroySeconds } =
+      settingsState.clipboard.window;
+    if (!lightweightMode) return;
+    const now = performance.now();
+    if (
+      lastWarmupRef.current !== null &&
+      now - lastWarmupRef.current < idleDestroySeconds * 1000
+    )
       return;
+    lastWarmupRef.current = now;
+    void prewarmClipboardPreview(true);
+  }
+
+  function hoverDelay() {
+    return hoverShownSinceOpenRef.current
+      ? REPEAT_HOVER_DELAY_MS
+      : HOVER_DELAY_MS[settingsState.clipboard.preview.hoverDelayMs];
+  }
+
+  function cancelWheelHover() {
+    clearHoverTimer(wheelTimerRef);
+    wheelPointRef.current = null;
+  }
+
+  /**
+   * 仅滚轮发起的滚动恢复悬停，避免键盘导航和程序回顶抢走选中项。
+   */
+  function handlePreviewWheel(x: number, y: number) {
+    if (
+      !windowLifecycleState.visible ||
+      !settingsState.clipboard.preview.hoverEnabled ||
+      previewSessionRef.current?.trigger === "keyboard" ||
+      keyboardPreviewResolvePendingRef.current
+    )
+      return;
+    if (!previewSessionRef.current) warmForHover();
+    wheelPointRef.current = { x, y };
+    cancelHoverPreview();
+    scheduleWheelHitTest(hoverDelay());
+  }
+
+  /**
+   * 每次真实滚动重新计时。虚拟列表换页、补数据也会触发 rangeChanged，不能把它当成滚动。
+   */
+  function closeHoverPreviewForScroll() {
+    const point = wheelPointRef.current;
+    if (previewSessionRef.current?.trigger === "hover") {
+      closePreview("scroll");
+    } else {
+      cancelHoverPreview();
     }
 
-    cancelHoverPreview();
-  };
+    if (point) handlePreviewWheel(point.x, point.y);
+  }
+
+  /**
+   * 停滚后按当前 DOM 命中最上层卡片；占位行换成真实内容后由挂载回调再检查。
+   */
+  function scheduleWheelHitTest(delay: number) {
+    clearHoverTimer(wheelTimerRef);
+    wheelTimerRef.current = window.setTimeout(() => {
+      wheelTimerRef.current = null;
+      const point = wheelPointRef.current;
+      if (!point) return;
+      wheelPointRef.current = null;
+      if (
+        !windowLifecycleState.visible ||
+        !settingsState.clipboard.preview.hoverEnabled ||
+        previewSessionRef.current ||
+        keyboardPreviewResolvePendingRef.current
+      )
+        return;
+      const hit = document.elementFromPoint(point.x, point.y);
+      if (!hit) return;
+      if (hit.closest("[data-clipboard-placeholder]")) {
+        wheelPointRef.current = point;
+        return;
+      }
+      for (const [id, element] of itemElementMapRef.current) {
+        if (!element.contains(hit)) continue;
+        onHoverSelect(id);
+        void openPreviewForItem(id, "hover", point.y);
+        return;
+      }
+    }, delay);
+  }
+
+  /**
+   * 停滚期间指针可能移到卡片间隙，此时没有下一张卡片的 enter 事件。
+   */
+  function handlePreviewAreaPointerMove(
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) {
+    const point = wheelPointRef.current;
+    if (!point) return;
+    point.x = event.clientX;
+    point.y = event.clientY;
+  }
+
+  /**
+   * 等待本次虚拟列表提交完成后再命中，一批挂载只安排一次检查。
+   */
+  function handlePreviewItemMount() {
+    if (wheelPointRef.current && wheelTimerRef.current === null)
+      scheduleWheelHitTest(0);
+  }
 
   /**
    * 打开或重定向指定条目的预览 overlay。
    */
   const openPreviewForItem = async (
-    item: ClipboardItem,
+    itemId: string,
     trigger: PreviewTrigger,
     pointerY?: number,
   ) => {
     if (!windowLifecycleState.visible) return;
 
     const anchor = resolvePreviewAnchor(
-      item.id,
+      itemId,
       pointerY,
       trigger === "keyboard",
     );
     if (!anchor) return;
 
     const previousSession = previewSessionRef.current;
-    const sameItemSession = previousSession?.itemId === item.id;
+    const sameItemSession = previousSession?.itemId === itemId;
     let requestId = previewOpenRequestIdRef.current;
 
     if (!sameItemSession) {
@@ -513,10 +639,10 @@ export function useClipboardPreviewController(
       cancelPreviewMoveFrame();
     }
 
-    commitPreviewSession({ itemId: item.id, trigger });
+    commitPreviewSession({ itemId, trigger });
 
     if (sameItemSession) {
-      previewMoveTargetRef.current = { item, pointerY };
+      previewMoveTargetRef.current = { itemId, pointerY };
       requestPreviewMoveFrame();
       return;
     }
@@ -524,7 +650,7 @@ export function useClipboardPreviewController(
     try {
       if (!windowLifecycleState.visible) return;
 
-      const state = await showClipboardPreview(item.id, anchor);
+      const state = await showClipboardPreview(itemId, anchor);
 
       if (requestId !== previewOpenRequestIdRef.current) return;
       if (!state || !windowLifecycleState.visible) {
@@ -532,6 +658,8 @@ export function useClipboardPreviewController(
         return;
       }
 
+      if (previewSessionRef.current?.trigger === "hover")
+        hoverShownSinceOpenRef.current = true;
       previewShownRef.current = {
         itemId: state.itemId,
         requestId: state.requestId,
@@ -660,15 +788,15 @@ export function useClipboardPreviewController(
       const target = previewMoveTargetRef.current;
       if (!target) return;
       const shown = previewShownRef.current;
-      if (!shown || shown.itemId !== target.item.id) return;
-      if (previewSessionRef.current?.itemId !== target.item.id) {
+      if (!shown || shown.itemId !== target.itemId) return;
+      if (previewSessionRef.current?.itemId !== target.itemId) {
         previewMoveTargetRef.current = null;
         return;
       }
 
       previewMoveTargetRef.current = null;
 
-      void sendPreviewPositionUpdate(target.item, shown, target.pointerY);
+      void sendPreviewPositionUpdate(target.itemId, shown, target.pointerY);
     });
   }
 
@@ -676,22 +804,22 @@ export function useClipboardPreviewController(
    * 将当前位置发送给 Rust；失败只记录日志，不影响已显示的预览。
    */
   async function sendPreviewPositionUpdate(
-    item: ClipboardItem,
+    itemId: string,
     shown: ShownPreviewIdentity,
     pointerY?: number,
   ) {
     const session = previewSessionRef.current;
-    if (session?.itemId !== item.id) return;
+    if (session?.itemId !== itemId) return;
     if (previewShownRef.current !== shown) return;
 
-    const anchor = resolvePreviewAnchor(item.id, pointerY);
+    const anchor = resolvePreviewAnchor(itemId, pointerY);
     if (!anchor) return;
 
     previewMoveInFlightRef.current = true;
 
     try {
       const applied = await updateClipboardPreviewPosition(
-        item.id,
+        itemId,
         shown.requestId,
         shown.sessionId,
         anchor,
@@ -794,7 +922,7 @@ export function useClipboardPreviewController(
       target.frames >= KEYBOARD_PREVIEW_MAX_FRAMES
     ) {
       keyboardPreviewTargetRef.current = null;
-      void openPreviewForItem(target.item, "keyboard");
+      void openPreviewForItem(target.item.id, "keyboard");
       return;
     }
 
@@ -853,6 +981,7 @@ export function useClipboardPreviewController(
   }
 
   return {
+    cancelWheelHover,
     closeHoverPreviewForScroll,
     closePreview,
     handleItemPointerEnter,
@@ -860,7 +989,10 @@ export function useClipboardPreviewController(
     handleItemPointerMove,
     handleKeyboardPreviewMove,
     handlePreviewAreaPointerLeave,
+    handlePreviewAreaPointerMove,
+    handlePreviewItemMount,
     handlePreviewSpaceDown,
+    handlePreviewWheel,
     previewSession,
   };
 }

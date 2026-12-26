@@ -170,6 +170,7 @@ fn patch_touches_general_setting(patch: &serde_json::Value, field: &str) -> bool
 
 /// 广播最新设置快照给所有前端窗口。
 pub(crate) fn emit_settings_updated(app: &AppHandle, settings: &Settings) {
+    crate::window::lifecycle::reconcile_idle_policy(app, &settings.clipboard.window);
     if let Err(err) = app.emit(SETTINGS_UPDATED_EVENT, settings) {
         log::warn!("emit settings updated event failed: {err}");
     }

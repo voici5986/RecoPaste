@@ -309,6 +309,156 @@ test("paused 时不查询且恢复后只补查一次", async () => {
   expect(result.total).toBe(300);
 });
 
+test("休眠保留已加载视口和总数，恢复后重复报告视口不查询", async () => {
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+  const row = result.getItem(65);
+  expect(row?.id).toBe("65");
+  list.mockClear();
+
+  await render("", true);
+  expect(result.cacheValid).toBe(true);
+  expect(result.totalValid).toBe(true);
+  expect(result.hasPendingRefresh).toBe(false);
+  await render();
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+  expect(result.getItem(65)).toBe(row);
+  expect(list).not.toHaveBeenCalled();
+});
+
+test("休眠取消文件详情后恢复补全，不重查列表或覆盖备注", async () => {
+  const stale = deferred<ClipboardFileDetails[]>();
+  files
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce([resolvedFile("a")]);
+  rows[0] = fileRow("a");
+  await render("files");
+  list.mockClear();
+  await render("files", true);
+  await act(async () => {
+    result.patchItemById("a", { note: "edited" });
+    stale.resolve([]);
+  });
+  await render("files");
+  expect(result.getItem(0)?.note).toBe("edited");
+  expect(result.getItem(0)?.fileEntries?.[0].exists).toBe(true);
+  expect(list).not.toHaveBeenCalled();
+});
+
+test("休眠时删除缓存行后恢复补齐视口，复用已修正总数", async () => {
+  await render("", true);
+  list.mockClear();
+  rows.shift();
+  await act(async () => {
+    result.removeItemById("0");
+  });
+  expect(result.hasPendingRefresh).toBe(true);
+  expect(list).not.toHaveBeenCalled();
+  await render();
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  expect(result.total).toBe(299);
+  expect(result.getItem(29)?.id).toBe("30");
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+test("休眠取消在途视口，恢复补齐并忽略旧响应", async () => {
+  const stale = deferred<ClipboardItemPage>();
+  list.mockReturnValueOnce(stale.promise);
+  await act(async () => {
+    result.loadRange(90, 95);
+  });
+  const signal = list.mock.calls[list.mock.calls.length - 1]?.[0].signal;
+  await render("", true);
+  expect(signal?.aborted).toBe(true);
+  expect(result.hasPendingRefresh).toBe(true);
+  expect(result.fetching).toBe(false);
+  expect(result.getItem(0)?.id).toBe("0");
+  list.mockClear();
+  await render();
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  await act(async () => {
+    stale.resolve(page(0, 90));
+  });
+  expect(result.getItem(90)?.id).toBe("90");
+  expect(result.hasPendingRefresh).toBe(false);
+  expect(list).not.toHaveBeenCalledWith(
+    expect.objectContaining({ includeTotal: true }),
+  );
+});
+
+test("休眠时单独在途的精确计数取消后补查", async () => {
+  const stale = deferred<ClipboardItemPage>();
+  list
+    .mockResolvedValueOnce({ ...page(), total: null })
+    .mockReturnValueOnce(stale.promise);
+  await act(async () => {
+    result.reloadCurrentRange(true);
+  });
+  expect(result.fetching).toBe(false);
+  expect(result.totalValid).toBe(false);
+  await render("", true);
+  expect(result.hasPendingRefresh).toBe(true);
+  await render();
+  await act(async () => {
+    result.reloadCurrentRange(false);
+  });
+  await act(async () => {
+    stale.resolve({ ...page(), total: 999 });
+  });
+  expect(result.totalValid).toBe(true);
+  expect(result.total).toBe(300);
+});
+
+test("休眠时的去重不覆盖计数需求，补刷后不重复计数", async () => {
+  await render("", true);
+  list.mockClear();
+  await act(async () => {
+    result.reloadCurrentRange(true);
+    result.reloadCurrentRange(false);
+  });
+  expect(result.cacheValid).toBe(true);
+  expect(result.totalValid).toBe(true);
+  expect(result.hasPendingRefresh).toBe(true);
+  expect(list).not.toHaveBeenCalled();
+  rows.pop();
+  await render();
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  expect(result.total).toBe(299);
+  expect(list).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  expect(list).toHaveBeenCalledTimes(3);
+});
+
+test("休眠切换筛选清空旧行，恢复后从新筛选首页查询", async () => {
+  list.mockClear();
+  await render("", true);
+  await render("new", true);
+  expect(result.getItem(0)).toBeNull();
+  expect(result.queryReady).toBe(false);
+  await render("new");
+  expect(result.hasPendingRefresh).toBe(true);
+  expect(list).not.toHaveBeenCalled();
+  await act(async () => {
+    result.reloadCurrentRange();
+  });
+  expect(list).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({ keyword: "new", offset: 0 }),
+  );
+  expect(result.queryReady).toBe(true);
+});
+
 test("当前范围刷新完成前保留缓存，成功后替换为最新内容", async () => {
   const latest = deferred<ClipboardItemPage>();
   rows[0] = { ...rows[0], id: "latest" };

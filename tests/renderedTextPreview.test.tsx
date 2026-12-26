@@ -113,7 +113,11 @@ test("shares a Markdown render between measurement and visible preview", async (
     await act(async () => {
       root.render(
         <>
-          <PreviewTextMeasure text={text} textMode="markdown" />
+          <PreviewTextMeasure
+            maxPanelHeight={600}
+            text={text}
+            textMode="markdown"
+          />
           <PreviewContent payload={payload} textMode="markdown" />
         </>,
       );

@@ -51,6 +51,7 @@ export const TAURI_COMMAND = {
   PASTE_CLIPBOARD_ITEM: "paste_clipboard_item",
   PLAY_COPY_SOUND: "play_copy_sound",
   POPUP_CLIPBOARD_ITEM_MENU: "popup_clipboard_item_menu",
+  PREWARM_CLIPBOARD_PREVIEW: "prewarm_clipboard_preview",
   RELEASE_WINDOW_KEEPALIVE: "release_window_keepalive",
   RESERVE_PASTE_TARGET: "reserve_paste_target",
   RESET_SETTINGS: "reset_settings",

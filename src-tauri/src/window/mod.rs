@@ -155,7 +155,6 @@ fn show_window_with_mode(app_handle: &AppHandle, label: &str, quick_paste: bool)
     if result.is_ok() {
         if label == CLIPBOARD_WINDOW_LABEL {
             preview::resume_after_clipboard_show();
-            preview::schedule_prewarm_after_clipboard_show(app_handle);
         }
         emit_visibility(app_handle, label, true);
         lifecycle::on_shown(app_handle, label);

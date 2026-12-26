@@ -3,6 +3,7 @@ import type {
   FC,
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
+  WheelEvent as ReactWheelEvent,
 } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,6 +17,7 @@ import {
   listClipboardGroups,
   openClipboardItemLink,
   pasteClipboardItem,
+  prewarmClipboardPreview,
   reservePasteTarget,
   revealClipboardItem,
   saveClipboardImageToFile,
@@ -181,6 +183,8 @@ const List: FC = () => {
   const reloadCurrentRangeRef = useRef<(refreshTotal?: boolean) => void>(
     () => {},
   );
+  const backgroundTimerRef = useRef<number | null>(null);
+  const backgroundTotalRef = useRef(false);
   const deferredReloadRef = useRef(false);
   const deferredRefreshTotalRef = useRef(false);
   const pendingGroupsReloadRef = useRef(true);
@@ -294,6 +298,35 @@ const List: FC = () => {
     }
   }, [cacheValid, fetching, getItemIndexById, selectedId, setSelectedState]);
 
+  const performanceMode = !settings.clipboard.window.lightweightMode;
+  const previewEnabled =
+    settings.clipboard.preview.hoverEnabled ||
+    settings.clipboard.preview.spaceEnabled;
+  const screenReady =
+    loadedInitial &&
+    queryReady &&
+    (total === 0 || Boolean(getItem(firstVisibleIndex)));
+  const warmedRef = useRef(false);
+
+  // 留出一帧让首屏先绘制；滚动、查询刷新不重复预热。
+  useEffect(() => {
+    if (!lifecycle.visible || !performanceMode || !previewEnabled) {
+      warmedRef.current = false;
+      return;
+    }
+    if (!screenReady || warmedRef.current) return;
+    let frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(() => {
+        if (!windowLifecycleState.visible) return;
+        warmedRef.current = true;
+        void prewarmClipboardPreview(false);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
+  }, [lifecycle.visible, performanceMode, previewEnabled, screenReady]);
+
   const topItemCount = countLeadingPinnedItems(getItem);
   const firstItem = getItem(firstVisibleIndex);
   const firstRow = useFirstVisibleMetric({
@@ -303,6 +336,9 @@ const List: FC = () => {
     visible: lifecycle.visible,
   });
   const {
+    cancelWheelHover,
+    handlePreviewItemMount,
+    handlePreviewWheel,
     closeHoverPreviewForScroll,
     closePreview,
     handleItemPointerEnter,
@@ -310,6 +346,7 @@ const List: FC = () => {
     handleItemPointerMove,
     handleKeyboardPreviewMove,
     handlePreviewAreaPointerLeave,
+    handlePreviewAreaPointerMove,
     handlePreviewSpaceDown,
     previewSession,
   } = useClipboardPreviewController({
@@ -516,6 +553,31 @@ const List: FC = () => {
     virtuosoRef.current?.scrollToIndex({ behavior: "auto", index: 0 });
   };
 
+  /**
+   * 性能模式在固定 200ms 窗口内合并后台事件。计时不随连续复制重置，唤起时立即补刷。
+   */
+  const flushBackgroundRefresh = useCallback(() => {
+    if (backgroundTimerRef.current === null) return false;
+    window.clearTimeout(backgroundTimerRef.current);
+    backgroundTimerRef.current = null;
+    const refreshTotal = backgroundTotalRef.current;
+    backgroundTotalRef.current = false;
+    reloadCurrentRangeRef.current(refreshTotal);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (backgroundTimerRef.current !== null)
+        window.clearTimeout(backgroundTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!performanceMode || lifecycle.phase === "dormant")
+      flushBackgroundRefresh();
+  }, [performanceMode, lifecycle.phase, flushBackgroundRefresh]);
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在窗口恢复 visible 时应用打开偏好，使用当前 render 的处理函数
   useEffect(() => {
     const wasVisible = previousVisibilityRef.current;
@@ -533,6 +595,7 @@ const List: FC = () => {
     }
 
     handleWindowShown();
+    if (flushBackgroundRefresh()) return;
     if (
       !wasVisible &&
       !fetching &&
@@ -547,7 +610,16 @@ const List: FC = () => {
 
   // 普通查询失败触发一轮失败范围重试；重试失败不会递归，后续普通失败仍可再次重试。
   useEffect(() => {
-    if (!lifecycle.visible || deferredReloadRef.current || fetching) return;
+    if (deferredReloadRef.current || fetching) return;
+    if (
+      !lifecycle.visible &&
+      !(
+        performanceMode &&
+        lifecycle.phase === "hiddenWarm" &&
+        hasPendingRefresh
+      )
+    )
+      return;
 
     if (hasPendingRefresh) {
       observedNonRetryFailureVersionRef.current = nonRetryFailureVersion;
@@ -570,6 +642,8 @@ const List: FC = () => {
     fetching,
     hasFetchFailure,
     hasPendingRefresh,
+    lifecycle.phase,
+    performanceMode,
     lifecycle.visible,
     nonRetryFailureVersion,
     reloadCurrentRange,
@@ -967,6 +1041,7 @@ const List: FC = () => {
     return (node: HTMLDivElement | null) => {
       if (node) {
         itemElementMapRef.current.set(id, node);
+        handlePreviewItemMount();
         return;
       }
 
@@ -1157,6 +1232,7 @@ const List: FC = () => {
     if (!windowLifecycleState.visible) return;
     if (event.isComposing || event.keyCode === 229) return;
 
+    cancelWheelHover();
     const eventModifierPressed = event.ctrlKey;
 
     setIsModifierPressed(eventModifierPressed);
@@ -1334,6 +1410,21 @@ const List: FC = () => {
 
   useKeyboardEvent("keyup", handleKeyUp);
 
+  const handleWheelCapture = (event: ReactWheelEvent<HTMLDivElement>) => {
+    cancelDeleteRecovery();
+    if (
+      event.deltaY &&
+      !event.ctrlKey &&
+      event.currentTarget.contains(event.target as Node)
+    )
+      handlePreviewWheel(event.clientX, event.clientY);
+  };
+
+  const handlePointerDownCapture = () => {
+    cancelWheelHover();
+    cancelDeleteRecovery();
+  };
+
   const handleRangeChanged = ({
     endIndex,
     startIndex,
@@ -1345,7 +1436,6 @@ const List: FC = () => {
 
     setFirstVisibleIndex(startIndex);
 
-    closeHoverPreviewForScroll();
     loadRange(startIndex, endIndex);
   };
 
@@ -1358,7 +1448,7 @@ const List: FC = () => {
   };
 
   /**
-   * 显示时仅在顶部自动刷新；隐藏期间直接刷新当前范围作为下次显示用缓存。
+   * 显示时仅在顶部自动刷新；隐藏期间按运行模式合并或推迟当前范围刷新。
    */
   function requestReloadAtTop(refreshTotal = true) {
     pendingKeyboardTargetRef.current = null;
@@ -1367,7 +1457,15 @@ const List: FC = () => {
     if (!windowLifecycleState.visible) {
       deferredReloadRef.current = false;
       deferredRefreshTotalRef.current = false;
-      reloadCurrentRange(refreshTotal);
+      if (performanceMode && windowLifecycleState.phase === "hiddenWarm") {
+        backgroundTotalRef.current ||= refreshTotal;
+        backgroundTimerRef.current ??= window.setTimeout(
+          flushBackgroundRefresh,
+          200,
+        );
+      } else {
+        reloadCurrentRange(refreshTotal);
+      }
       return;
     }
 
@@ -1429,9 +1527,11 @@ const List: FC = () => {
   return (
     <div
       className="relative flex-1 overflow-hidden"
-      onPointerDownCapture={cancelDeleteRecovery}
+      onPointerDownCapture={handlePointerDownCapture}
       onPointerLeave={handlePreviewAreaPointerLeave}
-      onWheelCapture={cancelDeleteRecovery}
+      onPointerMoveCapture={handlePreviewAreaPointerMove}
+      onScrollCapture={closeHoverPreviewForScroll}
+      onWheelCapture={handleWheelCapture}
       role="listbox"
     >
       <VirtuosoScroller>{renderVirtuoso}</VirtuosoScroller>

@@ -349,6 +349,7 @@ async fn rebase_storage_states(app: &AppHandle) -> Result<Settings> {
 }
 
 fn emit_settings_updated(app: &AppHandle, settings: &Settings) {
+    crate::window::lifecycle::reconcile_idle_policy(app, &settings.clipboard.window);
     if let Err(err) = app.emit(SETTINGS_UPDATED_EVENT, settings) {
         log::warn!("emit settings updated event failed: {err}");
     }

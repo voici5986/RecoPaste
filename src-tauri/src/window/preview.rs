@@ -1,14 +1,14 @@
 //! 系统级剪贴板预览窗口骨架。
 //!
-//! 预览窗口是透明的 full-screen overlay：Rust 负责按需建窗、复用窗口、
+//! 预览窗口是局部透明窗口：Rust 负责按需建窗、复用窗口、
 //! 收集坐标上下文并广播，前端在该窗口内渲染预览内容与连接曲线。
-//! 窗口接入生命周期管理（`DestroyWhenIdle`）：轻量模式下主窗口显示后延迟预热，
-//! 隐藏空闲后销毁 WebView 释放内存；关闭轻量模式时仍按首次预览请求按需建窗。
+//! 轻量模式在鼠标悬停等待期间预热并按空闲时间释放，性能模式在列表首屏后预热并保留。
 
 #![allow(clippy::unused_unit)]
 
 #[cfg(target_os = "windows")]
 mod pointer;
+mod viewport;
 
 #[cfg(target_os = "windows")]
 pub(crate) use pointer::{
@@ -17,7 +17,6 @@ pub(crate) use pointer::{
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -40,14 +39,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const PREVIEW_PANEL_WIDTH: f64 = 480.0;
-pub(super) const PREVIEW_PANEL_HEIGHT: f64 = 480.0;
+const DEFAULT_CLIPBOARD_HEIGHT: f64 = 600.0;
 pub(super) const PREVIEW_PANEL_FALLBACK_HEIGHT: f64 = 160.0;
 const PREVIEW_PANEL_GAP: f64 = 40.0;
 const PREVIEW_PANEL_MARGIN: f64 = 32.0;
 const PREVIEW_POINTER_ANCHOR_SIZE: f64 = 1.0;
 const PREVIEW_HIDE_DELAY_MS: u64 = 180;
-const PREVIEW_PREWARM_DELAY_MS: u64 = 250;
-const PREVIEW_DESTROY_RETRY_DELAY_MS: u64 = 600;
 
 static PREVIEW_VISIBILITY_GATE: PreviewVisibilityGate = PreviewVisibilityGate::new();
 static PREVIEW_SESSION_ID: AtomicU64 = AtomicU64::new(0);
@@ -110,6 +107,8 @@ pub enum PreviewPlacement {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewLayout {
+    #[serde(skip)]
+    viewport_size: PhysicalSize<u32>,
     pub overlay_rect: PreviewRect,
     pub source_rect: PreviewRect,
     pub panel_rect: PreviewRect,
@@ -190,6 +189,7 @@ impl PreviewVisibilityGate {
         &self,
         request_id: u64,
         prepare: impl FnOnce() -> Result<bool>,
+        apply_bounds: impl FnOnce() -> Result<()>,
         show: impl FnOnce(bool) -> Result<T>,
     ) -> Result<Option<T>> {
         if !self.is_latest(request_id) {
@@ -199,6 +199,8 @@ impl PreviewVisibilityGate {
         if !self.is_latest(request_id) {
             return Ok(None);
         }
+        // 原生几何与下一帧一起提交，准备阶段被取代时仍保留旧画面和命中区域。
+        apply_bounds()?;
         self.active.store(request_id, Ordering::SeqCst);
         show(was_visible).map(Some)
     }
@@ -263,7 +265,14 @@ pub async fn show_clipboard_preview(
     let work_area = preview_overlay_bounds(&monitor);
     let scale_factor = monitor.scale_factor();
     let clipboard_window = clipboard_window_rect(app);
-    let layout = build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
+    let mut layout =
+        build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
+    let viewport = viewport::localize(
+        &mut layout,
+        &work_area,
+        scale_factor,
+        clipboard_window.as_ref(),
+    );
     on_preview_thread(app, move |app| {
         if PREVIEW_SUPPRESSED.load(Ordering::SeqCst) || !is_clipboard_window_visible(app) {
             return Ok(None);
@@ -272,17 +281,13 @@ pub async fn show_clipboard_preview(
             request_id,
             || {
                 let window_was_visible = window.is_visible().unwrap_or(false);
-                if window_was_visible {
-                    if apply_preview_window_bounds(&window, &work_area)? {
-                        raise_preview_window(&window)?;
-                    }
-                } else {
-                    prepare_preview_window_for_show(&window, &work_area)?;
+                if !window_was_visible {
+                    pointer::set_passthrough(&window, true)?;
                 }
-                PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
 
                 Ok(window_was_visible)
             },
+            || apply_preview_window_bounds(&window, &viewport, &work_area),
             |window_was_visible| {
                 let session_id = preview_session_id_for_show();
                 let state = ClipboardPreviewState {
@@ -306,6 +311,7 @@ pub async fn show_clipboard_preview(
                 if !window_was_visible {
                     show_preview_window(app, &window)?;
                 }
+                PREVIEW_GEOMETRY_SYNCED_GENERATION.store(geometry_generation, Ordering::SeqCst);
                 Ok(state)
             },
         )
@@ -351,12 +357,6 @@ pub fn update_clipboard_preview_position(
         let scale_factor = monitor.scale_factor();
         let clipboard_window = clipboard_window_rect(app);
 
-        if !overlay_geometry_matches_state(&current_state, &work_area, scale_factor)
-            && apply_preview_window_bounds(&window, &work_area)?
-        {
-            raise_preview_window(&window)?;
-        }
-
         (work_area, scale_factor, clipboard_window)
     } else {
         (
@@ -366,7 +366,14 @@ pub fn update_clipboard_preview_position(
         )
     };
 
-    let layout = build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
+    let mut layout =
+        build_preview_layout(&anchor, scale_factor, &work_area, clipboard_window.as_ref());
+    let viewport = viewport::localize(
+        &mut layout,
+        &work_area,
+        scale_factor,
+        clipboard_window.as_ref(),
+    );
     let next_state = state_with_updated_position(
         &current_state,
         PreviewPositionUpdate {
@@ -397,6 +404,19 @@ pub fn update_clipboard_preview_position(
     }
 
     let applied = on_preview_thread(app, move |_| {
+        if !PREVIEW_VISIBILITY_GATE.is_active(request_id) {
+            return Ok(false);
+        }
+        // 多次位置更新可能基于同一旧快照，按窗口线程最后提交的几何决定是否移动。
+        let Some(committed) = get_clipboard_preview_state()? else {
+            return Ok(false);
+        };
+        if !overlay_geometry_matches_state(&committed, &work_area, scale_factor)
+            || committed.layout.viewport_size != next_state.layout.viewport_size
+            || committed.layout.overlay_rect != next_state.layout.overlay_rect
+        {
+            apply_preview_window_bounds(&window, &viewport, &work_area)?;
+        }
         commit_preview_state(Some(&window), Some(next_state), request_id)
     });
     if refresh_geometry && matches!(applied, Ok(true)) {
@@ -465,81 +485,38 @@ pub fn resume_after_clipboard_show() {
     PREVIEW_SUPPRESSED.store(false, Ordering::SeqCst);
 }
 
-/// 主剪贴板窗口显示后延迟预热预览 WebView，不提前读取任何条目内容。
-pub fn schedule_prewarm_after_clipboard_show(app: &AppHandle) {
-    let Some(settings) = app.try_state::<crate::settings::SettingsStore>() else {
-        return;
-    };
-    let settings = settings.snapshot();
-    let preview_enabled =
-        settings.clipboard.preview.hover_enabled || settings.clipboard.preview.space_enabled;
-    if !preview_enabled || !settings.clipboard.window.lightweight_mode {
-        return;
-    }
-    if app
-        .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
-        .is_some()
-        && !lifecycle::is_destroy_pending(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)
-    {
-        return;
-    }
-
-    let Some(supervisor) = app.try_state::<crate::core::supervisor::AppSupervisor>() else {
-        return;
-    };
-    let supervisor = supervisor.inner().clone();
-    let mut shutdown = supervisor.subscribe();
-    let app = app.clone();
-
-    supervisor.spawn("preview-prewarm", async move {
-        if crate::core::supervisor::race_cancelled(
-            &mut shutdown,
-            tokio::time::sleep(Duration::from_millis(PREVIEW_PREWARM_DELAY_MS)),
-        )
-        .await
-        .is_none()
-        {
-            return;
-        }
-
-        if shutdown.is_shutdown_requested() || !can_prewarm_preview(&app) {
-            return;
-        }
-
-        if app
+/// 只准备隐藏的 WebView，不读取条目。拒绝隐藏后或模式切换前迟到的请求。
+pub fn prewarm_clipboard_preview(app: &AppHandle, hover: bool) -> Result<()> {
+    if PREVIEW_SUPPRESSED.load(Ordering::SeqCst)
+        || app
             .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
             .is_some()
-        {
-            if !lifecycle::is_destroy_pending(&app, CLIPBOARD_PREVIEW_WINDOW_LABEL) {
-                return;
-            }
+        || !is_clipboard_window_visible(app)
+    {
+        return Ok(());
+    }
+    let clipboard = app
+        .state::<crate::settings::SettingsStore>()
+        .snapshot()
+        .clipboard;
+    if !should_prewarm(
+        hover,
+        clipboard.window.lightweight_mode,
+        clipboard.preview.hover_enabled,
+        clipboard.preview.space_enabled,
+    ) {
+        return Ok(());
+    }
+    build_clipboard_preview_window_inner(app, PreviewWindowCreation::Prewarm)
+}
 
-            if crate::core::supervisor::race_cancelled(
-                &mut shutdown,
-                tokio::time::sleep(Duration::from_millis(PREVIEW_DESTROY_RETRY_DELAY_MS)),
-            )
-            .await
-            .is_none()
-            {
-                return;
-            }
-        }
-
-        if shutdown.is_shutdown_requested()
-            || !can_prewarm_preview(&app)
-            || app
-                .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
-                .is_some()
-        {
-            return;
-        }
-
-        if let Err(error) =
-            build_clipboard_preview_window_inner(&app, PreviewWindowCreation::Prewarm)
-        {
-            log::warn!("prewarm clipboard preview window failed: {error}");
-        }
-    });
+fn should_prewarm(
+    hover: bool,
+    lightweight: bool,
+    hover_enabled: bool,
+    space_enabled: bool,
+) -> bool {
+    hover == lightweight && (hover_enabled || (!hover && space_enabled))
 }
 
 /// 返回预览窗口最近一次收到的状态，供预览页首屏补拉。
@@ -677,22 +654,6 @@ fn physical_work_area(work_area: &PreviewWorkArea) -> PhysicalRect<i32, u32> {
     }
 }
 
-fn preview_is_enabled_and_lightweight(app: &AppHandle) -> bool {
-    app.try_state::<crate::settings::SettingsStore>()
-        .map(|settings| {
-            let settings = settings.snapshot();
-            (settings.clipboard.preview.hover_enabled || settings.clipboard.preview.space_enabled)
-                && settings.clipboard.window.lightweight_mode
-        })
-        .unwrap_or(false)
-}
-
-fn can_prewarm_preview(app: &AppHandle) -> bool {
-    !PREVIEW_SUPPRESSED.load(Ordering::SeqCst)
-        && is_clipboard_window_visible(app)
-        && preview_is_enabled_and_lightweight(app)
-}
-
 /// 判断剪贴板窗口是否仍处于可见状态，防止过期 hover 请求在剪贴板窗口隐藏后唤起预览。
 fn is_clipboard_window_visible(app: &AppHandle) -> bool {
     app.get_webview_window(CLIPBOARD_WINDOW_LABEL)
@@ -773,17 +734,9 @@ fn ensure_preview_window(app: &AppHandle) -> Result<WebviewWindow> {
     get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)
 }
 
-fn prepare_preview_window_for_show(
-    window: &WebviewWindow,
-    work_area: &PhysicalRect<i32, u32>,
-) -> Result<()> {
-    apply_preview_window_bounds(window, work_area)?;
-    pointer::set_passthrough(window, true)
-}
-
 /// 平台 show 收口点；成功后推进生命周期到 `Visible`，使未触发的空闲销毁计时器过期。
 fn show_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    set_preview_visibility(window, Some(true))?;
+    set_preview_visibility(window, true)?;
 
     lifecycle::on_shown(app, CLIPBOARD_PREVIEW_WINDOW_LABEL);
 
@@ -794,25 +747,21 @@ fn show_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
 /// 对已隐藏窗口的重复 hide（如剪贴板窗口隐藏时的压制路径）也会走到这里，
 /// 由生命周期管理器对重复进入 `HiddenWarm` 去重计时。
 fn hide_preview_window(app: &AppHandle, window: &WebviewWindow) -> Result<()> {
-    set_preview_visibility(window, Some(false))?;
+    set_preview_visibility(window, false)?;
 
     lifecycle::on_hidden(app, CLIPBOARD_PREVIEW_WINDOW_LABEL, "preview-hide");
 
     Ok(())
 }
 
-fn raise_preview_window(window: &WebviewWindow) -> Result<()> {
-    set_preview_visibility(window, None)
-}
-
 /// 直接以 NOACTIVATE 显示并置顶。tao 对已创建窗口调用 ShowWindow(SW_SHOW) 会打断搜索编辑。
-fn set_preview_visibility(window: &WebviewWindow, visible: Option<bool>) -> Result<()> {
+fn set_preview_visibility(window: &WebviewWindow, visible: bool) -> Result<()> {
     let raw_hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
     let hwnd = HWND(raw_hwnd.0);
-    let visibility = match visible {
-        Some(true) => SWP_SHOWWINDOW,
-        Some(false) => SWP_HIDEWINDOW,
-        None => Default::default(),
+    let visibility = if visible {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_HIDEWINDOW
     };
 
     unsafe {
@@ -854,24 +803,35 @@ fn preview_overlay_bounds(monitor: &tauri::Monitor) -> PhysicalRect<i32, u32> {
     }
 }
 
+/// 在窗口线程一次性移动和缩放，避免中间帧使用旧尺寸，并保持搜索焦点。
 fn apply_preview_window_bounds(
     window: &WebviewWindow,
-    work_area: &PhysicalRect<i32, u32>,
-) -> Result<bool> {
-    let position = PhysicalPosition::new(work_area.position.x, work_area.position.y);
-    let size = preview_window_size(work_area);
-    let current_position = window.inner_position().map_err(|e| anyhow::anyhow!(e))?;
-    let current_size = window.inner_size().map_err(|e| anyhow::anyhow!(e))?;
-
-    if current_position == position && current_size == size {
-        return Ok(false);
+    viewport: &PhysicalRect<i32, u32>,
+    monitor: &PhysicalRect<i32, u32>,
+) -> Result<()> {
+    let position = viewport.position;
+    let size = if viewport.size == monitor.size {
+        preview_window_size(monitor)
+    } else {
+        viewport.size
+    };
+    if window.inner_position().ok() == Some(position) && window.inner_size().ok() == Some(size) {
+        return Ok(());
     }
-
-    window
-        .set_position(position)
+    let hwnd = window.hwnd().map_err(|e| anyhow::anyhow!(e))?;
+    unsafe {
+        SetWindowPos(
+            HWND(hwnd.0),
+            Some(HWND_TOPMOST),
+            position.x,
+            position.y,
+            size.width as i32,
+            size.height as i32,
+            SWP_NOACTIVATE,
+        )
         .map_err(|e| anyhow::anyhow!(e))?;
-    window.set_size(size).map_err(|e| anyhow::anyhow!(e))?;
-    Ok(true)
+    }
+    Ok(())
 }
 
 /// 返回实际预览窗口尺寸；Windows 避免精确全屏触发系统勿扰模式。
@@ -901,9 +861,14 @@ fn build_preview_layout(
         clipboard_window,
         overlay_rect,
     );
-    let (panel_rect, placement) = resolve_panel_rect(source_rect, overlay_rect);
+    let max_height = clipboard_window
+        .filter(|window| window.height > 0)
+        .map(|window| f64::from(window.height) / scale_factor)
+        .unwrap_or(DEFAULT_CLIPBOARD_HEIGHT);
+    let (panel_rect, placement) = resolve_panel_rect(source_rect, overlay_rect, max_height);
 
     PreviewLayout {
+        viewport_size: work_area.size,
         overlay_rect,
         source_rect,
         panel_rect,
@@ -968,10 +933,11 @@ fn resolve_pointer_anchor_rect(source: PreviewRect, pointer_y: Option<f64>) -> P
 fn resolve_panel_rect(
     source_rect: PreviewRect,
     overlay_rect: PreviewRect,
+    max_height: f64,
 ) -> (PreviewRect, PreviewPlacement) {
     let bounds = inset_rect(overlay_rect, PREVIEW_PANEL_MARGIN);
     let width = PREVIEW_PANEL_WIDTH.min(bounds.width);
-    let height = PREVIEW_PANEL_HEIGHT.min(bounds.height);
+    let height = max_height.min(bounds.height);
     let candidates = [
         (
             PreviewPlacement::Right,
@@ -1126,6 +1092,7 @@ mod tests {
             gate.show(
                 request_id,
                 || Ok(false),
+                || Ok(()),
                 |_| {
                     visible = true;
                     Ok(())
@@ -1156,6 +1123,7 @@ mod tests {
         gate.show(
             new,
             || Ok(false),
+            || Ok(()),
             |_| {
                 visible = Some("new");
                 Ok(())
@@ -1165,6 +1133,7 @@ mod tests {
         gate.show(
             old,
             || Ok(false),
+            || Ok(()),
             |_| {
                 visible = Some("old");
                 Ok(())
@@ -1198,6 +1167,28 @@ mod tests {
     }
 
     #[test]
+    fn superseded_show_cannot_move_visible_preview() {
+        let gate = PreviewVisibilityGate::new();
+        let mut moved = false;
+        let result = gate
+            .show(
+                gate.begin_request(),
+                || {
+                    gate.begin_request();
+                    Ok(true)
+                },
+                || {
+                    moved = true;
+                    Ok(())
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(result.is_none());
+        assert!(!moved);
+    }
+
+    #[test]
     fn failed_window_preparation_preserves_delayed_hide() {
         let gate = PreviewVisibilityGate::new();
         let close = gate.begin_request();
@@ -1205,6 +1196,7 @@ mod tests {
         let mut visible = true;
         let failed = gate.show(
             gate.begin_request(),
+            || Ok(true),
             || Err(anyhow::anyhow!("resize failed").into()),
             |_| {
                 visible = true;
@@ -1249,6 +1241,7 @@ mod tests {
             },
             clipboard_window: None,
             layout: PreviewLayout {
+                viewport_size: PhysicalSize::new(1200, 800),
                 overlay_rect: PreviewRect {
                     left: 0.0,
                     top: 0.0,
@@ -1269,6 +1262,161 @@ mod tests {
                 },
                 placement: PreviewPlacement::Right,
             },
+        }
+    }
+
+    #[test]
+    fn viewport_is_stable_across_cards_and_preserves_screen_hit_testing() {
+        for scale in [1.0, 1.25, 1.5, 2.25] {
+            let area = PhysicalRect {
+                position: PhysicalPosition::new(-3840, -120),
+                size: PhysicalSize::new(3840, 2160),
+            };
+            for left in [200, 2700] {
+                let main = PreviewClipboardWindowRect {
+                    x: -3840 + left,
+                    y: 216,
+                    width: (360.0 * scale) as u32,
+                    height: (600.0 * scale) as u32,
+                };
+                let mut previous = None;
+                for y in [8., 252., 576.] {
+                    let anchor = PreviewAnchorRect {
+                        left: 12.,
+                        top: y,
+                        width: 336.,
+                        height: 22.,
+                        pointer_y: Some(y + 10.),
+                    };
+                    let mut layout = build_preview_layout(&anchor, scale, &area, Some(&main));
+                    let original = layout;
+                    let view = viewport::localize(&mut layout, &area, scale, Some(&main));
+                    assert!(view.size.width < area.size.width);
+                    if let Some(last) = previous {
+                        assert_eq!(last, (view.position, view.size));
+                    }
+                    previous = Some((view.position, view.size));
+                    let mut state = sample_preview_state();
+                    state.scale_factor = scale;
+                    state.work_area.x = area.position.x;
+                    state.work_area.y = area.position.y;
+                    state.layout = layout;
+                    for height in [96., 252., 600.] {
+                        let rect = clamp_rect(
+                            raw_panel_rect(
+                                original.source_rect,
+                                original.placement,
+                                (480., height),
+                            ),
+                            inset_rect(original.overlay_rect, PREVIEW_PANEL_MARGIN),
+                        );
+                        let x = area.position.x as f64 + rect.left * scale;
+                        let top = area.position.y as f64 + rect.top * scale;
+                        assert!(
+                            x >= view.position.x as f64 - 0.01
+                                && top >= view.position.y as f64 - 0.01
+                        );
+                        assert!(
+                            x + 480. * scale
+                                <= view.position.x as f64 + view.size.width as f64 + 0.01
+                        );
+                        assert!(
+                            top + height * scale
+                                <= view.position.y as f64 + view.size.height as f64 + 0.01
+                        );
+                        let mut pointer = pointer::PanelPointer::default();
+                        pointer.update(Some(&state), Some(height));
+                        assert!(pointer.contains(x as i32 + 2, top as i32 + 2));
+                        assert!(!pointer.contains(x as i32 - 2, top as i32 + 2));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_placements_preserve_panel_and_connector_under_fractional_dpi() {
+        let area = PhysicalRect {
+            position: PhysicalPosition::new(-1500, -2700),
+            size: PhysicalSize::new(1500, 2700),
+        };
+        for (y, placement) in [
+            (120, PreviewPlacement::Bottom),
+            (1750, PreviewPlacement::Top),
+        ] {
+            let main = PreviewClipboardWindowRect {
+                x: -990,
+                y: -2700 + y,
+                width: 450,
+                height: 750,
+            };
+            let anchor = PreviewAnchorRect {
+                left: 10.,
+                top: 200.,
+                width: 340.,
+                height: 64.,
+                pointer_y: None,
+            };
+            let scale = 1.25;
+            let mut layout = build_preview_layout(&anchor, scale, &area, Some(&main));
+            let original = layout;
+            assert_eq!(layout.placement, placement);
+            let view = viewport::localize(&mut layout, &area, scale, Some(&main));
+            assert!(view.size.height < area.size.height);
+            for (before, after) in [
+                (original.panel_rect, layout.panel_rect),
+                (original.source_rect, layout.source_rect),
+            ] {
+                assert!(
+                    (before.left * scale + area.position.x as f64
+                        - after.left * scale
+                        - view.position.x as f64)
+                        .abs()
+                        < 1e-6
+                );
+                assert!(
+                    (before.top * scale + area.position.y as f64
+                        - after.top * scale
+                        - view.position.y as f64)
+                        .abs()
+                        < 1e-6
+                );
+                assert!(after.left >= 0.0 && after.top >= 0.0);
+                assert!(
+                    after.right() * scale <= view.size.width as f64
+                        && after.bottom() * scale <= view.size.height as f64
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_main_geometry_falls_back_to_monitor_without_coordinate_shift() {
+        let mut layout = sample_preview_state().layout;
+        let original = layout;
+        let area = PhysicalRect {
+            position: PhysicalPosition::new(-1200, 0),
+            size: PhysicalSize::new(1200, 800),
+        };
+        for main in [
+            None,
+            Some(PreviewClipboardWindowRect {
+                x: 200,
+                y: 20,
+                width: 360,
+                height: 600,
+            }),
+            Some(PreviewClipboardWindowRect {
+                x: -400,
+                y: 10,
+                width: 300,
+                height: 600,
+            }),
+        ] {
+            let view = viewport::localize(&mut layout, &area, 1.0, main.as_ref());
+            assert_eq!(layout, original);
+            assert_eq!(view.size, area.size);
+            assert_eq!(view.position, area.position);
         }
     }
 
@@ -1391,6 +1539,17 @@ mod tests {
     }
 
     #[test]
+    fn prewarm_follows_mode_and_enabled_triggers() {
+        assert!(should_prewarm(true, true, true, false));
+        assert!(!should_prewarm(false, true, true, true));
+        assert!(!should_prewarm(true, true, false, true));
+        assert!(!should_prewarm(true, false, true, true));
+        assert!(should_prewarm(false, false, false, true));
+        assert!(should_prewarm(false, false, true, false));
+        assert!(!should_prewarm(false, false, false, false));
+    }
+
+    #[test]
     fn on_demand_and_prewarm_creation_have_distinct_lifecycle_reasons() {
         assert_eq!(
             PreviewWindowCreation::OnDemand.hidden_reason(),
@@ -1486,7 +1645,7 @@ mod tests {
             width: 120.0,
             height: 40.0,
         };
-        let (panel, placement) = resolve_panel_rect(source, overlay());
+        let (panel, placement) = resolve_panel_rect(source, overlay(), DEFAULT_CLIPBOARD_HEIGHT);
 
         assert!(matches!(placement, PreviewPlacement::Right));
         assert!(panel.left > source.right());
@@ -1500,7 +1659,7 @@ mod tests {
             width: 120.0,
             height: 40.0,
         };
-        let (panel, placement) = resolve_panel_rect(source, overlay());
+        let (panel, placement) = resolve_panel_rect(source, overlay(), DEFAULT_CLIPBOARD_HEIGHT);
 
         assert!(matches!(placement, PreviewPlacement::Left));
         assert!(panel.right() < source.left);
@@ -1515,8 +1674,11 @@ mod tests {
             width: 344.0,
             height: 424.0,
         };
-        let (panel, placement) =
-            resolve_panel_rect(state.layout.source_rect, state.layout.overlay_rect);
+        let (panel, placement) = resolve_panel_rect(
+            state.layout.source_rect,
+            state.layout.overlay_rect,
+            DEFAULT_CLIPBOARD_HEIGHT,
+        );
         assert_eq!((panel.width, panel.height), (280.0, 360.0));
         assert_eq!((panel.left, panel.top), (32.0, 32.0));
 
@@ -1540,12 +1702,44 @@ mod tests {
             width: 80.0,
             height: 40.0,
         };
-        let (panel, _) = resolve_panel_rect(source, overlay());
+        let (panel, _) = resolve_panel_rect(source, overlay(), DEFAULT_CLIPBOARD_HEIGHT);
 
         assert!(panel.left >= PREVIEW_PANEL_MARGIN);
         assert!(panel.top >= PREVIEW_PANEL_MARGIN);
         assert!(panel.right() <= overlay().right() - PREVIEW_PANEL_MARGIN);
         assert!(panel.bottom() <= overlay().bottom() - PREVIEW_PANEL_MARGIN);
+    }
+
+    #[test]
+    fn preview_height_tracks_main_window_in_logical_pixels_and_respects_work_area() {
+        let work_area = PhysicalRect {
+            position: PhysicalPosition::new(0, 0),
+            size: PhysicalSize::new(2400, 1600),
+        };
+        let anchor = PreviewAnchorRect {
+            left: 0.0,
+            pointer_y: None,
+            top: 20.0,
+            width: 160.0,
+            height: 48.0,
+        };
+        for (height, scale, expected) in [
+            (600, 1.0, 600.0),
+            (1050, 1.5, 700.0),
+            (1600, 2.0, 736.0),
+            (0, 1.0, 600.0),
+        ] {
+            let window = PreviewClipboardWindowRect {
+                x: 0,
+                y: 0,
+                width: 540,
+                height,
+            };
+            let layout = build_preview_layout(&anchor, scale, &work_area, Some(&window));
+            assert_eq!(layout.panel_rect.height, expected);
+        }
+        let fallback = build_preview_layout(&anchor, 1.0, &work_area, None);
+        assert_eq!(fallback.panel_rect.height, DEFAULT_CLIPBOARD_HEIGHT);
     }
 
     #[test]

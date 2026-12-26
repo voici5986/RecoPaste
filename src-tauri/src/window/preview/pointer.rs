@@ -1,4 +1,4 @@
-//! 全屏透明预览只在指针落入实际面板时接收鼠标，保留其他位置的桌面交互。
+//! 局部透明预览只在指针落入实际面板时接收鼠标，保留其他位置的桌面交互。
 
 use std::sync::Mutex;
 
@@ -68,8 +68,10 @@ impl PanelPointer {
                 inset_rect(layout.overlay_rect, PREVIEW_PANEL_MARGIN),
             );
             PreviewRect {
-                left: f64::from(state.work_area.x) + rect.left * state.scale_factor,
-                top: f64::from(state.work_area.y) + rect.top * state.scale_factor,
+                left: f64::from(state.work_area.x)
+                    + (rect.left - layout.overlay_rect.left) * state.scale_factor,
+                top: f64::from(state.work_area.y)
+                    + (rect.top - layout.overlay_rect.top) * state.scale_factor,
                 width: rect.width * state.scale_factor,
                 height: rect.height * state.scale_factor,
             }

@@ -14,7 +14,6 @@ import {
   PREVIEW_PANEL_IMAGE_PADDING_X,
   PREVIEW_PANEL_IMAGE_PADDING_Y,
   PREVIEW_PANEL_MARGIN,
-  PREVIEW_PANEL_MAX_HEIGHT,
   PREVIEW_PANEL_MIN_HEIGHT,
   PREVIEW_PANEL_WIDTH,
 } from "./constants";
@@ -63,7 +62,7 @@ export function resolveDynamicPanelRect(
   const height = clamp(
     measuredSize.height,
     PREVIEW_PANEL_MIN_HEIGHT,
-    Math.min(PREVIEW_PANEL_MAX_HEIGHT, layout.panelRect.height),
+    layout.panelRect.height,
   );
   const raw = rawDynamicPanelRect(layout, width, height);
 
@@ -82,18 +81,6 @@ export function resolveMeasurePanelStyle(
     maxWidth: width,
     minWidth: width,
     width,
-  };
-}
-
-/**
- * 把跨端 rect 转成 React absolute positioning style。
- */
-export function rectStyle(rect: ClipboardPreviewRect) {
-  return {
-    height: rect.height,
-    left: rect.left,
-    top: rect.top,
-    width: rect.width,
   };
 }
 
@@ -161,10 +148,7 @@ function resolveImagePanelSize(
   }
 
   const maxPanelWidth = resolvePanelWidth(layout.panelRect.width);
-  const maxPanelHeight = Math.min(
-    PREVIEW_PANEL_MAX_HEIGHT,
-    layout.panelRect.height,
-  );
+  const maxPanelHeight = layout.panelRect.height;
   const maxImageWidth = Math.max(
     1,
     maxPanelWidth - PREVIEW_PANEL_BORDER_TOTAL - PREVIEW_PANEL_IMAGE_PADDING_X,
@@ -204,10 +188,7 @@ function resolveFilesPanelSize(
   totalCount: number,
 ): PreviewMeasuredSize {
   const maxPanelWidth = resolvePanelWidth(layout.panelRect.width);
-  const maxPanelHeight = Math.min(
-    PREVIEW_PANEL_MAX_HEIGHT,
-    layout.panelRect.height,
-  );
+  const maxPanelHeight = layout.panelRect.height;
   const contentHeight =
     shownCount * PREVIEW_FILE_ROW_HEIGHT +
     PREVIEW_FILE_VERTICAL_PADDING +

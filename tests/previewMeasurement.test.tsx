@@ -77,16 +77,26 @@ test("attaches ResizeObserver after the measurement node mounts", async () => {
   expect(states[states.length - 1]?.ref).toBeTypeOf("function");
 });
 
-test("measures at most 17 rows even for a large clipboard payload", async () => {
+test.each([
+  [480, 17],
+  [600, 22],
+  [720, 27],
+])("面板上限 %i 时最多测量 %i 行", async (maxPanelHeight, limit) => {
   const container = document.createElement("div");
   const root = createRoot(container);
-  for (const count of [16, 17, 18, 10000]) {
+  for (const count of [limit - 1, limit, limit + 1, 10000]) {
     const text = Array(count).fill("中").join("\r\n");
     await act(async () => {
-      root.render(<PreviewTextMeasure text={text} textMode="plainText" />);
+      root.render(
+        <PreviewTextMeasure
+          maxPanelHeight={maxPanelHeight}
+          text={text}
+          textMode="plainText"
+        />,
+      );
     });
     expect(container.querySelectorAll(".preview-text")).toHaveLength(
-      Math.min(count, 17),
+      Math.min(count, limit),
     );
   }
   await act(async () => {

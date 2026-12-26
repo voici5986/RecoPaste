@@ -1349,6 +1349,17 @@ export const isClipboardOrPreviewForeground = () => {
 };
 
 /**
+ * 预热失败可由首次预览按需重建，不打扰用户。
+ */
+export async function prewarmClipboardPreview(hover: boolean) {
+  try {
+    await invoke<void>(TAURI_COMMAND.PREWARM_CLIPBOARD_PREVIEW, { hover });
+  } catch (error) {
+    log.warn("prewarm clipboard preview failed", error);
+  }
+}
+
+/**
  * 打开或重定向剪贴板系统级预览 overlay。
  * `anchor` 是剪贴板窗口 webview client 坐标中的列表项矩形；条目版本由 Rust 查询数据库取得。
  */

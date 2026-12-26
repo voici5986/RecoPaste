@@ -1,5 +1,9 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { replaceSearchInputText } from "@/pages/Clipboard/components/SearchInput";
+
+vi.mock("@/stores/windowLifecycle", () => {
+  return { windowLifecycleState: { visible: true } };
+});
 
 test("quick-paste input handoff writes and emits the first typed character", () => {
   const input = document.createElement("input");

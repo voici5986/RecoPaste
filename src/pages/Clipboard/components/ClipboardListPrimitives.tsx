@@ -12,7 +12,11 @@ export const ClipboardListPlaceholder: FC<ClipboardListPlaceholderProps> = (
   const { index } = props;
 
   return (
-    <div aria-hidden="true" className={cn("px-3", { "pt-3": index !== 0 })}>
+    <div
+      aria-hidden="true"
+      className={cn("px-3", { "pt-3": index !== 0 })}
+      data-clipboard-placeholder
+    >
       <div className="rounded-2 border-ant-border-secondary bg-ant-fill-quaternary min-h-24 border p-2">
         <div className="text-ant-secondary flex items-center gap-1 text-xs">
           <span className="rounded-1 bg-ant-fill-secondary size-4" />

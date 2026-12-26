@@ -23,7 +23,6 @@ import type {
 import {
   PREVIEW_PANEL_BORDER_TOTAL,
   PREVIEW_PANEL_HEADER_HEIGHT,
-  PREVIEW_PANEL_MAX_HEIGHT,
   PREVIEW_TEXT_FONT_SIZE,
   PREVIEW_TEXT_LINE_HEIGHT,
   PREVIEW_TEXT_VERTICAL_PADDING,
@@ -58,6 +57,7 @@ interface TextRowProps {
 }
 
 interface TextMeasureProps {
+  maxPanelHeight: number;
   text: string;
   textMode: TextPreviewMode;
 }
@@ -210,10 +210,7 @@ const TextViewer: FC<PreviewContentProps & PayloadViewerProps> = (props) => {
 
   if (textMode !== "plainText") {
     return (
-      <ScrollArea
-        className="h-full max-h-100 min-h-0"
-        contentClassName="px-4 py-2"
-      >
+      <ScrollArea className="h-full min-h-0" contentClassName="px-4 py-2">
         <RenderedTextPreview
           format={textMode}
           onRenderFailure={onRenderFailure}
@@ -265,29 +262,34 @@ const TextRow: FC<TextRowProps> = (props) => {
   );
 };
 
-const MEASURE_ROW_LIMIT = Math.ceil(
-  (PREVIEW_PANEL_MAX_HEIGHT -
-    PREVIEW_PANEL_BORDER_TOTAL -
-    PREVIEW_PANEL_HEADER_HEIGHT -
-    PREVIEW_TEXT_VERTICAL_PADDING) /
-    PREVIEW_TEXT_LINE_HEIGHT,
-);
-
 /**
  * 复用可见行的排版。每行至少占一个行高，达到面板上限后无需测量剩余文本。
  */
 const TextMeasure: FC<TextMeasureProps> = (props) => {
-  const { text, textMode } = props;
+  const { maxPanelHeight, text, textMode } = props;
+  const bodyHeight = Math.max(
+    1,
+    maxPanelHeight - PREVIEW_PANEL_HEADER_HEIGHT - PREVIEW_PANEL_BORDER_TOTAL,
+  );
 
   if (textMode !== "plainText") {
     return (
-      <div className="max-h-100 overflow-hidden px-4 py-2">
+      <div
+        className="overflow-hidden px-4 py-2"
+        style={{ maxHeight: bodyHeight }}
+      >
         <RenderedTextPreview format={textMode} text={text} />
       </div>
     );
   }
 
-  const rows = buildTextPreviewRows(text, MEASURE_ROW_LIMIT);
+  const rowLimit = Math.max(
+    1,
+    Math.ceil(
+      (bodyHeight - PREVIEW_TEXT_VERTICAL_PADDING) / PREVIEW_TEXT_LINE_HEIGHT,
+    ),
+  );
+  const rows = buildTextPreviewRows(text, rowLimit);
   return (
     <div>
       <PreviewTextPadding />
