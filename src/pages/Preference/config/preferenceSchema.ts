@@ -163,7 +163,12 @@ export const preferenceTabs: PreferenceTab[] = [
             },
           },
           {
-            control: { max: 9999, min: 1, suffixKey: "items", type: "number" },
+            control: {
+              max: 100_000,
+              min: 1,
+              suffixKey: "items",
+              type: "number",
+            },
             id: "history.maxCount",
             keywords: ["max", "count", "limit"],
             path: ["clipboard", "history", "maxCount"],

@@ -457,13 +457,14 @@ pub enum PreviewHoverDelayMs {
     Ms1000,
 }
 
-pub const MAX_HISTORY_COUNT: u32 = 9_999;
+pub const DEFAULT_HISTORY_COUNT: u32 = 9_999;
+pub const MAX_HISTORY_COUNT: u32 = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct History {
     pub retention: Retention,
-    /// 普通历史的数量上限。旧版不限数量和超过上限的配置统一迁移至 9,999。
+    /// 普通历史的数量上限。旧版不限数量回退到默认值，超限值截到最大值。
     #[serde(deserialize_with = "deserialize_history_count")]
     pub max_count: u32,
     /// 时间清理周期（小时）。0 关闭定时清理，不影响启动和数量清理。
@@ -474,7 +475,7 @@ impl Default for History {
     fn default() -> Self {
         Self {
             retention: Retention::default(),
-            max_count: MAX_HISTORY_COUNT,
+            max_count: DEFAULT_HISTORY_COUNT,
             cleanup_interval_hours: 0,
         }
     }
@@ -485,10 +486,10 @@ fn deserialize_history_count<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<u32, D::Error> {
     let count = u32::deserialize(deserializer)?;
-    Ok(if (1..=MAX_HISTORY_COUNT).contains(&count) {
-        count
+    Ok(if count == 0 {
+        DEFAULT_HISTORY_COUNT
     } else {
-        MAX_HISTORY_COUNT
+        count.min(MAX_HISTORY_COUNT)
     })
 }
 

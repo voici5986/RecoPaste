@@ -632,8 +632,10 @@ mod tests {
             (1, 1),
             (500, 500),
             (9999, 9999),
-            (10000, 9999),
-            (u32::MAX, 9999),
+            (10_000, 10_000),
+            (100_000, 100_000),
+            (100_001, 100_000),
+            (u32::MAX, 100_000),
         ] {
             let document = serde_json::json!({"clipboard":{"history":{"maxCount":old,"cleanupIntervalHours":3}},"unknown":true});
             fs::write(&path, document.to_string()).unwrap();

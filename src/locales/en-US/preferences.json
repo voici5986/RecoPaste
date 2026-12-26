@@ -361,7 +361,7 @@
           "title": "Auto Cleanup Interval"
         },
         "maxCount": {
-          "description": "Keep 1–9,999 regular items. The least recently used items are automatically deleted above this limit. Favorites and pinned items are always kept and do not count toward the limit.",
+          "description": "Keep 1–100,000 regular items. The least recently used items are automatically deleted above this limit. Favorites and pinned items are always kept and do not count toward the limit.",
           "title": "Maximum Items"
         },
         "retention": {

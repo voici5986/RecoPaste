@@ -404,16 +404,15 @@ pub(crate) async fn referenced_image_files(
     Ok(rows.into_iter().collect())
 }
 
-/// 只探测首条超额记录，额度以内无需获取维护锁。
+/// 读取同事务维护的普通记录数，额度以内无需获取维护锁。
 pub async fn history_over_limit(pool: &SqlitePool, max: u32) -> Result<bool> {
-    Ok(sqlx::query(
-        "SELECT 1 FROM clipboard_items WHERE is_pinned = 0 AND is_favorite = 0 LIMIT 1 OFFSET ?",
+    Ok(
+        sqlx::query_scalar("SELECT regular_count > ? FROM clipboard_history_stats WHERE id = 1")
+            .bind(i64::from(max))
+            .fetch_one(pool)
+            .await
+            .context("check history limit")?,
     )
-    .bind(i64::from(max))
-    .fetch_optional(pool)
-    .await
-    .context("check history limit")?
-    .is_some())
 }
 
 /// 历史清理：按「最近使用时间下限」和「最大条数」删除条目；置顶 / 收藏项一律保留。
@@ -443,14 +442,13 @@ pub async fn cleanup_history(
     }
 
     if let Some(max) = max_count.filter(|n| *n > 0) {
-        // 仅在非置顶 / 非收藏集合内按最近使用时间保留前 max 条，多余的删除。
-        // SQLite 中 `LIMIT -1 OFFSET n` 表示「跳过前 n 条，剩下全要」。
+        // 使用过期清理后的计数，反向读取排序索引。负 LIMIT 会删除全部，必须截到零。
         let rows = sqlx::query_as::<_, (ClipboardKind, String)>(
             "DELETE FROM clipboard_items WHERE id IN ( \
                  SELECT id FROM clipboard_items \
                  WHERE is_pinned = 0 AND is_favorite = 0 \
-                 ORDER BY updated_at DESC, created_at DESC, id DESC \
-                 LIMIT -1 OFFSET ? \
+                 ORDER BY updated_at ASC, created_at ASC, id ASC \
+                 LIMIT (SELECT MAX(regular_count - ?, 0) FROM clipboard_history_stats WHERE id = 1) \
              ) \
              RETURNING kind, CASE WHEN kind = 'image' THEN content ELSE '' END",
         )
@@ -1986,12 +1984,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_stats_backfill_and_follow_protection_changes_and_rollback() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrations = sqlx::migrate!("./migrations");
+        for migration in migrations.iter().filter(|m| m.version < 12) {
+            sqlx::raw_sql(migration.sql.clone())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO clipboard_items(id,kind,content,content_hash,platform,is_pinned,is_favorite,created_at,updated_at)
+            VALUES ('a','text','a','a','windows',0,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+                   ('b','text','b','b','windows',1,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)")
+            .execute(&pool).await.unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0012_clipboard_history_stats.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(history_over_limit(&pool, 0).await.unwrap());
+        assert!(!history_over_limit(&pool, 1).await.unwrap());
+
+        for (pinned, favorite, regular) in [
+            (1, 0, false),
+            (0, 1, false),
+            (0, 0, true),
+            (0, 0, true),
+            (1, 1, false),
+        ] {
+            sqlx::query("UPDATE clipboard_items SET is_pinned=?, is_favorite=? WHERE id='b'")
+                .bind(pinned)
+                .bind(favorite)
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(history_over_limit(&pool, 1).await.unwrap(), regular);
+            assert!(!history_over_limit(&pool, 2).await.unwrap());
+        }
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("DELETE FROM clipboard_items")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        assert!(history_over_limit(&pool, 0).await.unwrap());
+        assert_eq!(
+            cleanup_history(&pool, None, Some(10))
+                .await
+                .unwrap()
+                .removed,
+            0
+        );
+        sqlx::query("DELETE FROM clipboard_items")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!history_over_limit(&pool, 0).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn history_cap_excludes_protected_rows_and_trims_oldest_regular_item() {
         let pool = memory_pool().await;
         let limit = crate::settings::MAX_HISTORY_COUNT;
-        sqlx::query("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10002)
+        sqlx::query("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
             INSERT INTO clipboard_items(id,kind,content,content_hash,platform,is_pinned,is_favorite,created_at,updated_at)
             SELECT 'id-'||n,'text','body','hash-'||n,'windows',n=1,n=2,datetime(1700000000+n,'unixepoch'),datetime(1700000000+n,'unixepoch') FROM seq")
+            .bind(i64::from(limit) + 3)
             .execute(&pool).await.unwrap();
         assert!(history_over_limit(&pool, limit).await.unwrap());
         let result = cleanup_history(&pool, None, Some(limit)).await.unwrap();

@@ -176,10 +176,15 @@ async fn measure_cursor(pool: &SqlitePool, label: &str, q: &ClipboardItemQuery) 
 #[tokio::test]
 #[ignore = "manual mixed-data disk benchmark"]
 async fn synthetic_disk_probe() {
-    measure_sizes(&[1000, i64::from(crate::settings::MAX_HISTORY_COUNT)]).await;
+    measure_sizes(&[
+        1000,
+        i64::from(crate::settings::DEFAULT_HISTORY_COUNT),
+        i64::from(crate::settings::MAX_HISTORY_COUNT),
+    ])
+    .await;
 }
 
-/// 超过当前普通历史上限的旧库、恢复导入场景单独执行。
+/// 额外的中间规模和超上限旧库压力测试。
 #[tokio::test]
 #[ignore = "manual legacy database stress benchmark"]
 async fn legacy_disk_stress_probe() {
@@ -219,6 +224,20 @@ async fn measure_sizes(sizes: &[i64]) {
             n as u64
         );
         println!("insert={}ms wal={}", start.elapsed().as_millis(), wal());
+        let mut checks = Vec::new();
+        let mut scans = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            assert!(!history_over_limit(&pool, n as u32).await.unwrap());
+            checks.push(start.elapsed().as_micros());
+            let start = Instant::now();
+            assert!(sqlx::query("SELECT 1 FROM clipboard_items WHERE is_pinned = 0 AND is_favorite = 0 LIMIT 1 OFFSET ?")
+                .bind(n).fetch_optional(&pool).await.unwrap().is_none());
+            scans.push(start.elapsed().as_micros());
+        }
+        checks.sort_unstable();
+        scans.sort_unstable();
+        println!("history check median={}us offset={}us", checks[3], scans[3]);
         let base = ClipboardItemQuery {
             limit: 30,
             include_total: false,

@@ -63,7 +63,7 @@ const Probe: FC<ProbeProps> = (props) => {
   );
 };
 
-test("历史数量输入不把空值或零误存为 1，超限按 9999 保存", async () => {
+test("历史数量输入不把空值或零误存为 1，超限按 100000 保存", async () => {
   const changes: number[] = [];
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
@@ -81,7 +81,10 @@ test("历史数量输入不把空值或零误存为 1，超限按 9999 保存", 
       ["500", "500"],
       ["", "500"],
       ["0", "500"],
-      ["10000", "9999"],
+      ["10000", "10000"],
+      ["100000", "100000"],
+      ["50000", "50000"],
+      ["100001", "100000"],
       ["1", "1"],
       ["9999", "9999"],
     ]) {
@@ -95,7 +98,7 @@ test("历史数量输入不把空值或零误存为 1，超限按 9999 保存", 
       });
       expect(input.value).toBe(expected);
     }
-    expect(changes).toEqual([500, 9999, 1, 9999]);
+    expect(changes).toEqual([500, 10000, 100000, 50000, 100000, 1, 9999]);
   } finally {
     await act(async () => {
       root.unmount();
