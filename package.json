@@ -48,7 +48,7 @@
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-log": "^2.10.2",
     "ahooks": "^3.11.0",
-    "antd": "^6.7.4",
+    "antd": "^6.7.5",
     "clsx": "^2.1.1",
     "dompurify": "^3.5.2",
     "highlight.js": "^11.13.0",
@@ -87,7 +87,7 @@
     "tsx": "^4.23.16",
     "typescript": "~7.1.2",
     "unocss": "^66.15.0",
-    "vite": "^8.4.5",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }
