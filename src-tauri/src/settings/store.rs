@@ -392,6 +392,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ui_font_defaults_to_bundled_and_persists_system_choice() {
+        use crate::settings::{Theme, UiFont};
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = test_store(directory.path());
+        let legacy: Settings = serde_json::from_value(serde_json::json!({
+            "appearance": { "theme": "dark", "language": "en-US" }
+        }))
+        .unwrap();
+        assert_eq!(legacy.appearance.ui_font, UiFont::Bundled);
+        assert_eq!(legacy.appearance.theme, Theme::Dark);
+        assert_eq!(legacy.appearance.language, Language::EnUS);
+        assert_eq!(store.snapshot().appearance.ui_font, UiFont::Bundled);
+
+        store
+            .update(serde_json::json!({ "appearance": { "uiFont": "system" } }))
+            .unwrap();
+        let saved = SettingsStore::parse_settings_file(&store.path()).unwrap();
+        assert_eq!(saved.appearance.ui_font, UiFont::System);
+        assert_eq!(saved, store.snapshot());
+    }
+
+    #[test]
     fn system_effect_failure_returns_error_without_persisting_settings() {
         let directory = tempfile::tempdir().unwrap();
         let store = test_store(directory.path());

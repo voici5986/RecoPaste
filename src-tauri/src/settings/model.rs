@@ -53,6 +53,7 @@ pub struct Onboarding {
 #[serde(default, rename_all = "camelCase")]
 pub struct Appearance {
     pub theme: Theme,
+    pub ui_font: UiFont,
     pub language: Language,
 }
 
@@ -60,6 +61,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
+            ui_font: UiFont::Bundled,
             language: Language::ZhCN,
         }
     }
@@ -72,6 +74,14 @@ pub enum Theme {
     Auto,
     Light,
     Dark,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UiFont {
+    #[default]
+    Bundled,
+    System,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -57,7 +57,7 @@ const App: FC = () => {
       ? "dark"
       : settings.appearance.theme;
   const language = settings.appearance.language;
-  const antdTheme = useAppTheme(mode);
+  const antdTheme = useAppTheme(mode, settings.appearance.uiFont);
   const locale = resolveAntdLocale(language);
 
   useEffect(() => {

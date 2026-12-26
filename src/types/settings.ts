@@ -13,6 +13,8 @@ import type { ClipboardCategory, ClipboardRange } from "./clipboard";
 /** Rust enum `Theme`（`rename_all = "lowercase"`）。 */
 export type Theme = "auto" | "light" | "dark";
 
+export type UiFont = "bundled" | "system";
+
 /** Rust enum `Language`（手动 `serde(rename)`）。 */
 export type Language = "zh-CN" | "en-US";
 
@@ -69,6 +71,7 @@ export interface General {
 
 export interface Appearance {
   theme: Theme;
+  uiFont: UiFont;
   language: Language;
 }
 

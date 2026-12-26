@@ -212,6 +212,14 @@
             "light": "Light"
           },
           "title": "Theme"
+        },
+        "uiFont": {
+          "description": "System fonts can reduce memory use. Restart the app to skip loading bundled fonts.",
+          "options": {
+            "bundled": "Bundled",
+            "system": "System"
+          },
+          "title": "Interface font"
         }
       },
       "backup": {
@@ -533,11 +541,11 @@
       },
       "window": {
         "idleDestroySeconds": {
-          "description": "Release hidden settings and onboarding windows after this interval. Lightweight mode also releases previews and context menus.",
+          "description": "Release hidden settings, onboarding, preview and context menu windows after this interval. Performance mode keeps previews and menus for at least 3 minutes.",
           "title": "Secondary Window Idle Release"
         },
         "lightweightMode": {
-          "description": "Lightweight pauses list queries after 5 seconds in the background and loads previews on demand. Performance preloads previews after first paint, keeps previews and menus ready, and batches background updates.",
+          "description": "Lightweight pauses list queries and trims the cache after 5 seconds in the background, loading previews on demand. Performance preloads previews after first paint, batches background updates and keeps previews and menus ready for longer.",
           "options": {
             "lightweight": "Lightweight",
             "performance": "Performance"

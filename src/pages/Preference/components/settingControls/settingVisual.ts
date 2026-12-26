@@ -19,6 +19,7 @@ const SETTING_ICON_MAP: Record<string, string> = {
   "appearance.showOriginalPreview": "i-lucide:mouse-pointer-2",
   "appearance.textMaxLines": "i-lucide:rows-3",
   "appearance.theme": "i-lucide:paintbrush-vertical",
+  "appearance.uiFont": "i-lucide:type",
   "backup.exportHistory": "i-lucide:upload",
   "backup.importHistory": "i-lucide:download",
   "capture.files": "i-lucide:files",

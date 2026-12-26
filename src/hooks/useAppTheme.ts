@@ -2,8 +2,8 @@ import type { Event, UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useMount, useUnmount } from "ahooks";
 import { type ThemeConfig, theme } from "antd";
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { Theme as SettingsTheme } from "@/types/settings";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Theme as SettingsTheme, UiFont } from "@/types/settings";
 import { log } from "@/utils/log";
 
 type ResolvedTheme = "light" | "dark";
@@ -56,7 +56,10 @@ const syncTauriWindowTheme = async (
 /**
  * 解析应用主题并同步系统主题变化、html class 与 Ant Design token 算法。
  */
-export const useAppTheme = (mode: SettingsTheme): ThemeConfig => {
+export const useAppTheme = (
+  mode: SettingsTheme,
+  uiFont: UiFont,
+): ThemeConfig => {
   const themeUnlistenRef = useRef<UnlistenFn | null>(null);
   const themeMountedRef = useRef(false);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>("light");
@@ -119,6 +122,10 @@ export const useAppTheme = (mode: SettingsTheme): ThemeConfig => {
   });
 
   useUnmount(cleanupTauriThemeListener);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.uiFont = uiFont;
+  }, [uiFont]);
 
   useEffect(() => {
     const root = document.documentElement;

@@ -577,6 +577,18 @@ export const preferenceTabs: PreferenceTab[] = [
           },
           {
             control: {
+              options: [{ value: "bundled" }, { value: "system" }],
+              type: "segmented",
+            },
+            id: "appearance.uiFont",
+            keywords: ["font", "MiSans", "system", "memory", "内存"],
+            path: ["appearance", "uiFont"],
+            value: (settings) => {
+              return settings.appearance.uiFont;
+            },
+          },
+          {
+            control: {
               options: LANGUAGE_OPTIONS,
               type: "segmented",
             },

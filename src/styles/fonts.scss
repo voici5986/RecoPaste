@@ -48,8 +48,18 @@
   unicode-range: U+0E00-0E7F;
 }
 
+// 设置快照到达前仅使用系统字体，避免首屏提前请求内置字体。
 :root {
-  --app-font-family: "RecoPaste MiSans", "RecoPaste Maple", "RecoPaste Sarabun", "RecoPaste Noto Sans", "Segoe UI", "Microsoft YaHei UI", "Leelawadee UI", "Nirmala UI", "Segoe UI Symbol", "Segoe UI Emoji", sans-serif;
+  --system-font-family: "Segoe UI", "Microsoft YaHei UI", "Leelawadee UI", "Nirmala UI", "Segoe UI Symbol", "Segoe UI Emoji", sans-serif;
+  --app-font-family: var(--system-font-family);
+  --code-font-family: Consolas, monospace;
+}
+
+:root[data-ui-font="bundled"] {
+  --app-font-family: "RecoPaste MiSans", "RecoPaste Maple", "RecoPaste Sarabun", "RecoPaste Noto Sans", var(
+    --system-font-family
+  );
+  --code-font-family: var(--app-font-family);
 }
 
 .preview-text {

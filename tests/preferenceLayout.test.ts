@@ -29,7 +29,7 @@ test("设置仅出现一次，导航与同页分组在两种语言下均有标�
   const ids = allPreferenceSettings.map(({ setting }) => {
     return setting.id;
   });
-  expect(ids).toHaveLength(66);
+  expect(ids).toHaveLength(67);
   expect(new Set(ids).size).toBe(ids.length);
   for (const { tab, section, setting } of allPreferenceSettings) {
     for (const locale of [zh, en]) {
