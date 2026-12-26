@@ -1,5 +1,5 @@
 /**
- * 切换一级或二级偏好分类时重置阅读位置，避免产生纵向滚动切换感。
+ * 切换偏好分类时重置阅读位置，避免产生纵向滚动切换感。
  */
 export function resetContentScroll(container: HTMLDivElement | null) {
   if (!container) return;

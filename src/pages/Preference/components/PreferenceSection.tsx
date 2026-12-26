@@ -1,4 +1,3 @@
-import { motion } from "motion/react";
 import type { FC } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -8,19 +7,19 @@ import type {
   StorageLocation,
 } from "@/commands";
 import type { Settings } from "@/types/settings";
+import { cn } from "@/utils/cn";
 import type {
   PreferenceSection as PreferenceSectionModel,
   PreferenceSetting,
   SettingValue,
 } from "../types/preferences";
 import { translatePreferenceSection } from "../utils/preferenceI18n";
-import PreferenceCountTag from "./PreferenceCountTag";
 import PreferenceSettingRow from "./PreferenceSettingRow";
-import SourceAppsTransfer from "./SourceAppsTransfer";
 
 interface PreferenceSectionProps {
   highlightedSettingId: string | null;
   highlightToken: number;
+  revealedSettingId: string | null;
   section: PreferenceSectionModel;
   settings: Settings;
   shouldReduceMotion: boolean;
@@ -35,18 +34,15 @@ interface PreferenceSectionProps {
   onChange: (setting: PreferenceSetting, value: SettingValue) => Promise<void>;
 }
 
-interface SectionVisual {
-  icon: string;
-}
-
 /**
  * 偏好页主内容里的一个语义分组。
  */
 const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
-  const { t } = useTranslation(["preferences", "common"]);
+  const { t } = useTranslation("preferences");
   const {
     highlightedSettingId,
     highlightToken,
+    revealedSettingId,
     section,
     settings,
     shouldReduceMotion,
@@ -54,60 +50,16 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
     onActionComplete,
     onChange,
   } = props;
-  const visual = resolveSectionVisual(section.id);
-  const sourceAppsSettings = resolveSourceAppsSettings(section.settings);
-
-  if (sourceAppsSettings) {
-    return (
-      <motion.section
-        animate={{ opacity: 1 }}
-        className="rounded-2 border-ant-border-secondary bg-ant-container relative flex min-h-0 flex-1 scroll-mt-5 flex-col border p-4"
-        id={section.id}
-        initial={{ opacity: 0 }}
-        transition={{
-          duration: shouldReduceMotion ? 0 : 0.12,
-          ease: "easeOut",
-        }}
-      >
-        <SourceAppsTransfer
-          excludedAppsSetting={sourceAppsSettings.excludedApps}
-          onChange={onChange}
-          settings={settings}
-        />
-      </motion.section>
-    );
-  }
-
   return (
-    <motion.section
-      animate={{ opacity: 1 }}
-      className="rounded-2 border-ant-border-secondary bg-ant-container relative scroll-mt-5 overflow-hidden border"
-      id={section.id}
-      initial={{ opacity: 0 }}
-      transition={{
-        duration: shouldReduceMotion ? 0 : 0.12,
-        ease: "easeOut",
-      }}
-    >
-      <div className="border-ant-split bg-ant-container relative flex items-center justify-between gap-4 border-b px-4 py-3.5">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="text-ant-primary flex size-9 shrink-0 items-center justify-center text-xl">
-            <i aria-hidden="true" className={visual.icon} />
-          </span>
-
-          <div className="min-w-0">
-            <h2 className="text-ant-text m-0 truncate text-sm leading-tight font-semibold">
-              {translatePreferenceSection(t, section, "title")}
-            </h2>
-          </div>
-        </div>
-
-        <PreferenceCountTag>
-          {t("common:units.items", { count: section.settings.length })}
-        </PreferenceCountTag>
-      </div>
-
-      <div>
+    <section id={section.id}>
+      <h2 className="m-0 mb-2 flex items-center gap-2 text-sm font-semibold">
+        <i
+          aria-hidden="true"
+          className={cn("text-ant-primary text-base", section.icon)}
+        />
+        {translatePreferenceSection(t, section, "title")}
+      </h2>
+      <div className="rounded-3 border-ant-border-secondary bg-ant-container overflow-hidden border">
         {section.settings.map((setting) => {
           return (
             <PreferenceSettingRow
@@ -116,6 +68,7 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
               key={setting.id}
               onActionComplete={onActionComplete}
               onChange={onChange}
+              revealed={setting.id === revealedSettingId}
               setting={setting}
               settings={settings}
               shouldReduceMotion={shouldReduceMotion}
@@ -126,136 +79,12 @@ const PreferenceSection: FC<PreferenceSectionProps> = (props) => {
       </div>
 
       {section.id === "about" ? (
-        <div className="border-ant-split text-ant-secondary border-t px-4 py-3 text-xs leading-5">
+        <div className="text-ant-secondary px-4 py-3 text-xs leading-5">
           {t("schema.fonts.misansAttribution")}
         </div>
       ) : null}
-    </motion.section>
+    </section>
   );
 };
 
 export default PreferenceSection;
-
-/**
- * 根据分组语义选择小图标，保持区块标题和设置行图标尺寸一致。
- */
-function resolveSectionVisual(id: string): SectionVisual {
-  const normalizedId = id.toLowerCase();
-
-  if (normalizedId.includes("about")) {
-    return {
-      icon: "i-lucide:info",
-    };
-  }
-
-  if (normalizedId.includes("capture")) {
-    return {
-      icon: "i-lucide:clipboard-plus",
-    };
-  }
-
-  if (normalizedId.includes("source")) {
-    return {
-      icon: "i-lucide:panels-top-left",
-    };
-  }
-
-  if (
-    normalizedId.includes("sensitive") ||
-    normalizedId.includes("diagnostics") ||
-    normalizedId.includes("permissions")
-  ) {
-    return {
-      icon: "i-lucide:shield-check",
-    };
-  }
-
-  if (normalizedId.includes("history") || normalizedId.includes("localdata")) {
-    return {
-      icon: "i-lucide:database",
-    };
-  }
-
-  if (normalizedId.includes("organizing")) {
-    return {
-      icon: "i-lucide:star",
-    };
-  }
-
-  if (normalizedId.includes("groups")) {
-    return {
-      icon: "i-lucide:folder-tree",
-    };
-  }
-
-  if (normalizedId.includes("search")) {
-    return {
-      icon: "i-lucide:search",
-    };
-  }
-
-  if (normalizedId.includes("shortcuts")) {
-    return {
-      icon: "i-lucide:keyboard",
-    };
-  }
-
-  if (normalizedId.includes("paste") || normalizedId.includes("actions")) {
-    return {
-      icon: "i-lucide:mouse-pointer-click",
-    };
-  }
-
-  if (normalizedId.includes("copy")) {
-    return {
-      icon: "i-lucide:copy",
-    };
-  }
-
-  if (normalizedId.includes("window")) {
-    return {
-      icon: "i-lucide:panel-left",
-    };
-  }
-
-  if (normalizedId.includes("preview")) {
-    return {
-      icon: "i-lucide:eye",
-    };
-  }
-
-  if (normalizedId.includes("appearance")) {
-    return {
-      icon: "i-lucide:paintbrush",
-    };
-  }
-
-  if (normalizedId.includes("control")) {
-    return {
-      icon: "i-lucide:monitor",
-    };
-  }
-
-  if (normalizedId.includes("backup")) {
-    return {
-      icon: "i-lucide:refresh-cw",
-    };
-  }
-
-  return {
-    icon: "i-lucide:clipboard-list",
-  };
-}
-
-/**
- * 识别来源应用分组所需的设置项，缺失则退回通用行渲染。
- */
-function resolveSourceAppsSettings(settings: PreferenceSetting[]) {
-  const excludedApps = settings.find((setting) => {
-    return setting.id === "source.excludedApps";
-  });
-
-  if (!excludedApps) return null;
-
-  return { excludedApps };
-}

@@ -1,15 +1,13 @@
 import { getName, getVersion } from "@tauri-apps/api/app";
 import { useMount } from "ahooks";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import type { FC } from "react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 import ScrollArea from "@/components/ScrollArea";
 import { settingsState } from "@/stores/settings";
-import { preloadSourceApps, reloadSourceApps } from "@/stores/sourceApps";
 import type { Settings } from "@/types/settings";
-import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
 import BackupImportModal from "./components/BackupImportModal";
 import PreferenceHeader from "./components/PreferenceHeader";
@@ -38,23 +36,19 @@ const Preference: FC = () => {
   const shouldReduceMotion = useReducedMotion();
   const reduceMotion = shouldReduceMotion === true;
   const {
-    activeSection,
-    activeSectionId,
     activeTab,
     activeTabId,
     contentRef,
     handlePickSearchResult,
     handleSearchChange,
-    handleSectionSelect,
     handleTabSelect,
     highlightBackupImport,
     highlightSetting,
     highlightTarget,
-    isSourceSection,
+    revealedSettingId,
     searchQuery,
     searchResults,
-    totalSettings,
-  } = usePreferenceNavigation(t, reduceMotion);
+  } = usePreferenceNavigation(t, reduceMotion, settings);
   const [appMetadata, setAppMetadata] = useState<AppMetadata>({
     name: "",
     version: "",
@@ -105,14 +99,7 @@ const Preference: FC = () => {
 
   useMount(() => {
     void initializeAppMetadata();
-    void preloadSourceApps();
   });
-
-  useEffect(() => {
-    if (!isSourceSection) return;
-
-    void reloadSourceApps();
-  }, [isSourceSection]);
 
   if (!activeTab) return null;
 
@@ -136,52 +123,44 @@ const Preference: FC = () => {
 
         <main className="bg-ant-layout flex min-w-0 flex-1 flex-col overflow-hidden">
           <PreferenceHeader
-            activeSectionId={activeSectionId}
             activeTab={activeTab}
+            onChange={handleSettingChange}
             onPickSearchResult={handlePickSearchResult}
             onSearchChange={handleSearchChange}
-            onSectionSelect={handleSectionSelect}
             searchQuery={searchQuery}
             searchResults={searchResults}
-            shouldReduceMotion={reduceMotion}
-            totalSettings={totalSettings}
           />
 
           <ScrollArea
             className="min-h-0 flex-1"
-            contentClassName="p-6"
+            contentClassName="mx-auto max-w-260 p-6"
             data-tauri-drag-region
             ref={contentRef}
           >
-            <AnimatePresence mode="wait">
-              {activeSection ? (
-                <motion.div
-                  animate={{ opacity: 1 }}
-                  className={cn(
-                    "flex flex-col",
-                    isSourceSection ? "h-full max-w-none" : "max-w-228",
-                  )}
-                  exit={{ opacity: 0 }}
-                  initial={{ opacity: 0 }}
-                  key={`${activeTabId}-${activeSection.id}`}
-                  transition={{
-                    duration: reduceMotion ? 0 : 0.12,
-                    ease: "easeOut",
-                  }}
-                >
+            <motion.div
+              animate={{ opacity: 1 }}
+              className="flex flex-col gap-5"
+              initial={{ opacity: 0 }}
+              key={activeTab.id}
+              transition={{ duration: reduceMotion ? 0 : 0.12 }}
+            >
+              {activeTab.sections.map((section) => {
+                return (
                   <PreferenceSection
                     highlightedSettingId={highlightTarget?.settingId ?? null}
                     highlightToken={highlightTarget?.token ?? 0}
+                    key={section.id}
                     onActionComplete={handleActionComplete}
                     onChange={handleSettingChange}
-                    section={activeSection}
+                    revealedSettingId={revealedSettingId}
+                    section={section}
                     settings={settings}
                     shouldReduceMotion={reduceMotion}
                     storageLocation={storageLocation}
                   />
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
+                );
+              })}
+            </motion.div>
           </ScrollArea>
         </main>
       </motion.div>

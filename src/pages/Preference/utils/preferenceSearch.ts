@@ -21,18 +21,44 @@ export function searchPreferenceSettings(
   if (!normalized) return [];
 
   return allPreferenceSettings
-    .filter(({ section, setting, tab }) => {
+    .map((result) => {
+      const { section, setting, tab } = result;
+      const title = translatePreferenceSetting(
+        t,
+        setting,
+        "title",
+      ).toLowerCase();
       const haystack = [
         translatePreferenceTab(t, tab),
         translatePreferenceSection(t, section, "title"),
-        translatePreferenceSetting(t, setting, "title"),
+        title,
+        setting.id,
         translatePreferenceSetting(t, setting, "description"),
         ...(setting.keywords ?? []),
       ]
         .join(" ")
         .toLowerCase();
 
-      return haystack.includes(normalized);
+      return {
+        rank:
+          title === normalized
+            ? 3
+            : title.includes(normalized)
+              ? 2
+              : haystack.includes(normalized)
+                ? 1
+                : 0,
+        result,
+      };
     })
-    .slice(0, 8);
+    .filter(({ rank }) => {
+      return rank > 0;
+    })
+    .sort((a, b) => {
+      return b.rank - a.rank;
+    })
+    .slice(0, 8)
+    .map(({ result }) => {
+      return result;
+    });
 }

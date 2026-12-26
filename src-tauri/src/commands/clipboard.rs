@@ -11,13 +11,13 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::clipboard::query::{
-    self, build_clipboard_app_view, build_clipboard_preview_payload, enrich_clipboard_item,
-    resolve_file_icon_path, ClipboardAppView, ClipboardPreviewPayload, FileIconResult,
+    self, build_clipboard_preview_payload, enrich_clipboard_item, resolve_file_icon_path,
+    ClipboardAppView, ClipboardPreviewPayload, FileIconResult,
 };
 use crate::clipboard::{
-    add_app_from_path, build_item_with_settings, delete_unreferenced_apps, detect_frontmost,
-    materialize_source, persist_and_notify, refresh_running_apps, AppIconStore, AppsRegistry,
-    ClipboardReader, FileIconStore, ImageStore, WritebackGuard,
+    build_item_with_settings, detect_frontmost, materialize_source, persist_and_notify,
+    refresh_running_apps, AppIconStore, AppsRegistry, ClipboardReader, FileIconStore, ImageStore,
+    WritebackGuard,
 };
 use crate::core::events::{CLIPBOARD_GROUPS_UPDATED_EVENT, CLIPBOARD_UPDATED_EVENT};
 use crate::core::supervisor::AppSupervisor;
@@ -696,29 +696,32 @@ pub async fn list_all_apps(
     refresh_running_apps(registry.inner().clone()).await
 }
 
-/// 从用户手动选择的应用路径写入来源应用注册表。
+/// 忽略名单与其它设置更新共用写锁，先取得维护锁以遵循备份和目录迁移的锁顺序。
 #[tauri::command]
-pub async fn add_clipboard_app_from_path(
-    app: AppHandle,
-    app_icon_store: State<'_, AppIconStore>,
-    registry: State<'_, AppsRegistry>,
-    path: String,
-) -> Result<ClipboardAppView> {
-    let _task = super::track_operation(&app, "add_clipboard_app_from_path")?;
-    let app = add_app_from_path(registry.inner().clone(), path).await?;
-
-    Ok(build_clipboard_app_view(&app_icon_store, app))
-}
-
-/// 删除未被历史记录引用的来源应用，通常用于从忽略列表移除手动/默认物化应用。
-#[tauri::command]
-pub async fn delete_unreferenced_clipboard_apps(
+pub async fn save_excluded_apps(
     app: AppHandle,
     registry: State<'_, AppsRegistry>,
-    ids: Vec<String>,
+    original: Vec<String>,
+    draft: Vec<String>,
+    paths: Vec<String>,
 ) -> Result<Vec<String>> {
-    let _task = super::track_operation(&app, "delete_unreferenced_clipboard_apps")?;
-    delete_unreferenced_apps(registry.inner().clone(), ids).await
+    let _task = super::track_operation(&app, "save_excluded_apps")?;
+    let edit = registry.prepare_exclusions(original, draft, paths).await?;
+    let guard = registry.reserve_icons().await?;
+
+    let saved = {
+        let (_update, _settings_guard) = super::begin_settings_update(&app).await?;
+        let store = app.state::<SettingsStore>();
+        let saved = edit.commit(&store)?;
+        if let Some(settings) = &saved.changed {
+            super::settings::emit_settings_updated(&app, settings);
+        }
+        saved
+    };
+
+    let ids = saved.ids.clone();
+    registry.finish_exclusions(saved, guard).await;
+    Ok(ids)
 }
 
 /// 归一化分组名称，保证持久化前去除首尾空白并限制长度。

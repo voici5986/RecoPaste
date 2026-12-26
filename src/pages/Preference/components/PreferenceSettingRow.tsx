@@ -17,11 +17,11 @@ import type {
 import { translatePreferenceSetting } from "../utils/preferenceI18n";
 import PreferenceStatusBadge from "./PreferenceStatusBadge";
 import PreferenceSettingControl from "./settingControls/PreferenceSettingControl";
-import { resolveSettingVisual } from "./settingControls/settingVisual";
 
 interface PreferenceSettingRowProps {
   highlighted: boolean;
   highlightToken: number;
+  revealed: boolean;
   setting: PreferenceSetting;
   settings: Settings;
   shouldReduceMotion: boolean;
@@ -44,6 +44,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
   const {
     highlighted,
     highlightToken,
+    revealed,
     setting,
     settings,
     shouldReduceMotion,
@@ -55,8 +56,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
   const parentDisabled = setting.disabledWhen?.(settings) === true;
   const disabled = setting.disabled === true || parentDisabled;
   const childSetting = setting.parentId !== void 0;
-  const collapsed = childSetting && parentDisabled;
-  const visual = resolveSettingVisual(setting.id);
+  const collapsed = childSetting && parentDisabled && !revealed;
   const highlightOpacity = shouldReduceMotion
     ? 0.08
     : [0, 0.1, 0.055, 0.085, 0.045, 0.07, 0.025, 0];
@@ -108,15 +108,6 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
         )}
       />
 
-      <span
-        className={cn(
-          "relative flex size-7.5 shrink-0 items-center justify-center text-xl transition-colors motion-reduce:transition-none",
-          disabled ? "text-ant-disabled" : visual.tone,
-        )}
-      >
-        <i aria-hidden="true" className={visual.icon} />
-      </span>
-
       <div className="relative min-w-0 flex-1">
         <div
           className={cn("flex min-w-0 items-center gap-2", {
@@ -125,7 +116,7 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
         >
           <span
             className={cn(
-              "truncate text-sm leading-snug font-medium",
+              "text-sm leading-snug font-medium",
               disabled ? "text-ant-secondary" : "text-ant-text",
             )}
           >
@@ -136,11 +127,18 @@ const PreferenceSettingRow: FC<PreferenceSettingRowProps> = (props) => {
         <div
           className={cn(
             "mt-0.5 text-xs leading-snug",
-            disabled ? "text-ant-disabled" : "text-ant-tertiary",
+            disabled ? "text-ant-disabled" : "text-ant-secondary",
             { "break-all": setting.id === "localData.dataDirectory" },
           )}
         >
           {resolveSettingDescription(t, setting, storageLocation)}
+          {setting.id === "source.excludedApps" ? (
+            <span className="ml-1">
+              {t("schema.settings.source.excludedApps.count", {
+                count: settings.clipboard.filters.excludedAppIds.length,
+              })}
+            </span>
+          ) : null}
         </div>
       </div>
 

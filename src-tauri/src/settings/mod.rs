@@ -6,6 +6,8 @@ mod model;
 mod store;
 
 pub use model::*;
+#[cfg(test)]
+pub(crate) use store::test_store;
 pub use store::SettingsStore;
 
 use tauri::{AppHandle, Manager};

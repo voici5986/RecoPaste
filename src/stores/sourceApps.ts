@@ -39,39 +39,6 @@ export async function refreshSourceApps(preservedIds: string[]) {
 }
 
 /**
- * 重新拉取完整可过滤应用列表，包含当前运行中与已落库来源应用。
- */
-export async function reloadSourceApps() {
-  await loadSourceApps();
-}
-
-/**
- * 合并单个新应用，保持手动添加后左右列表立即可见。
- */
-export function mergeSourceApp(app: ClipboardApp) {
-  const merged = new Map(
-    sourceAppsState.apps.map((item) => {
-      return [item.id, item];
-    }),
-  );
-  merged.set(app.id, app);
-  sourceAppsState.apps = Array.from(merged.values());
-  sourceAppsLoaded = true;
-}
-
-/**
- * 从偏好页全局镜像移除已删除的来源应用。
- */
-export function removeSourceApps(ids: string[]) {
-  if (ids.length === 0) return;
-
-  const removed = new Set(ids);
-  sourceAppsState.apps = sourceAppsState.apps.filter((app) => {
-    return !removed.has(app.id);
-  });
-}
-
-/**
  * 拉取全部已知来源应用并写入偏好页全局镜像。
  */
 async function loadSourceApps() {

@@ -35,7 +35,7 @@ impl AppsRegistry {
     }
 
     /// 枚举完成后再锁定资源目录，避免与清缓存或目录迁移交错。
-    async fn reserve_icons(&self) -> Result<super::IngestMaintenanceGuard> {
+    pub(crate) async fn reserve_icons(&self) -> Result<super::IngestMaintenanceGuard> {
         self.app
             .state::<super::IngestCoordinator>()
             .reserve_maintenance()
@@ -131,20 +131,119 @@ pub async fn refresh_running_apps(
     super::query::merge_clipboard_apps(&pool, &registry.icon_store, known, running).await
 }
 
-/// 从用户选择的应用路径构建来源应用并写入注册表。
-pub async fn add_app_from_path(registry: AppsRegistry, path: String) -> Result<ClipboardApp> {
-    let supervisor = registry.app.state::<AppSupervisor>().inner().clone();
-    let meta = supervisor
-        .run_blocking("app-add-metadata", move || {
-            app_meta_from_path(PathBuf::from(path))
-        })
-        .await
-        .map_err(|err| AppError::Other(anyhow!("app add task join failed: {err}")))?
-        .ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))??;
-    let mut apps = upsert_metas(&registry, vec![meta]).await?;
+/// 未提交的名单只包含内存数据，路径校验不会生成图标或改动应用注册表。
+pub(crate) struct ExclusionEdit {
+    original: Vec<String>,
+    draft: Vec<String>,
+    metas: Vec<ScannedAppMeta>,
+}
 
-    apps.pop()
-        .ok_or_else(|| AppError::Clipboard("app metadata is empty".to_owned()))
+/// 只有设置写入成功才能取得后续物化所需的应用资料。
+pub(crate) struct SavedExclusions {
+    pub ids: Vec<String>,
+    pub changed: Option<crate::settings::Settings>,
+    removed: Vec<String>,
+    metas: Vec<ScannedAppMeta>,
+}
+
+impl ExclusionEdit {
+    /// 一次校验全部手选路径，保留旧名单中暂时不存在的程序。
+    fn prepare(original: Vec<String>, mut draft: Vec<String>, paths: Vec<String>) -> Result<Self> {
+        let paths: HashSet<_> = paths.into_iter().collect();
+        let mut metas = Vec::new();
+        for id in &mut draft {
+            if paths.contains(id) {
+                let meta = app_meta_from_path(PathBuf::from(&*id))?;
+                id.clone_from(&meta.id);
+                metas.push(meta);
+            }
+        }
+        Ok(Self {
+            original,
+            draft,
+            metas,
+        })
+    }
+
+    /// 仅合并本次增删，避免引导窗口与偏好窗口覆盖彼此的修改。
+    fn merge(&self, latest: &[String]) -> Vec<String> {
+        let before: HashSet<_> = self.original.iter().collect();
+        let selected: HashSet<_> = self.draft.iter().collect();
+        let mut seen = HashSet::new();
+        latest
+            .iter()
+            .filter(|id| !before.contains(id) || selected.contains(id))
+            .chain(self.draft.iter().filter(|id| !before.contains(id)))
+            .filter(|id| seen.insert(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// 调用方持有设置更新锁。写入失败时丢弃全部待物化资料。
+    pub(crate) fn commit(self, store: &crate::settings::SettingsStore) -> Result<SavedExclusions> {
+        let latest = store.snapshot().clipboard.filters.excluded_app_ids;
+        let ids = self.merge(&latest);
+        let changed = if ids == latest {
+            None
+        } else {
+            Some(
+                store
+                    .update(serde_json::json!({"clipboard":{"filters":{"excludedAppIds":ids}}}))?,
+            )
+        };
+        let removed = latest.into_iter().filter(|id| !ids.contains(id)).collect();
+        let metas = self
+            .metas
+            .into_iter()
+            .filter(|meta| ids.contains(&meta.id))
+            .collect();
+        Ok(SavedExclusions {
+            ids,
+            changed,
+            removed,
+            metas,
+        })
+    }
+}
+
+impl AppsRegistry {
+    /// 在后台读取可执行文件信息，避免阻塞设置更新锁。
+    pub(crate) async fn prepare_exclusions(
+        &self,
+        original: Vec<String>,
+        draft: Vec<String>,
+        paths: Vec<String>,
+    ) -> Result<ExclusionEdit> {
+        if paths.is_empty() {
+            return ExclusionEdit::prepare(original, draft, paths);
+        }
+        self.app
+            .state::<AppSupervisor>()
+            .run_blocking("app-add-metadata", move || {
+                ExclusionEdit::prepare(original, draft, paths)
+            })
+            .await
+            .map_err(|err| AppError::Other(anyhow!("app metadata task join failed: {err}")))?
+            .ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))?
+    }
+
+    /// 忽略规则已生效。辅助资料失败时仍按路径显示，不能把成功的设置写入报告为失败。
+    pub(crate) async fn finish_exclusions(
+        &self,
+        saved: SavedExclusions,
+        guard: super::IngestMaintenanceGuard,
+    ) {
+        if !saved.removed.is_empty() {
+            if let Err(err) = delete_unreferenced_apps(self.clone(), saved.removed).await {
+                log::warn!("clean removed source apps failed: {err}");
+            }
+        }
+        if !saved.metas.is_empty() {
+            if let Err(err) = upsert_metas(self, saved.metas, guard).await {
+                log::warn!("cache excluded app metadata failed: {err}");
+            }
+        }
+    }
 }
 
 /// 按应用 id 批量补全应用信息，返回成功物化的应用。
@@ -163,14 +262,12 @@ pub async fn add_apps_from_ids(
         .map_err(|err| AppError::Other(anyhow!("app lookup task join failed: {err}")))?
         .ok_or_else(|| AppError::Other(anyhow!("application is shutting down")))?;
 
-    upsert_metas(&registry, metas).await
+    let guard = registry.reserve_icons().await?;
+    upsert_metas(&registry, metas, guard).await
 }
 
 /// 删除未被历史记录引用的来源应用，并同步移除注册表缓存。
-pub async fn delete_unreferenced_apps(
-    registry: AppsRegistry,
-    ids: Vec<String>,
-) -> Result<Vec<String>> {
+async fn delete_unreferenced_apps(registry: AppsRegistry, ids: Vec<String>) -> Result<Vec<String>> {
     let pool = registry.pool().await;
     let deleted = apps::delete_unreferenced_apps(&pool, &ids).await?;
 
@@ -261,8 +358,8 @@ where
 async fn upsert_metas(
     registry: &AppsRegistry,
     metas: Vec<ScannedAppMeta>,
+    guard: super::IngestMaintenanceGuard,
 ) -> Result<Vec<ClipboardApp>> {
-    let guard = registry.reserve_icons().await?;
     let (apps, _guard) = materialize_metas_off_thread(registry.clone(), metas, guard).await?;
     let pool = registry.pool().await;
 
@@ -433,6 +530,72 @@ mod windows {
         }
 
         path.to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(test)]
+mod exclusion_tests {
+    use super::*;
+    use crate::settings::test_store;
+    use std::fs;
+
+    #[test]
+    fn merges_only_the_local_delta_into_the_latest_snapshot() {
+        let edit = ExclusionEdit::prepare(
+            vec!["a".into(), "b".into()],
+            vec!["a".into(), "c".into()],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(edit.merge(&["b".into(), "d".into()]), ["d", "c"]);
+        assert_eq!(edit.merge(&["b".into(), "c".into()]), ["c"]);
+    }
+
+    #[test]
+    fn invalid_second_path_rejects_the_whole_batch_before_materialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("first.exe");
+        fs::write(&exe, []).unwrap();
+        let paths = vec![
+            exe.to_string_lossy().into_owned(),
+            dir.path()
+                .join("missing.exe")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        assert!(ExclusionEdit::prepare(vec![], paths.clone(), paths).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_settings_write_releases_no_metadata_and_retry_commits_only_selected_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = test_store(dir.path());
+        let previous = store.snapshot();
+        let exe = dir.path().join("new.exe");
+        fs::write(&exe, []).unwrap();
+        let path = exe.to_string_lossy().into_owned();
+        let prepare =
+            || ExclusionEdit::prepare(vec![], vec![path.clone()], vec![path.clone()]).unwrap();
+        let tmp = dir.path().join("settings.json.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(prepare().commit(&store).is_err());
+        assert_eq!(store.snapshot(), previous);
+        fs::remove_dir(tmp).unwrap();
+        let saved = prepare().commit(&store).unwrap();
+        assert_eq!(saved.metas.len(), 1);
+        assert!(store
+            .snapshot()
+            .clipboard
+            .filters
+            .excluded_app_ids
+            .contains(&saved.metas[0].id));
+        let unchanged = ExclusionEdit::prepare(vec![], vec![], vec![path])
+            .unwrap()
+            .commit(&store)
+            .unwrap();
+        assert!(unchanged.metas.is_empty());
+        assert!(unchanged.changed.is_none());
     }
 }
 

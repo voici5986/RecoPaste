@@ -72,65 +72,73 @@
     },
     "sections": {
       "about": {
-        "title": "App Info"
+        "title": "App information"
       },
       "actions": {
-        "title": "Quick Actions"
+        "title": "Card actions"
       },
       "appearance": {
-        "title": "Appearance & Language"
+        "title": "Theme & language"
       },
       "backup": {
-        "description": "Export or import RecoPaste backup packages.",
-        "title": "Backup & Migration"
+        "title": "Backup & restore"
       },
       "capture": {
-        "title": "Content Types"
+        "title": "Content types"
+      },
+      "cards": {
+        "title": "Card display"
       },
       "control": {
-        "title": "System Entry"
+        "title": "System integration"
       },
-      "copy": {
-        "title": "Copy Feedback"
+      "deletionProtection": {
+        "title": "Deletion protection"
       },
-      "diagnostics": {
-        "title": "Diagnostics"
+      "feedback": {
+        "title": "Reuse & feedback"
+      },
+      "format": {
+        "title": "Formatting"
       },
       "globalShortcuts": {
-        "title": "Global Shortcuts"
-      },
-      "groups": {
-        "title": "Group Management"
+        "title": "Global shortcuts"
       },
       "history": {
-        "title": "Retention & Cleanup"
+        "title": "Retention & cleanup"
+      },
+      "limits": {
+        "title": "Limits & priority"
       },
       "localData": {
-        "title": "Storage Locations"
+        "title": "Local storage"
+      },
+      "maintenance": {
+        "title": "Maintenance & reset"
+      },
+      "mouse": {
+        "title": "Mouse actions"
+      },
+      "onboarding": {
+        "title": "Getting started"
       },
       "organizing": {
-        "title": "Favorites & Notes"
-      },
-      "paste": {
-        "title": "Paste Behavior"
-      },
-      "permissions": {
-        "title": "System Permissions"
+        "title": "Favorites & groups"
       },
       "preview": {
-        "title": "Content Preview"
+        "title": "Preview"
       },
-      "search": {
-        "title": "Search"
-      },
-      "sensitive": {
+      "privacy": {
         "title": "Privacy"
       },
-      "source": {
-        "title": "App Filters"
+      "search": {
+        "title": "Search behavior"
+      },
+      "startup": {
+        "title": "Startup & performance"
       },
       "window": {
-        "title": "Clipboard Window"
+        "title": "Clipboard window"
       }
     },
     "settings": {
@@ -444,7 +452,7 @@
       },
       "preview": {
         "delay": {
-          "description": "Set how long to hover before the preview appears.",
+          "description": "Delay before the first hover preview each time the window opens. Later previews take 100 ms. Switching items while a preview is open is immediate.",
           "options": {
             "ms300": "300ms",
             "ms500": "500ms",
@@ -517,18 +525,24 @@
           "searchPlaceholder": "Search apps"
         },
         "excludedApps": {
+          "controlLabel": "Manage",
+          "count": "Ignored apps: {{count}}",
           "description": "Content copied from these apps will not be saved to history.",
           "title": "Ignored Apps"
         }
       },
       "window": {
         "idleDestroySeconds": {
-          "description": "Release secondary WebViews such as preferences, preview, and context menus after they have been hidden for this long; they rebuild automatically next time.",
+          "description": "Release hidden settings and onboarding windows after this interval. Lightweight mode also releases previews and context menus.",
           "title": "Secondary Window Idle Release"
         },
         "lightweightMode": {
-          "description": "Pause unnecessary refresh work after the clipboard window hides, and release secondary rendering resources after they become idle.",
-          "title": "Lightweight Mode"
+          "description": "Lightweight pauses list queries after 5 seconds in the background and loads previews on demand. Performance preloads previews after first paint, keeps previews and menus ready, and batches background updates.",
+          "options": {
+            "lightweight": "Lightweight",
+            "performance": "Performance"
+          },
+          "title": "Operating mode"
         },
         "position": {
           "description": "Choose where the clipboard window opens each time.",
@@ -578,8 +592,14 @@
       "about": {
         "title": "About"
       },
+      "actions": {
+        "title": "Actions & safety"
+      },
       "data": {
         "title": "Data"
+      },
+      "general": {
+        "title": "General"
       },
       "organize": {
         "title": "History"
@@ -588,13 +608,10 @@
         "title": "Capture"
       },
       "reuse": {
-        "title": "Actions"
-      },
-      "shortcuts": {
-        "title": "Shortcuts"
+        "title": "Copy & paste"
       },
       "workflow": {
-        "title": "Interface"
+        "title": "Appearance"
       }
     }
   },
@@ -621,5 +638,6 @@
     "reset": "Reset to default directory",
     "resetConfirmContent": "RecoPaste will move the current history database, settings, and resource cache back to the default data directory, then delete the current custom data directory after migration succeeds.",
     "resetConfirmTitle": "Reset Data Directory"
-  }
+  },
+  "toggleTheme": "Switch between light and dark themes"
 }

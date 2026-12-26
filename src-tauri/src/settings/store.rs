@@ -373,21 +373,23 @@ fn deep_merge(base: &mut serde_json::Value, patch: serde_json::Value) {
     }
 }
 
+/// 为跨模块的设置持久化测试创建隔离的默认配置。
+#[cfg(test)]
+pub(crate) fn test_store(directory: &Path) -> SettingsStore {
+    let path = directory.join(FILENAME);
+    let current = Settings::default();
+    write_atomic(&path, &current).unwrap();
+
+    SettingsStore {
+        path: RwLock::new(path),
+        current: RwLock::new(current),
+        updates: Arc::new(AsyncMutex::new(())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn test_store(directory: &Path) -> SettingsStore {
-        let path = directory.join(FILENAME);
-        let current = Settings::default();
-        write_atomic(&path, &current).unwrap();
-
-        SettingsStore {
-            path: RwLock::new(path),
-            current: RwLock::new(current),
-            updates: Arc::new(AsyncMutex::new(())),
-        }
-    }
 
     #[test]
     fn system_effect_failure_returns_error_without_persisting_settings() {

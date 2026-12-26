@@ -1,4 +1,6 @@
+import { Segmented } from "antd";
 import type { FC } from "react";
+import { useTranslation } from "react-i18next";
 import type {
   ChangeStorageLocationResult,
   CleanCacheResult,
@@ -12,6 +14,7 @@ import type {
   PreferenceSettingChangeHandler,
   SettingValue,
 } from "../../types/preferences";
+import { translatePreferenceOption } from "../../utils/preferenceI18n";
 import ActionControl from "./ActionControl";
 import CaptureOrderControl from "./CaptureOrderControl";
 import ClipboardGroupSelectControl from "./ClipboardGroupSelectControl";
@@ -22,6 +25,7 @@ import { SegmentedSelectControl, SelectControl } from "./SelectControls";
 import ShortcutRecorderControl from "./ShortcutRecorderControl";
 import ShortcutTagsControl from "./ShortcutTagsControl";
 import SortableCheckboxTreeControl from "./SortableCheckboxTreeControl";
+import SourceAppsControl from "./SourceAppsControl";
 import StatusControl from "./StatusControl";
 import SwitchControl from "./SwitchControl";
 import TextareaControl from "./TextareaControl";
@@ -57,6 +61,11 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
     onChange,
   } = props;
 
+  const { t } = useTranslation("preferences");
+  const handleModeChange = async (mode: string | number) => {
+    await onChange(setting, mode === "lightweight");
+  };
+
   const handleLanguageChange = async (nextLanguage: Language) => {
     await onChange(setting, nextLanguage);
   };
@@ -74,6 +83,19 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
     case "permission":
       return <PermissionControl disabled={disabled} setting={setting} />;
     case "segmented":
+      if (setting.id === "window.lightweightMode") {
+        const options = setting.control.options.map((option) => {
+          return translatePreferenceOption(t, setting, option);
+        });
+        return (
+          <Segmented
+            disabled={disabled}
+            onChange={handleModeChange}
+            options={options}
+            value={value ? "lightweight" : "performance"}
+          />
+        );
+      }
       if (setting.id === "appearance.language") {
         return (
           <LanguageSwitcher
@@ -165,8 +187,15 @@ const PreferenceSettingControl: FC<PreferenceSettingControlProps> = (props) => {
           value={typeof value === "string" ? value : ""}
         />
       );
-    case "textarea":
     case "appExclusion":
+      return (
+        <SourceAppsControl
+          disabled={disabled}
+          setting={setting}
+          settings={settings}
+        />
+      );
+    case "textarea":
       return (
         <TextareaControl
           disabled={disabled}

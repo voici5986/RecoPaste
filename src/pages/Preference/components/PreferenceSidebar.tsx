@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { StorageUsage } from "@/commands";
 import { cn } from "@/utils/cn";
 import { preferenceTabs } from "../config/preferenceSchema";
-import { APP_NAME_PLACEHOLDER, PREFERENCE_TAB_META } from "../constants";
+import { APP_NAME_PLACEHOLDER } from "../constants";
 import type {
   PreferenceStorageState,
   PreferenceTabId,
@@ -36,9 +36,12 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
   const appNameLabel = appName.length > 0 ? appName : APP_NAME_PLACEHOLDER;
   const appVersionLabel = appVersion.length > 0 ? `v${appVersion}` : "";
 
+  const handleOpenStorage = () => {
+    onTabSelect("data");
+  };
   return (
     <aside
-      className="border-ant-border-secondary bg-ant-container flex w-56 shrink-0 flex-col border-r"
+      className="border-ant-border-secondary bg-ant-container flex w-56 shrink-0 flex-col overflow-y-auto border-r"
       data-tauri-drag-region
     >
       <div className="flex items-center gap-2 px-4 py-4">
@@ -63,18 +66,18 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
         data-tauri-drag-region
       >
         {preferenceTabs.map((tab) => {
-          const meta = PREFERENCE_TAB_META[tab.id];
           const selected = tab.id === activeTabId;
           const handleClick = () => {
             onTabSelect(tab.id);
           };
 
-          return (
+          const button = (
             <button
+              aria-current={selected ? "page" : void 0}
               className={cn(
-                "group rounded-1.75 focus-visible:ring-ant-primary relative flex h-10 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2 text-left transition-colors focus-visible:ring-1 motion-reduce:transition-none",
+                "group rounded-1.75 focus-visible:ring-ant-primary relative flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-2 text-left transition-colors focus-visible:ring-1 motion-reduce:transition-none",
                 selected
-                  ? meta.activeClass
+                  ? "bg-ant-primary-bg text-ant-primary"
                   : "text-ant-secondary hover:bg-ant-fill-tertiary hover:text-ant-text",
               )}
               key={tab.id}
@@ -89,26 +92,26 @@ const PreferenceSidebar: FC<PreferenceSidebarProps> = (props) => {
                     : "text-ant-tertiary group-hover:text-ant-secondary",
                 )}
               >
-                <i aria-hidden="true" className={meta.icon} />
+                <i aria-hidden="true" className={tab.icon} />
               </span>
               <span className="min-w-0 flex-1 truncate text-sm leading-tight font-medium">
                 {translatePreferenceTab(t, tab)}
               </span>
-              <span
-                className={cn(
-                  "h-5 w-0.75 rounded-full transition-colors motion-reduce:transition-none",
-                  selected ? "bg-ant-primary" : "bg-transparent",
-                )}
-              />
             </button>
+          );
+          if (tab.id !== "about") return button;
+          return (
+            <div className="mt-auto pt-3" key={tab.id}>
+              <PreferenceStorageUsagePanel
+                onOpen={handleOpenStorage}
+                state={storageState}
+                storageUsage={storageUsage}
+              />
+              {button}
+            </div>
           );
         })}
       </nav>
-
-      <PreferenceStorageUsagePanel
-        state={storageState}
-        storageUsage={storageUsage}
-      />
     </aside>
   );
 };

@@ -75,59 +75,67 @@
         "title": "应用信息"
       },
       "actions": {
-        "title": "快捷动作"
+        "title": "卡片操作"
       },
       "appearance": {
         "title": "外观与语言"
       },
       "backup": {
-        "description": "导出或导入 RecoPaste 备份包。",
-        "title": "备份迁移"
+        "title": "备份与恢复"
       },
       "capture": {
-        "title": "内容类型"
+        "title": "采集类型"
+      },
+      "cards": {
+        "title": "卡片显示"
       },
       "control": {
-        "title": "系统入口"
+        "title": "系统集成"
       },
-      "copy": {
-        "title": "复制反馈"
+      "deletionProtection": {
+        "title": "删除保护"
       },
-      "diagnostics": {
-        "title": "诊断恢复"
+      "feedback": {
+        "title": "复用与反馈"
+      },
+      "format": {
+        "title": "复制与粘贴格式"
       },
       "globalShortcuts": {
         "title": "全局快捷键"
       },
-      "groups": {
-        "title": "分组管理"
-      },
       "history": {
         "title": "保留与清理"
       },
+      "limits": {
+        "title": "容量与优先级"
+      },
       "localData": {
-        "title": "存储位置"
+        "title": "本地存储"
+      },
+      "maintenance": {
+        "title": "维护与重置"
+      },
+      "mouse": {
+        "title": "鼠标操作"
+      },
+      "onboarding": {
+        "title": "使用引导"
       },
       "organizing": {
-        "title": "收藏与备注"
-      },
-      "paste": {
-        "title": "粘贴行为"
-      },
-      "permissions": {
-        "title": "系统权限"
+        "title": "收藏与分组"
       },
       "preview": {
         "title": "内容预览"
       },
-      "search": {
-        "title": "搜索"
-      },
-      "sensitive": {
+      "privacy": {
         "title": "隐私保护"
       },
-      "source": {
-        "title": "应用过滤"
+      "search": {
+        "title": "搜索行为"
+      },
+      "startup": {
+        "title": "启动与运行"
       },
       "window": {
         "title": "剪贴板窗口"
@@ -444,7 +452,7 @@
       },
       "preview": {
         "delay": {
-          "description": "设置鼠标悬停多久后显示预览。",
+          "description": "每次打开主窗口后首次悬停的等待时间。之后等待 100 ms，预览显示时切换记录无需等待。",
           "options": {
             "ms300": "300ms",
             "ms500": "500ms",
@@ -517,18 +525,24 @@
           "searchPlaceholder": "搜索应用"
         },
         "excludedApps": {
+          "controlLabel": "管理",
+          "count": "已忽略 {{count}} 个应用",
           "description": "从这些应用复制的内容不会进入历史。",
           "title": "忽略应用"
         }
       },
       "window": {
         "idleDestroySeconds": {
-          "description": "偏好设置、预览和右键菜单等非剪贴板窗口隐藏超过此时间后释放 WebView，下次使用时自动重建。",
+          "description": "设置和引导窗口隐藏超过此时间后释放。轻量模式还会释放预览和右键菜单窗口。",
           "title": "非剪贴板窗口空闲释放"
         },
         "lightweightMode": {
-          "description": "隐藏剪贴板窗口后暂停无谓刷新，非剪贴板窗口空闲后释放渲染资源。",
-          "title": "轻量模式"
+          "description": "轻量模式在主窗口隐藏 5 秒后暂停列表查询，按需加载预览。性能模式在首屏显示后预热预览，保留预览和右键菜单，并合并后台刷新。",
+          "options": {
+            "lightweight": "轻量模式",
+            "performance": "性能模式"
+          },
+          "title": "运行模式"
         },
         "position": {
           "description": "选择每次打开剪贴板窗口时的位置。",
@@ -578,23 +592,26 @@
       "about": {
         "title": "关于"
       },
+      "actions": {
+        "title": "操作与保护"
+      },
       "data": {
-        "title": "数据"
+        "title": "数据管理"
+      },
+      "general": {
+        "title": "常规设置"
       },
       "organize": {
-        "title": "历史"
+        "title": "历史管理"
       },
       "record": {
-        "title": "采集"
+        "title": "内容采集"
       },
       "reuse": {
-        "title": "操作"
-      },
-      "shortcuts": {
-        "title": "快捷键"
+        "title": "复制与粘贴"
       },
       "workflow": {
-        "title": "界面"
+        "title": "外观与预览"
       }
     }
   },
@@ -621,5 +638,6 @@
     "reset": "还原默认目录",
     "resetConfirmContent": "将把当前历史数据库、设置文件和资源缓存迁回默认数据目录，并在迁移成功后删除当前自定义数据目录。",
     "resetConfirmTitle": "还原默认数据目录"
-  }
+  },
+  "toggleTheme": "切换明暗主题"
 }

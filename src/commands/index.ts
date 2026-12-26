@@ -703,24 +703,17 @@ export const listAllApps = () => {
 };
 
 /**
- * 手动添加一个来源应用，并返回写入后的应用信息。
+ * 由 Rust 按最新快照合并忽略名单，整批路径校验通过且设置落盘后才写应用资料。
  */
-export const addClipboardAppFromPath = (path: string) => {
-  return call<ClipboardApp>(
-    TAURI_COMMAND.ADD_CLIPBOARD_APP_FROM_PATH,
-    "commands:labels.addApp",
-    { path },
-  );
-};
-
-/**
- * 删除没有被历史记录引用的来源应用，并返回实际删除的应用 id。
- */
-export const deleteUnreferencedClipboardApps = (ids: string[]) => {
+export const saveExcludedApps = (
+  original: string[],
+  draft: string[],
+  paths: string[],
+) => {
   return call<string[]>(
-    TAURI_COMMAND.DELETE_UNREFERENCED_CLIPBOARD_APPS,
-    "commands:labels.deleteApps",
-    { ids },
+    TAURI_COMMAND.SAVE_EXCLUDED_APPS,
+    "commands:labels.saveExcludedApps",
+    { draft, original, paths },
   );
 };
 

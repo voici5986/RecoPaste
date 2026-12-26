@@ -1,7 +1,7 @@
 import type { FC } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
-import { findPreferenceSectionSettings } from "@/pages/Preference/config/preferenceSchema";
+import { requirePreferenceSetting } from "@/pages/Preference/config/preferenceSchema";
 import { commitSettingChange } from "@/pages/Preference/services/preferenceSettings";
 import type {
   PreferenceSetting,
@@ -12,7 +12,9 @@ import type { Settings } from "@/types/settings";
 import OnboardingPreferenceCard from "./OnboardingPreferenceCard";
 import OnboardingStepLayout from "./OnboardingStepLayout";
 
-const PERMISSION_SETTINGS = findPreferenceSectionSettings("permissions");
+const permissionSetting = requirePreferenceSetting(
+  "permissions.runAsAdministrator",
+);
 
 const PermissionsStep: FC = () => {
   const { t } = useTranslation("onboarding");
@@ -32,16 +34,11 @@ const PermissionsStep: FC = () => {
       icon={<i aria-hidden="true" className="i-lucide:shield-check" />}
       title={t("permissions.title")}
     >
-      {PERMISSION_SETTINGS.map((setting) => {
-        return (
-          <OnboardingPreferenceCard
-            key={setting.id}
-            onChange={handleChange}
-            setting={setting}
-            settings={settings}
-          />
-        );
-      })}
+      <OnboardingPreferenceCard
+        onChange={handleChange}
+        setting={permissionSetting}
+        settings={settings}
+      />
     </OnboardingStepLayout>
   );
 };

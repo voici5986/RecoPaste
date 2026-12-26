@@ -2,19 +2,12 @@ import { useMount } from "ahooks";
 import type { FC } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
+import { saveExcludedApps } from "@/commands";
 import SourceAppsTransfer from "@/pages/Preference/components/SourceAppsTransfer";
-import { requirePreferenceSetting } from "@/pages/Preference/config/preferenceSchema";
-import { commitSettingChange } from "@/pages/Preference/services/preferenceSettings";
-import type {
-  PreferenceSetting,
-  SettingValue,
-} from "@/pages/Preference/types/preferences";
 import { settingsState } from "@/stores/settings";
-import { preloadSourceApps } from "@/stores/sourceApps";
+import { preloadSourceApps, refreshSourceApps } from "@/stores/sourceApps";
 import type { Settings } from "@/types/settings";
 import OnboardingStepLayout from "./OnboardingStepLayout";
-
-const EXCLUDED_APPS_SETTING = requirePreferenceSetting("source.excludedApps");
 
 const IgnoreAppsStep: FC = () => {
   const { t } = useTranslation("onboarding");
@@ -24,11 +17,18 @@ const IgnoreAppsStep: FC = () => {
     void preloadSourceApps();
   });
 
-  const handleExcludedAppsChange = async (
-    setting: PreferenceSetting,
-    value: SettingValue,
-  ) => {
-    await commitSettingChange(setting, value);
+  const excludedAppIds = settings.clipboard.filters.excludedAppIds;
+  const handleExcludedAppsChange = async (ids: string[], path?: string) => {
+    try {
+      const saved = await saveExcludedApps(
+        excludedAppIds,
+        ids,
+        path ? [path] : [],
+      );
+      if (path) await refreshSourceApps(saved);
+    } catch {
+      // 命令层已提示错误，保持原名单。
+    }
   };
 
   return (
@@ -39,9 +39,8 @@ const IgnoreAppsStep: FC = () => {
       title={t("ignoreApps.title")}
     >
       <SourceAppsTransfer
-        excludedAppsSetting={EXCLUDED_APPS_SETTING}
+        excludedAppIds={excludedAppIds}
         onChange={handleExcludedAppsChange}
-        settings={settings}
       />
     </OnboardingStepLayout>
   );

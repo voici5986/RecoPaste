@@ -11,6 +11,7 @@ import {
 } from "../utils/storageUsage";
 
 interface PreferenceStorageUsagePanelProps {
+  onOpen: () => void;
   state: PreferenceStorageState;
   storageUsage: StorageUsage | null;
 }
@@ -22,7 +23,7 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
   props,
 ) => {
   const { t } = useTranslation("preferences");
-  const { state, storageUsage } = props;
+  const { onOpen, state, storageUsage } = props;
   const isReady = state === "ready" && storageUsage !== null;
   const totalLabel = storageUsage ? formatBytes(storageUsage.totalBytes) : "--";
   const targetLabel = storageUsage
@@ -40,9 +41,13 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
     : { bg: "bg-ant-success", text: "text-ant-success" };
 
   return (
-    <div className="px-3 pb-3">
-      <div className="rounded-2 border-ant-border-secondary bg-ant-fill-quaternary border px-3 py-3">
-        <div className="flex min-w-0 items-start gap-2.5">
+    <button
+      className="w-full cursor-pointer border-0 bg-transparent p-0 pb-3 text-left"
+      onClick={onOpen}
+      type="button"
+    >
+      <span className="rounded-2 border-ant-border-secondary bg-ant-fill-quaternary hover:bg-ant-fill-tertiary block border px-3 py-3">
+        <span className="flex min-w-0 items-start gap-2.5">
           <span
             className={cn(
               "flex size-7 shrink-0 items-center justify-center text-lg",
@@ -51,22 +56,22 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
           >
             <i aria-hidden="true" className="i-lucide:hard-drive" />
           </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-ant-text truncate text-sm leading-tight font-medium">
+          <span className="min-w-0 flex-1">
+            <span className="text-ant-text block truncate text-sm leading-tight font-medium">
               {t("storage.title")}
-            </div>
-            <div
+            </span>
+            <span
               className={cn(
-                "mt-1 truncate text-xs leading-tight font-medium",
+                "mt-1 block truncate text-xs leading-tight font-medium",
                 state === "error" ? "text-ant-error" : "text-ant-secondary",
               )}
             >
               {state === "error" ? t("storage.error") : usageLabel}
-            </div>
-          </div>
-        </div>
+            </span>
+          </span>
+        </span>
 
-        <div className="bg-ant-fill-secondary mt-3 h-1 overflow-hidden rounded-full">
+        <span className="bg-ant-fill-secondary mt-3 block h-1 overflow-hidden rounded-full">
           <span
             className={cn(
               "block h-full rounded-full transition-all motion-reduce:transition-none",
@@ -74,9 +79,9 @@ const PreferenceStorageUsagePanel: FC<PreferenceStorageUsagePanelProps> = (
               meterClassName,
             )}
           />
-        </div>
-      </div>
-    </div>
+        </span>
+      </span>
+    </button>
   );
 };
 

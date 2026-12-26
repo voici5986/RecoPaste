@@ -1,159 +1,178 @@
-import { Input } from "antd";
-import type { ChangeEvent, FC } from "react";
-import { useTranslation } from "react-i18next";
-import { cn } from "@/utils/cn";
-import { PREFERENCE_TAB_META } from "../constants";
-import type { PreferenceSection, PreferenceTab } from "../types/preferences";
+import { useEventListener } from "ahooks";
+import { Button, Input, type InputRef } from "antd";
 import {
-  translatePreferenceSection,
-  translatePreferenceTab,
-} from "../utils/preferenceI18n";
+  type ChangeEvent,
+  type FC,
+  type KeyboardEvent,
+  useRef,
+  useState,
+} from "react";
+import { useTranslation } from "react-i18next";
+import { requirePreferenceSetting } from "../config/preferenceSchema";
+import type {
+  PreferenceSettingChangeHandler,
+  PreferenceTab,
+} from "../types/preferences";
+import { translatePreferenceTab } from "../utils/preferenceI18n";
 import type { PreferenceSearchResult } from "../utils/preferenceSearch";
-import PreferenceCountTag from "./PreferenceCountTag";
 import PreferenceSearchResults from "./PreferenceSearchResults";
 
 interface PreferenceHeaderProps {
-  activeSectionId: string;
   activeTab: PreferenceTab;
   searchQuery: string;
   searchResults: PreferenceSearchResult[];
-  shouldReduceMotion: boolean;
-  totalSettings: number;
+  onChange: PreferenceSettingChangeHandler;
   onPickSearchResult: (result: PreferenceSearchResult) => void;
-  onSearchChange: (event: ChangeEvent<HTMLInputElement>) => void;
-  onSectionSelect: (sectionId: string) => void;
+  onSearchChange: (query: string) => void;
+}
+
+const themeSetting = requirePreferenceSetting("appearance.theme");
+
+/**
+ * 弹窗关闭后可能只隐藏外层容器，仍留在 DOM 中的对话框不应拦截搜索。
+ */
+function hasVisibleDialog() {
+  for (const dialog of document.querySelectorAll('[role="dialog"]')) {
+    if (dialog.closest('[aria-hidden="true"]')) continue;
+    if (
+      dialog.getClientRects().length > 0 &&
+      getComputedStyle(dialog).visibility === "visible"
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
- * 偏好窗口主区域头部：标题、全局搜索和二级分组导航。
+ * 固定标题与全局搜索。输入法选词和快捷键录制优先于搜索快捷键。
  */
 const PreferenceHeader: FC<PreferenceHeaderProps> = (props) => {
-  const { t } = useTranslation(["preferences", "common"]);
   const {
-    activeSectionId,
     activeTab,
     searchQuery,
     searchResults,
-    shouldReduceMotion,
-    totalSettings,
+    onChange,
     onPickSearchResult,
     onSearchChange,
-    onSectionSelect,
   } = props;
+  const { t } = useTranslation("preferences");
+  const input = useRef<InputRef>(null);
+  const search = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0);
+  const selectedIndex = index < searchResults.length ? index : 0;
+
+  useEventListener("keydown", (event) => {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      !event.ctrlKey ||
+      event.key.toLowerCase() !== "k" ||
+      event.altKey ||
+      event.shiftKey
+    )
+      return;
+    if (
+      hasVisibleDialog() ||
+      (event.target instanceof HTMLInputElement &&
+        event.target !== input.current?.input)
+    )
+      return;
+    event.preventDefault();
+    input.current?.focus();
+    input.current?.select();
+  });
+  useEventListener("pointerdown", (event) => {
+    if (
+      searchQuery &&
+      event.target instanceof Node &&
+      !search.current?.contains(event.target)
+    )
+      onSearchChange("");
+  });
+  const handleInput = (event: ChangeEvent<HTMLInputElement>) => {
+    setIndex(0);
+    onSearchChange(event.target.value);
+  };
+  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      onSearchChange("");
+      return;
+    }
+    const count = searchResults.length;
+    if (!count) return;
+    if (event.key === "Enter") {
+      onPickSearchResult(searchResults[selectedIndex]);
+      input.current?.blur();
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setIndex(
+        (selectedIndex + (event.key === "ArrowDown" ? 1 : -1) + count) % count,
+      );
+    }
+  };
+  const toggleTheme = () => {
+    const dark = document.documentElement.classList.contains("dark");
+    void onChange(themeSetting, dark ? "light" : "dark");
+  };
 
   return (
     <header
-      className="border-ant-border-secondary bg-ant-container shrink-0 border-b px-6 pt-4 pb-2"
+      className="border-ant-border-secondary bg-ant-container relative z-3 shrink-0 border-b"
       data-tauri-drag-region
     >
       <div
-        className="flex items-center justify-between gap-5"
+        className="mx-auto flex h-16 max-w-260 items-center gap-3 px-6"
         data-tauri-drag-region
       >
-        <div className="min-w-0">
-          <h1 className="text-ant-text m-0 flex items-center gap-2 text-lg leading-snug font-semibold">
+        <h1
+          className="m-0 mr-auto truncate text-lg font-semibold"
+          data-tauri-drag-region
+        >
+          {translatePreferenceTab(t, activeTab)}
+        </h1>
+        <div className="relative w-64" ref={search}>
+          <Input
+            allowClear
+            autoCapitalize="off"
+            autoCorrect="off"
+            onChange={handleInput}
+            onKeyDown={handleKeyDown}
+            placeholder={t("search.placeholder")}
+            prefix={
+              <i
+                aria-hidden="true"
+                className="i-lucide:search text-ant-secondary text-base"
+              />
+            }
+            ref={input}
+            spellCheck={false}
+            suffix={<kbd className="text-ant-secondary text-xs">Ctrl K</kbd>}
+            value={searchQuery}
+          />
+          <PreferenceSearchResults
+            onPick={onPickSearchResult}
+            query={searchQuery.trim()}
+            results={searchResults}
+            selectedIndex={selectedIndex}
+          />
+        </div>
+        <Button
+          aria-label={t("toggleTheme")}
+          icon={
             <i
               aria-hidden="true"
-              className={cn(
-                "text-ant-primary text-lg",
-                PREFERENCE_TAB_META[activeTab.id].icon,
-              )}
+              className="i-lucide:moon dark:i-lucide:sun text-ant-secondary text-lg"
             />
-            <span className="truncate">
-              {translatePreferenceTab(t, activeTab)}
-            </span>
-          </h1>
-        </div>
-
-        <div className="flex shrink-0 items-center">
-          <div className="relative z-3 w-64">
-            <Input
-              allowClear
-              autoCapitalize="off"
-              autoCorrect="off"
-              className="border-ant-border-secondary bg-ant-fill-quaternary text-ant-text"
-              onChange={onSearchChange}
-              placeholder={t("preferences:search.placeholder")}
-              prefix={
-                <i
-                  aria-hidden="true"
-                  className="i-lucide:search text-ant-secondary text-base"
-                />
-              }
-              spellCheck={false}
-              value={searchQuery}
-            />
-
-            <PreferenceSearchResults
-              onPick={onPickSearchResult}
-              query={searchQuery.trim()}
-              results={searchResults}
-              shouldReduceMotion={shouldReduceMotion}
-            />
-          </div>
-        </div>
+          }
+          onClick={toggleTheme}
+          title={t("toggleTheme")}
+          type="text"
+        />
       </div>
-
-      <SectionTabs
-        activeSectionId={activeSectionId}
-        onSectionSelect={onSectionSelect}
-        sections={activeTab.sections}
-        totalSettings={totalSettings}
-      />
     </header>
   );
 };
-
-interface SectionTabsProps {
-  activeSectionId: string;
-  sections: PreferenceSection[];
-  totalSettings: number;
-  onSectionSelect: (sectionId: string) => void;
-}
-
-/**
- * 偏好页二级分组导航，紧贴标题栏用于快速切换当前分类。
- */
-const SectionTabs: FC<SectionTabsProps> = (props) => {
-  const { t } = useTranslation(["preferences", "common"]);
-  const { activeSectionId, sections, totalSettings, onSectionSelect } = props;
-
-  return (
-    <div className="mt-3 flex items-center gap-3" data-tauri-drag-region>
-      {sections.map((section) => {
-        const selected = section.id === activeSectionId;
-        const handleClick = () => {
-          onSectionSelect(section.id);
-        };
-
-        return (
-          <button
-            className={cn(
-              "focus-visible:ring-ant-primary relative h-7.5 cursor-pointer border-0 bg-transparent px-0.5 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-1 motion-reduce:transition-none",
-              selected
-                ? "text-ant-text"
-                : "text-ant-secondary hover:text-ant-text",
-            )}
-            key={section.id}
-            onClick={handleClick}
-            type="button"
-          >
-            {translatePreferenceSection(t, section, "title")}
-            <span
-              className={cn(
-                "absolute right-0 bottom-0 left-0 h-0.5 rounded-full transition-colors motion-reduce:transition-none",
-                selected ? "bg-ant-primary" : "bg-transparent",
-              )}
-            />
-          </button>
-        );
-      })}
-
-      <PreferenceCountTag className="ml-auto">
-        {t("common:units.settings", { count: totalSettings })}
-      </PreferenceCountTag>
-    </div>
-  );
-};
-
 export default PreferenceHeader;

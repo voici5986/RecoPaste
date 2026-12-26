@@ -6,32 +6,18 @@ import type { FC } from "react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
-import {
-  addClipboardAppFromPath,
-  deleteUnreferencedClipboardApps,
-} from "@/commands";
 import AssetImage from "@/components/AssetImage";
 import CustomIconButton from "@/components/CustomIconButton";
 import Tooltip from "@/components/Tooltip";
-import {
-  mergeSourceApp,
-  refreshSourceApps,
-  removeSourceApps,
-  sourceAppsState,
-} from "@/stores/sourceApps";
+import { refreshSourceApps, sourceAppsState } from "@/stores/sourceApps";
 import type { ClipboardApp } from "@/types/clipboard";
-import type { Settings } from "@/types/settings";
 import { log } from "@/utils/log";
-import type {
-  PreferenceSetting,
-  PreferenceSettingChangeHandler,
-} from "../types/preferences";
 import PreferenceCountTag from "./PreferenceCountTag";
 
 interface SourceAppsTransferProps {
-  excludedAppsSetting: PreferenceSetting;
-  settings: Settings;
-  onChange: PreferenceSettingChangeHandler;
+  excludedAppIds: string[];
+  onAddingChange?: (adding: boolean) => void;
+  onChange: (ids: string[], path?: string) => void | Promise<void>;
 }
 
 interface SourceAppTransferItem {
@@ -46,32 +32,20 @@ interface SourceAppTransferItem {
  */
 const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
   const { t } = useTranslation("preferences");
-  const { excludedAppsSetting, settings, onChange } = props;
+  const { excludedAppIds, onChange, onAddingChange } = props;
   const sourceApps = useSnapshot(sourceAppsState);
-  const excludedAppIds = settings.clipboard.filters.excludedAppIds;
   const [adding, setAdding] = useState(false);
 
   const dataSource = useMemo(() => {
-    return buildTransferItems(sourceApps.apps);
-  }, [sourceApps.apps]);
-
-  const targetKeys = useMemo(() => {
-    const knownKeys = new Set(
-      dataSource.map((item) => {
-        return item.key;
-      }),
-    );
-
-    return excludedAppIds.filter((id) => {
-      return knownKeys.has(id);
-    });
-  }, [dataSource, excludedAppIds]);
+    return buildTransferItems(sourceApps.apps, excludedAppIds);
+  }, [sourceApps.apps, excludedAppIds]);
 
   /**
    * 手动添加一个来源应用，成功后直接加入已忽略列表。
    */
   const handleAddApp = async () => {
     setAdding(true);
+    onAddingChange?.(true);
 
     try {
       const selected = await open({
@@ -87,16 +61,13 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
       });
       if (!selected) return;
 
-      const added = await addClipboardAppFromPath(selected);
-      mergeSourceApp(added);
-      await onChange(
-        excludedAppsSetting,
-        mergeExcludedAppIds(excludedAppIds, added.id),
-      );
+      if (!excludedAppIds.includes(selected))
+        await onChange([...excludedAppIds, selected], selected);
     } catch (error) {
       log.warn("add source app failed", error);
     } finally {
       setAdding(false);
+      onAddingChange?.(false);
     }
   };
 
@@ -115,17 +86,14 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
       return String(key);
     });
 
-    await onChange(excludedAppsSetting, nextExcludedAppIds);
-
-    const removedIds = diffRemovedIds(excludedAppIds, nextExcludedAppIds);
-    if (removedIds.length === 0) return;
-
-    const deletedIds = await deleteUnreferencedClipboardApps(removedIds);
-    removeSourceApps(deletedIds);
+    await onChange(nextExcludedAppIds);
   };
 
-  const sourceCountLabel = formatCountLabel(t, dataSource.length);
-  const targetCountLabel = formatCountLabel(t, targetKeys.length);
+  const sourceCountLabel = formatCountLabel(
+    t,
+    dataSource.length - excludedAppIds.length,
+  );
+  const targetCountLabel = formatCountLabel(t, excludedAppIds.length);
   const sourceTitle = (
     <div className="flex min-w-0 items-center justify-between gap-2">
       <span className="flex min-w-0 items-center gap-1">
@@ -171,10 +139,7 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
   );
 
   return (
-    <div
-      className="flex h-full min-h-0 flex-col"
-      data-preference-setting-id={excludedAppsSetting.id}
-    >
+    <div className="flex h-full min-h-0 flex-col">
       <Transfer<SourceAppTransferItem>
         className="source-apps-transfer h-full min-h-0"
         classNames={{
@@ -184,6 +149,7 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
           title: "ms-0! min-w-0 flex-1! text-start!",
         }}
         dataSource={dataSource}
+        disabled={adding}
         filterOption={filterTransferItem}
         locale={{
           itemsUnit: t("schema.settings.source.appTransfer.itemsUnit"),
@@ -198,7 +164,7 @@ const SourceAppsTransfer: FC<SourceAppsTransferProps> = (props) => {
         render={renderTransferItem}
         showSearch
         showSelectAll={false}
-        targetKeys={targetKeys}
+        targetKeys={excludedAppIds}
         titles={[sourceTitle, targetTitle]}
       />
     </div>
@@ -212,6 +178,7 @@ export default SourceAppsTransfer;
  */
 function buildTransferItems(
   apps: ReadonlyArray<ClipboardApp>,
+  excludedAppIds: string[],
 ): SourceAppTransferItem[] {
   const items = new Map(
     apps.map((app) => {
@@ -227,30 +194,21 @@ function buildTransferItems(
     }),
   );
 
+  // 尚未保存的路径和暂时无法枚举的应用也必须可以移出忽略名单。
+  for (const id of excludedAppIds) {
+    if (!items.has(id))
+      items.set(id, {
+        description: id,
+        iconPath: null,
+        key: id,
+        title: id.split(/[\\/]/).pop() || id,
+      });
+  }
+
   return Array.from(items.values()).sort((left, right) => {
     return left.title
       .toLocaleLowerCase()
       .localeCompare(right.title.toLocaleLowerCase());
-  });
-}
-
-/**
- * 把手动添加的应用 id 追加到忽略列表，已存在时保持原列表不变。
- */
-function mergeExcludedAppIds(excludedAppIds: string[], appId: string) {
-  if (excludedAppIds.includes(appId)) return excludedAppIds;
-
-  return [...excludedAppIds, appId];
-}
-
-/**
- * 计算这次从已忽略列表移除的应用 id。
- */
-function diffRemovedIds(previousIds: string[], nextIds: string[]) {
-  const next = new Set(nextIds);
-
-  return previousIds.filter((id) => {
-    return !next.has(id);
   });
 }
 

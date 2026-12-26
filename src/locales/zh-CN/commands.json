@@ -11,7 +11,6 @@
   },
   "error": "{{label}}失败：{{message}}",
   "labels": {
-    "addApp": "添加应用",
     "cancelFavorite": "取消收藏",
     "changeStorageLocation": "更改数据目录",
     "cleanCache": "清理缓存",
@@ -21,7 +20,6 @@
     "copy": "复制",
     "copySavedClip": "复制收藏片段",
     "delete": "删除",
-    "deleteApps": "删除应用",
     "deleteClipboardGroup": "删除分组",
     "deleteSavedClip": "删除收藏片段",
     "drag": "拖拽",
@@ -60,6 +58,7 @@
     "reveal": "打开位置",
     "saveClipboardGroup": "保存分组",
     "saveClipboardGroupsLayout": "保存分组布局",
+    "saveExcludedApps": "保存忽略应用",
     "saveImage": "保存图片",
     "saveNote": "保存备注",
     "saveOnboarding": "保存引导进度",

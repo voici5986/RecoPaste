@@ -1,3 +1,4 @@
+/* @unocss-include */
 import { CAPTURE_KIND_OPTIONS } from "@/constants/captureKinds";
 import { ITEM_ACTION_OPTIONS } from "@/constants/itemActions";
 import { LANGUAGE_OPTIONS } from "@/constants/languages";
@@ -24,10 +25,129 @@ const MIDDLE_CLICK_ACTION_OPTIONS = [
 const PREVIEW_TEXT_MODE_OPTIONS = [{ value: "auto" }, { value: "plainText" }];
 export const preferenceTabs: PreferenceTab[] = [
   {
+    icon: "i-lucide:settings",
+    id: "general",
+    sections: [
+      {
+        icon: "i-lucide:power",
+        id: "startup",
+        settings: [
+          {
+            control: { type: "switch" },
+            id: "control.autoStart",
+            keywords: ["startup", "login", "autostart"],
+            path: ["general", "autoStart"],
+            value: (settings) => {
+              return settings.general.autoStart;
+            },
+          },
+          {
+            control: {
+              kind: "runAsAdministrator",
+              type: "permission",
+            },
+            id: "permissions.runAsAdministrator",
+            keywords: [
+              "administrator",
+              "admin",
+              "permission",
+              "windows",
+              "uac",
+            ],
+          },
+          {
+            control: {
+              options: [{ value: "lightweight" }, { value: "performance" }],
+              type: "segmented",
+            },
+            id: "window.lightweightMode",
+            keywords: ["system", "performance", "memory", "idle"],
+            path: ["clipboard", "window", "lightweightMode"],
+            value: (settings) => {
+              return settings.clipboard.window.lightweightMode;
+            },
+          },
+          {
+            control: {
+              max: 86400,
+              min: 5,
+              suffixKey: "seconds",
+              type: "number",
+            },
+            id: "window.idleDestroySeconds",
+            keywords: ["system", "idle", "destroy", "seconds"],
+            path: ["clipboard", "window", "idleDestroySeconds"],
+            value: (settings) => {
+              return settings.clipboard.window.idleDestroySeconds;
+            },
+          },
+        ],
+      },
+      {
+        icon: "i-lucide:monitor",
+        id: "control",
+        settings: [
+          {
+            control: { type: "switch" },
+            id: "control.trayIcon",
+            keywords: ["tray", "taskbar", "system"],
+            path: ["general", "trayIcon"],
+            value: (settings) => {
+              return settings.general.trayIcon;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "control.dockIcon",
+            keywords: ["taskbar", "icon"],
+            path: ["general", "dockIcon"],
+            value: (settings) => {
+              return settings.general.dockIcon;
+            },
+          },
+        ],
+      },
+      {
+        icon: "i-lucide:keyboard",
+        id: "globalShortcuts",
+        settings: [
+          {
+            control: { type: "shortcutRecorder" },
+            id: "shortcuts.openClipboard",
+            keywords: ["shortcut", "hotkey", "open"],
+            path: ["shortcuts", "openClipboard"],
+            value: (settings) => {
+              return settings.shortcuts.openClipboard;
+            },
+          },
+          {
+            control: { type: "shortcutRecorder" },
+            id: "shortcuts.openPreference",
+            keywords: ["shortcut", "hotkey", "preference"],
+            path: ["shortcuts", "openPreference"],
+            value: (settings) => {
+              return settings.shortcuts.openPreference;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "shortcuts.winV",
+            keywords: ["win", "winv", "windows", "clipboard history", "super"],
+            path: ["shortcuts", "winV"],
+            value: (settings) => {
+              return settings.shortcuts.winV;
+            },
+          },
+        ],
+      },
+    ],
+  },
+  {
     icon: "i-lucide:clipboard-plus",
     id: "record",
     sections: [
       {
+        icon: "i-lucide:layers",
         id: "capture",
         settings: [
           {
@@ -75,6 +195,12 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.capture.files;
             },
           },
+        ],
+      },
+      {
+        icon: "i-lucide:list-ordered",
+        id: "limits",
+        settings: [
           {
             control: { min: 0, suffixKey: "mb", type: "number" },
             id: "capture.maxTextMb",
@@ -108,21 +234,8 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
-        id: "source",
-        settings: [
-          {
-            control: { type: "appExclusion" },
-            id: "source.excludedApps",
-            keywords: ["exclude", "ignore", "app", "source"],
-            path: ["clipboard", "filters", "excludedAppIds"],
-            value: (settings) => {
-              return settings.clipboard.filters.excludedAppIds;
-            },
-          },
-        ],
-      },
-      {
-        id: "sensitive",
+        icon: "i-lucide:shield-check",
+        id: "privacy",
         settings: [
           {
             control: { type: "switch" },
@@ -142,6 +255,15 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.sensitive.redactSecrets;
             },
           },
+          {
+            control: { type: "appExclusion" },
+            id: "source.excludedApps",
+            keywords: ["exclude", "ignore", "app", "source"],
+            path: ["clipboard", "filters", "excludedAppIds"],
+            value: (settings) => {
+              return settings.clipboard.filters.excludedAppIds;
+            },
+          },
         ],
       },
     ],
@@ -151,6 +273,7 @@ export const preferenceTabs: PreferenceTab[] = [
     id: "organize",
     sections: [
       {
+        icon: "i-lucide:clock-3",
         id: "history",
         settings: [
           {
@@ -188,6 +311,7 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
+        icon: "i-lucide:folder-heart",
         id: "organizing",
         settings: [
           {
@@ -199,11 +323,6 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.content.autoFavorite;
             },
           },
-        ],
-      },
-      {
-        id: "groups",
-        settings: [
           {
             control: { type: "action" },
             id: "organizing.customGroups",
@@ -212,6 +331,7 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
+        icon: "i-lucide:search",
         id: "search",
         settings: [
           {
@@ -237,11 +357,12 @@ export const preferenceTabs: PreferenceTab[] = [
     ],
   },
   {
-    icon: "i-lucide:mouse-pointer-click",
+    icon: "i-lucide:copy",
     id: "reuse",
     sections: [
       {
-        id: "paste",
+        icon: "i-lucide:mouse",
+        id: "mouse",
         settings: [
           {
             control: {
@@ -267,6 +388,21 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.content.middleClick;
             },
           },
+        ],
+      },
+      {
+        icon: "i-lucide:clipboard-paste",
+        id: "format",
+        settings: [
+          {
+            control: { type: "switch" },
+            id: "copy.plainDefault",
+            keywords: ["copy", "plain", "format"],
+            path: ["clipboard", "content", "copyPlain"],
+            value: (settings) => {
+              return settings.clipboard.content.copyPlain;
+            },
+          },
           {
             control: { type: "switch" },
             id: "paste.plainDefault",
@@ -288,15 +424,16 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
-        id: "copy",
+        icon: "i-lucide:volume-2",
+        id: "feedback",
         settings: [
           {
             control: { type: "switch" },
-            id: "copy.plainDefault",
-            keywords: ["copy", "plain", "format"],
-            path: ["clipboard", "content", "copyPlain"],
+            id: "copy.updateOnReuse",
+            keywords: ["copy", "paste", "reuse", "recent", "updated"],
+            path: ["clipboard", "content", "updateOnReuse"],
             value: (settings) => {
-              return settings.clipboard.content.copyPlain;
+              return settings.clipboard.content.updateOnReuse;
             },
           },
           {
@@ -310,15 +447,6 @@ export const preferenceTabs: PreferenceTab[] = [
           },
           {
             control: { type: "switch" },
-            id: "copy.updateOnReuse",
-            keywords: ["copy", "paste", "reuse", "recent", "updated"],
-            path: ["clipboard", "content", "updateOnReuse"],
-            value: (settings) => {
-              return settings.clipboard.content.updateOnReuse;
-            },
-          },
-          {
-            control: { type: "switch" },
             id: "copy.sound",
             keywords: ["sound", "feedback", "copy"],
             path: ["clipboard", "feedback", "copySound"],
@@ -328,7 +456,14 @@ export const preferenceTabs: PreferenceTab[] = [
           },
         ],
       },
+    ],
+  },
+  {
+    icon: "i-lucide:zap",
+    id: "actions",
+    sections: [
       {
+        icon: "i-lucide:mouse-pointer-click",
         id: "actions",
         settings: [
           {
@@ -356,15 +491,12 @@ export const preferenceTabs: PreferenceTab[] = [
               return settings.clipboard.content.deleteConfirm;
             },
           },
-          {
-            control: { type: "switch" },
-            id: "actions.deleteFavoriteConfirm",
-            keywords: ["delete", "favorite", "confirm"],
-            path: ["clipboard", "content", "deleteFavoriteConfirm"],
-            value: (settings) => {
-              return settings.clipboard.content.deleteFavoriteConfirm;
-            },
-          },
+        ],
+      },
+      {
+        icon: "i-lucide:shield-check",
+        id: "deletionProtection",
+        settings: [
           {
             control: { type: "switch" },
             id: "actions.deleteFavoriteItems",
@@ -376,20 +508,11 @@ export const preferenceTabs: PreferenceTab[] = [
           },
           {
             control: { type: "switch" },
-            id: "actions.deletePinnedConfirm",
-            keywords: ["delete", "pinned", "pin", "confirm"],
-            path: ["clipboard", "content", "deletePinnedConfirm"],
+            id: "actions.deleteFavoriteConfirm",
+            keywords: ["delete", "favorite", "confirm"],
+            path: ["clipboard", "content", "deleteFavoriteConfirm"],
             value: (settings) => {
-              return settings.clipboard.content.deletePinnedConfirm;
-            },
-          },
-          {
-            control: { type: "switch" },
-            id: "actions.deletePinnedItems",
-            keywords: ["delete", "pinned", "pin", "allow"],
-            path: ["clipboard", "content", "deletePinnedItems"],
-            value: (settings) => {
-              return settings.clipboard.content.deletePinnedItems;
+              return settings.clipboard.content.deleteFavoriteConfirm;
             },
           },
           {
@@ -406,72 +529,68 @@ export const preferenceTabs: PreferenceTab[] = [
                 .deleteFavoriteItemsOnlyInFavoriteGroup;
             },
           },
+          {
+            control: { type: "switch" },
+            id: "actions.deletePinnedItems",
+            keywords: ["delete", "pinned", "pin", "allow"],
+            path: ["clipboard", "content", "deletePinnedItems"],
+            value: (settings) => {
+              return settings.clipboard.content.deletePinnedItems;
+            },
+          },
+          {
+            control: { type: "switch" },
+            id: "actions.deletePinnedConfirm",
+            keywords: ["delete", "pinned", "pin", "confirm"],
+            path: ["clipboard", "content", "deletePinnedConfirm"],
+            value: (settings) => {
+              return settings.clipboard.content.deletePinnedConfirm;
+            },
+          },
         ],
       },
     ],
   },
   {
-    icon: "i-lucide:panel-top",
+    icon: "i-lucide:palette",
     id: "workflow",
     sections: [
       {
-        id: "window",
+        icon: "i-lucide:sun",
+        id: "appearance",
         settings: [
           {
             control: {
               options: [
-                { value: "followCursor" },
-                { value: "center" },
-                { value: "remember" },
+                { value: "auto" },
+                { value: "light" },
+                { value: "dark" },
               ],
               type: "segmented",
             },
-            id: "window.position",
-            keywords: ["window", "position", "cursor"],
-            path: ["clipboard", "window", "position"],
+            id: "appearance.theme",
+            keywords: ["theme", "dark", "light"],
+            path: ["appearance", "theme"],
             value: (settings) => {
-              return settings.clipboard.window.position;
+              return settings.appearance.theme;
             },
           },
           {
-            control: { type: "switch" },
-            id: "window.scrollToTopOnOpen",
-            keywords: ["window", "scroll", "top", "open"],
-            path: ["clipboard", "window", "scrollToTopOnOpen"],
-            value: (settings) => {
-              return settings.clipboard.window.scrollToTopOnOpen;
+            control: {
+              options: LANGUAGE_OPTIONS,
+              type: "segmented",
             },
-          },
-          {
-            control: { options: WINDOW_OPEN_RANGE_OPTIONS, type: "select" },
-            id: "window.selectRangeOnOpen",
-            keywords: ["window", "range", "all", "favorite", "open"],
-            path: ["clipboard", "window", "selectRangeOnOpen"],
+            id: "appearance.language",
+            keywords: ["language", "locale", "english"],
+            path: ["appearance", "language"],
             value: (settings) => {
-              return settings.clipboard.window.selectRangeOnOpen;
-            },
-          },
-          {
-            control: { options: WINDOW_OPEN_CATEGORY_OPTIONS, type: "select" },
-            id: "window.selectCategoryOnOpen",
-            keywords: ["window", "category", "kind", "all", "open"],
-            path: ["clipboard", "window", "selectCategoryOnOpen"],
-            value: (settings) => {
-              return settings.clipboard.window.selectCategoryOnOpen;
-            },
-          },
-          {
-            control: { type: "clipboardGroupSelect" },
-            id: "window.selectGroupOnOpen",
-            keywords: ["window", "group", "folder", "all", "open"],
-            path: ["clipboard", "window", "selectGroupOnOpen"],
-            value: (settings) => {
-              return settings.clipboard.window.selectGroupOnOpen;
+              return settings.appearance.language;
             },
           },
         ],
       },
       {
+        icon: "i-lucide:eye",
         id: "preview",
         settings: [
           {
@@ -537,36 +656,9 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
-        id: "appearance",
+        icon: "i-lucide:layout-list",
+        id: "cards",
         settings: [
-          {
-            control: {
-              options: [
-                { value: "auto" },
-                { value: "light" },
-                { value: "dark" },
-              ],
-              type: "segmented",
-            },
-            id: "appearance.theme",
-            keywords: ["theme", "dark", "light"],
-            path: ["appearance", "theme"],
-            value: (settings) => {
-              return settings.appearance.theme;
-            },
-          },
-          {
-            control: {
-              options: LANGUAGE_OPTIONS,
-              type: "segmented",
-            },
-            id: "appearance.language",
-            keywords: ["language", "locale", "english"],
-            path: ["appearance", "language"],
-            value: (settings) => {
-              return settings.appearance.language;
-            },
-          },
           {
             control: { max: 5, min: 1, suffixKey: "lines", type: "number" },
             id: "appearance.textMaxLines",
@@ -606,122 +698,59 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
-        id: "control",
-        settings: [
-          {
-            control: { type: "switch" },
-            id: "control.autoStart",
-            keywords: ["startup", "login", "autostart"],
-            path: ["general", "autoStart"],
-            value: (settings) => {
-              return settings.general.autoStart;
-            },
-          },
-          {
-            control: { type: "switch" },
-            id: "window.lightweightMode",
-            keywords: ["system", "performance", "memory", "idle"],
-            path: ["clipboard", "window", "lightweightMode"],
-            value: (settings) => {
-              return settings.clipboard.window.lightweightMode;
-            },
-          },
-          {
-            control: {
-              max: 86400,
-              min: 5,
-              suffixKey: "seconds",
-              type: "number",
-            },
-            disabledWhen: (settings) => {
-              return !settings.clipboard.window.lightweightMode;
-            },
-            id: "window.idleDestroySeconds",
-            keywords: ["system", "idle", "destroy", "seconds"],
-            parentId: "window.lightweightMode",
-            path: ["clipboard", "window", "idleDestroySeconds"],
-            value: (settings) => {
-              return settings.clipboard.window.idleDestroySeconds;
-            },
-          },
-          {
-            control: { type: "switch" },
-            id: "control.trayIcon",
-            keywords: ["tray", "taskbar", "system"],
-            path: ["general", "trayIcon"],
-            value: (settings) => {
-              return settings.general.trayIcon;
-            },
-          },
-          {
-            control: { type: "switch" },
-            id: "control.dockIcon",
-            keywords: ["taskbar", "icon"],
-            path: ["general", "dockIcon"],
-            value: (settings) => {
-              return settings.general.dockIcon;
-            },
-          },
-          {
-            control: { type: "action" },
-            id: "control.reopenOnboarding",
-            keywords: ["onboarding", "guide", "welcome", "help"],
-          },
-        ],
-      },
-      {
-        id: "permissions",
+        icon: "i-lucide:panels-top-left",
+        id: "window",
         settings: [
           {
             control: {
-              kind: "runAsAdministrator",
-              type: "permission",
+              options: [
+                { value: "followCursor" },
+                { value: "center" },
+                { value: "remember" },
+              ],
+              type: "segmented",
             },
-            id: "permissions.runAsAdministrator",
-            keywords: [
-              "administrator",
-              "admin",
-              "permission",
-              "windows",
-              "uac",
-            ],
-          },
-        ],
-      },
-    ],
-  },
-  {
-    icon: "i-lucide:keyboard",
-    id: "shortcuts",
-    sections: [
-      {
-        id: "globalShortcuts",
-        settings: [
-          {
-            control: { type: "shortcutRecorder" },
-            id: "shortcuts.openClipboard",
-            keywords: ["shortcut", "hotkey", "open"],
-            path: ["shortcuts", "openClipboard"],
+            id: "window.position",
+            keywords: ["window", "position", "cursor"],
+            path: ["clipboard", "window", "position"],
             value: (settings) => {
-              return settings.shortcuts.openClipboard;
-            },
-          },
-          {
-            control: { type: "shortcutRecorder" },
-            id: "shortcuts.openPreference",
-            keywords: ["shortcut", "hotkey", "preference"],
-            path: ["shortcuts", "openPreference"],
-            value: (settings) => {
-              return settings.shortcuts.openPreference;
+              return settings.clipboard.window.position;
             },
           },
           {
             control: { type: "switch" },
-            id: "shortcuts.winV",
-            keywords: ["win", "winv", "windows", "clipboard history", "super"],
-            path: ["shortcuts", "winV"],
+            id: "window.scrollToTopOnOpen",
+            keywords: ["window", "scroll", "top", "open"],
+            path: ["clipboard", "window", "scrollToTopOnOpen"],
             value: (settings) => {
-              return settings.shortcuts.winV;
+              return settings.clipboard.window.scrollToTopOnOpen;
+            },
+          },
+          {
+            control: { options: WINDOW_OPEN_RANGE_OPTIONS, type: "select" },
+            id: "window.selectRangeOnOpen",
+            keywords: ["window", "range", "all", "favorite", "open"],
+            path: ["clipboard", "window", "selectRangeOnOpen"],
+            value: (settings) => {
+              return settings.clipboard.window.selectRangeOnOpen;
+            },
+          },
+          {
+            control: { options: WINDOW_OPEN_CATEGORY_OPTIONS, type: "select" },
+            id: "window.selectCategoryOnOpen",
+            keywords: ["window", "category", "kind", "all", "open"],
+            path: ["clipboard", "window", "selectCategoryOnOpen"],
+            value: (settings) => {
+              return settings.clipboard.window.selectCategoryOnOpen;
+            },
+          },
+          {
+            control: { type: "clipboardGroupSelect" },
+            id: "window.selectGroupOnOpen",
+            keywords: ["window", "group", "folder", "all", "open"],
+            path: ["clipboard", "window", "selectGroupOnOpen"],
+            value: (settings) => {
+              return settings.clipboard.window.selectGroupOnOpen;
             },
           },
         ],
@@ -733,6 +762,7 @@ export const preferenceTabs: PreferenceTab[] = [
     id: "data",
     sections: [
       {
+        icon: "i-lucide:hard-drive",
         id: "localData",
         settings: [
           {
@@ -753,6 +783,7 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
+        icon: "i-lucide:archive",
         id: "backup",
         settings: [
           {
@@ -768,7 +799,8 @@ export const preferenceTabs: PreferenceTab[] = [
         ],
       },
       {
-        id: "diagnostics",
+        icon: "i-lucide:wrench",
+        id: "maintenance",
         settings: [
           {
             control: { type: "action" },
@@ -789,6 +821,18 @@ export const preferenceTabs: PreferenceTab[] = [
     id: "about",
     sections: [
       {
+        icon: "i-lucide:compass",
+        id: "onboarding",
+        settings: [
+          {
+            control: { type: "action" },
+            id: "control.reopenOnboarding",
+            keywords: ["onboarding", "guide", "welcome", "help"],
+          },
+        ],
+      },
+      {
+        icon: "i-lucide:info",
         id: "about",
         settings: [
           {

@@ -1,15 +1,13 @@
-import { useMount } from "ahooks";
+import { useEventListener, useMount } from "ahooks";
 import { Switch } from "antd";
 import type { FC } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getRunAsAdminStatus, restartAsAdmin, setRunAsAdmin } from "@/commands";
 import { getModalApi } from "@/utils/feedback";
 import { log } from "@/utils/log";
 import type { PreferenceSetting } from "../../types/preferences";
 import ControlFrame from "./ControlFrame";
-
-const PERMISSION_POLL_INTERVAL_MS = 1_500;
 
 type PermissionStatus = "granted" | "denied" | "unknown";
 
@@ -106,18 +104,7 @@ const PermissionControl: FC<PermissionControlProps> = (props) => {
     void checkPermission();
   });
 
-  useEffect(() => {
-    if (!isPermissionControl) return;
-    if (permissionState.status === "granted") return;
-
-    const timer = window.setInterval(() => {
-      void checkPermission();
-    }, PERMISSION_POLL_INTERVAL_MS);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [checkPermission, isPermissionControl, permissionState.status]);
+  useEventListener("focus", checkPermission);
 
   if (!isPermissionControl) return null;
 
