@@ -10,6 +10,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { TAURI_COMMAND } from "@/constants/commands";
+import type { PreviewTextState } from "@/constants/preview";
 import i18n from "@/i18n";
 import type {
   ClipboardAction,
@@ -146,7 +147,11 @@ export interface ClipboardPreviewPayload {
   kind: ClipboardKind;
   subKind: ClipboardSubKind | null;
   updatedAt: string;
+  /** Rust 返回的展示用纯文本。富文本没有系统纯文本时为空。 */
   text: string | null;
+  textState: PreviewTextState | null;
+  /** 原始纯文本的 Unicode 码点数，已遮蔽或没有纯文本时不返回。 */
+  textCharCount: number | null;
   imagePath: string | null;
   imageWidth: number | null;
   imageHeight: number | null;

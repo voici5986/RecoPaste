@@ -103,6 +103,8 @@ test("shares a Markdown render between measurement and visible preview", async (
     size: null,
     subKind: null,
     text,
+    textCharCount: text.length,
+    textState: "plain",
     totalFiles: 0,
     updatedAt: "2026-12-17T00:00:00Z",
   };
@@ -111,7 +113,7 @@ test("shares a Markdown render between measurement and visible preview", async (
     await act(async () => {
       root.render(
         <>
-          <PreviewTextMeasure text={text} />
+          <PreviewTextMeasure text={text} textMode="markdown" />
           <PreviewContent payload={payload} textMode="markdown" />
         </>,
       );

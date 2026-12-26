@@ -83,7 +83,7 @@ test("measures at most 17 rows even for a large clipboard payload", async () => 
   for (const count of [16, 17, 18, 10000]) {
     const text = Array(count).fill("中").join("\r\n");
     await act(async () => {
-      root.render(<PreviewTextMeasure text={text} />);
+      root.render(<PreviewTextMeasure text={text} textMode="plainText" />);
     });
     expect(container.querySelectorAll(".preview-text")).toHaveLength(
       Math.min(count, 17),

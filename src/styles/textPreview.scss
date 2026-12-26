@@ -52,24 +52,46 @@
     padding-inline-start: 1.5rem;
   }
 
+  ul {
+    list-style-type: disc;
+  }
+
+  ol {
+    list-style-type: decimal;
+  }
+
+  // 有空行的任务列表会多包一层段落。只移除任务项的圆点，保留相邻普通项的标记。
+  ul > li:has(> .preview-task-marker, > p:first-child > .preview-task-marker) {
+    list-style-type: none;
+  }
+
+  ul > li > .preview-task-marker,
+  ul > li > p:first-child > .preview-task-marker {
+    display: inline-block;
+    width: 1em;
+    margin-inline-start: -1.25em;
+    text-align: center;
+  }
+
   blockquote {
+    --uno: text-ant-secondary border-ant-border-secondary;
     padding-inline-start: 0.75rem;
-    color: var(--ant-color-text-secondary);
-    border-inline-start: 0.2rem solid var(--ant-color-border-secondary);
+    border-inline-start-style: solid;
+    border-inline-start-width: 0.2rem;
   }
 
   code {
+    --uno: bg-ant-fill-tertiary;
     padding: 0.1rem 0.25rem;
     font-family: var(--app-font-family);
-    background: var(--ant-color-fill-tertiary);
     border-radius: 0.25rem;
   }
 
   pre {
+    --uno: bg-ant-fill-quaternary;
     max-width: 100%;
     padding: 0.75rem;
     overflow: auto;
-    background: var(--ant-color-fill-quaternary);
     border-radius: 0.5rem;
   }
 
@@ -99,13 +121,15 @@
 
   th,
   td {
+    --uno: border-ant-border-secondary;
     padding: 0.25rem 0.5rem;
     text-align: start;
-    border: 1px solid var(--ant-color-border-secondary);
+    border-style: solid;
+    border-width: 1px;
   }
 
   a {
-    color: var(--ant-color-link);
+    --uno: text-ant-link;
     text-decoration: underline;
     text-underline-offset: 0.15rem;
   }
@@ -113,8 +137,8 @@
   .hljs-comment,
   .hljs-quote,
   .hljs-meta {
+    --uno: text-ant-secondary;
     font-style: italic;
-    color: var(--ant-color-text-tertiary);
   }
 
   .hljs-keyword,
@@ -122,14 +146,15 @@
   .hljs-literal,
   .hljs-section,
   .hljs-name {
-    color: var(--ant-purple-6);
+    --uno: text-ant-purple-8;
   }
 
   .hljs-string,
   .hljs-attr,
   .hljs-template-tag,
-  .hljs-template-variable {
-    color: var(--ant-green-6);
+  .hljs-template-variable,
+  .hljs-addition {
+    --uno: text-ant-green-8;
   }
 
   .hljs-number,
@@ -137,27 +162,23 @@
   .hljs-bullet,
   .hljs-variable,
   .hljs-constant {
-    color: var(--ant-cyan-7);
+    --uno: text-ant-cyan-8;
   }
 
   .hljs-title,
   .hljs-title.function_,
   .hljs-title.class_ {
-    color: var(--ant-blue-6);
+    --uno: text-ant-blue-8;
   }
 
   .hljs-type,
   .hljs-built_in,
   .hljs-attribute {
-    color: var(--ant-orange-6);
-  }
-
-  .hljs-addition {
-    color: var(--ant-green-7);
+    --uno: text-ant-orange-8;
   }
 
   .hljs-deletion {
-    color: var(--ant-red-6);
+    --uno: text-ant-red-8;
   }
 }
 

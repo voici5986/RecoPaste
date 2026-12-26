@@ -1,6 +1,13 @@
 import { Spin } from "antd";
 import { motion } from "motion/react";
-import { type FC, useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  type FC,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSnapshot } from "valtio";
 import {
   type ClipboardPreviewState,
@@ -14,7 +21,10 @@ import { settingsState } from "@/stores/settings";
 import type { WindowBeforeDestroyPayload } from "@/types/events";
 import { cn } from "@/utils/cn";
 import { log } from "@/utils/log";
-import type { TextPreviewSelection } from "@/utils/textPreviewMode";
+import type {
+  TextPreviewFallback,
+  TextPreviewSelection,
+} from "@/utils/textPreviewMode";
 import {
   PreviewContent,
   PreviewHeader,
@@ -36,6 +46,10 @@ import {
 } from "./layout";
 import { useMeasuredPanelSize } from "./measurement";
 import { usePreviewMotion } from "./motion";
+import {
+  resolveTextPresentation,
+  type TextPresentation,
+} from "./textPresentation";
 
 const EMPTY_RECT = {
   height: 1,
@@ -67,10 +81,16 @@ const Preview: FC = () => {
   const [previewState, setPreviewState] =
     useState<ClipboardPreviewState | null>(null);
   const [payloadResetToken, setPayloadResetToken] = useState(0);
-  const [textMode, setTextMode] =
-    useState<TextPreviewSelection>(defaultTextMode);
-  const [modeMinHeight, setModeMinHeight] = useState(0);
-  const previewedItemIdRef = useRef<string | null>(null);
+  const [manualView, setManualView] = useState<{
+    key: string;
+    selection: TextPreviewSelection;
+    minHeight: number;
+  } | null>(null);
+  const [failedView, setFailedView] = useState<{
+    key: string;
+    reason: TextPreviewFallback;
+    selection: TextPreviewSelection;
+  } | null>(null);
   const previewStateEventVersionRef = useRef(0);
   const previewListenerEventsRef = useRef(new Set<string>());
   const initialStateRequestStartedRef = useRef(false);
@@ -81,20 +101,39 @@ const Preview: FC = () => {
     payloadResetToken,
     previewState !== null,
   );
+  const viewKey = visibleState
+    ? `${visibleState.sessionId}:${visibleState.itemId}:${visibleState.itemUpdatedAt}`
+    : "";
+  const currentView = manualView?.key === viewKey ? manualView : null;
+  const selection = currentView?.selection ?? defaultTextMode;
+  const requestedPresentation = useMemo(() => {
+    return resolveTextPresentation(payload, selection);
+  }, [payload, selection]);
+  const formatFailed =
+    failedView?.key === viewKey && failedView.selection === selection;
+  const presentation: TextPresentation | null =
+    requestedPresentation?.selection && formatFailed
+      ? {
+          ...requestedPresentation,
+          mode: "plainText",
+          notice: failedView.reason,
+        }
+      : requestedPresentation;
+  const textMode = presentation?.mode ?? "plainText";
+
   const { ref: panelMeasureRef, size: measuredPanelSize } =
     useMeasuredPanelSize(payload, visibleState?.layout.panelRect.width ?? 0);
   const active = previewState !== null;
   const effectivePanelSize = visibleState
     ? resolveEffectivePanelSize(visibleState.layout, measuredPanelSize, payload)
     : measuredPanelSize;
-  const retainedModeMinHeight =
-    previewState && previewState.itemId !== previewedItemIdRef.current
-      ? 0
-      : modeMinHeight;
   const panelRect = visibleState
     ? resolveDynamicPanelRect(visibleState.layout, {
         ...effectivePanelSize,
-        height: Math.max(effectivePanelSize.height, retainedModeMinHeight),
+        height: Math.max(
+          effectivePanelSize.height,
+          currentView?.minHeight ?? 0,
+        ),
       })
     : EMPTY_RECT;
   const panelMeasureStyle = visibleState
@@ -123,25 +162,29 @@ const Preview: FC = () => {
   }, [requestId, sessionId, height]);
 
   useLayoutEffect(() => {
-    const itemId = previewState?.itemId ?? null;
+    // 返回缓存条目或在退出动画内重开时，手选模式和格式化失败都不能沿用。
+    if (manualView && manualView.key !== viewKey) setManualView(null);
+    if (failedView && !formatFailed) setFailedView(null);
+  }, [manualView, viewKey, failedView, formatFailed]);
 
-    // 默认模式只在新条目开始预览时应用，当前条目的手动选择保持到条目切换。
-    if (itemId === previewedItemIdRef.current) return;
-
-    previewedItemIdRef.current = itemId;
-    setModeMinHeight(0);
-    setTextMode(defaultTextMode);
-  }, [defaultTextMode, previewState?.itemId]);
+  const handleRenderFailure = useCallback(
+    (reason: TextPreviewFallback) => {
+      setFailedView({ key: viewKey, reason, selection });
+    },
+    [viewKey, selection],
+  );
 
   /**
    * 同一条目切换视图时保留已展开的高度，避免内容缩短后标题栏移出鼠标并触发悬停关闭。
    */
   const handleTextModeChange = useCallback(
     (mode: TextPreviewSelection) => {
-      setModeMinHeight(height);
-      setTextMode(mode);
+      if (!viewKey) return;
+
+      setFailedView(null);
+      setManualView({ key: viewKey, minHeight: height, selection: mode });
     },
-    [height],
+    [height, viewKey],
   );
 
   const handlePreviewUpdated = (event: {
@@ -204,7 +247,12 @@ const Preview: FC = () => {
   }
 
   const isLoading = loadingItemId !== null;
-  const payloadKey = visibleState?.itemId ?? "empty";
+  const headerProps = {
+    compact: panelRect.width < 360,
+    loading: isLoading,
+    payload,
+    presentation,
+  };
   const { layout } = visibleState;
   const svgStyle = rectStyle(layout.overlayRect);
 
@@ -250,14 +298,10 @@ const Preview: FC = () => {
         ref={panelMeasureRef}
         style={panelMeasureStyle}
       >
-        <PreviewHeader payload={payload} textMode={textMode} />
+        <PreviewHeader {...headerProps} />
 
         {payload?.kind === "text" && payload.text ? (
-          <PreviewTextMeasure
-            canRender={payload.subKind === null}
-            text={payload.text}
-            textMode={textMode}
-          />
+          <PreviewTextMeasure text={payload.text} textMode={textMode} />
         ) : (
           shouldRenderMeasuredContent(payload) && (
             <div className="min-h-0">
@@ -275,12 +319,13 @@ const Preview: FC = () => {
         transition={PREVIEW_PANEL_TRANSITION}
         variants={PREVIEW_PANEL_VARIANTS}
       >
-        <PreviewContentTransition contentKey={payloadKey}>
+        <PreviewContentTransition
+          contentKey={viewKey}
+          key={String(settings.clipboard.sensitive.redactSecrets)}
+        >
           <PreviewHeader
+            {...headerProps}
             onTextModeChange={handleTextModeChange}
-            payload={payload}
-            showTextModeControls
-            textMode={textMode}
           />
 
           <div
@@ -288,7 +333,11 @@ const Preview: FC = () => {
               "opacity-60": isLoading && payload !== null,
             })}
           >
-            <PreviewContent payload={payload} textMode={textMode} />
+            <PreviewContent
+              onRenderFailure={handleRenderFailure}
+              payload={payload}
+              textMode={textMode}
+            />
           </div>
         </PreviewContentTransition>
 

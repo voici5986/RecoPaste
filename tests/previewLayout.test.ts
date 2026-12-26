@@ -51,6 +51,8 @@ const payload: ClipboardPreviewPayload = {
   size: null,
   subKind: null,
   text: "",
+  textCharCount: null,
+  textState: null,
   totalFiles: 0,
   updatedAt: "",
 };

@@ -10,6 +10,7 @@ import { TAURI_EVENT } from "@/constants/events";
 import { WINDOW_LABEL } from "@/constants/windows";
 import Preview from "@/pages/Preview";
 import { PREVIEW_EXIT_ANIMATION_MS } from "@/pages/Preview/constants";
+import { settingsState } from "@/stores/settings";
 import { deferred } from "./deferred";
 
 const mocks = vi.hoisted(() => {
@@ -93,7 +94,11 @@ vi.mock("@/pages/Preview/components/PreviewContent", () => {
   }> = (props) => {
     const { payload } = props;
 
-    return createElement("div", null, payload?.text ?? "loading");
+    return createElement(
+      "div",
+      null,
+      payload?.text ?? payload?.kind ?? "loading",
+    );
   };
 
   return {
@@ -173,6 +178,8 @@ const previewPayload: ClipboardPreviewPayload = {
   size: null,
   subKind: null,
   text: "预览内容应保持显示",
+  textCharCount: 9,
+  textState: "plain",
   totalFiles: 0,
   updatedAt: "2026-12-17T00:00:00Z",
 };
@@ -185,6 +192,7 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
 beforeEach(async () => {
+  settingsState.clipboard.sensitive.redactSecrets = false;
   vi.useFakeTimers();
   mocks.previewRenderCount = 0;
   mocks.lastMotionInput = null;
@@ -405,6 +413,95 @@ test("同条目版本变化后重新读取 payload，不复用旧版本缓存", 
     container.querySelector('[data-preview-state="open"]')?.textContent,
   ).toBe(updatedPayload.text);
 });
+
+test("响应与请求的条目或版本不一致时，不显示也不写入其他条目的缓存", async () => {
+  const moved = { ...previewPayload, id: "another", text: "其他条目" };
+  const stale = {
+    ...previewPayload,
+    text: "错误版本",
+    updatedAt: "2026-12-18T00:00:00Z",
+  };
+  getClipboardPreviewPayload
+    .mockResolvedValueOnce(moved)
+    .mockResolvedValueOnce(stale);
+  await emitPreviewUpdated(previewState);
+  expect(container.textContent).not.toContain(moved.text);
+  await emitPreviewUpdated({ ...previewState, requestId: 3 });
+  expect(container.textContent).not.toContain(stale.text);
+  await emitPreviewUpdated({ ...previewState, itemId: moved.id, requestId: 4 });
+  await emitPreviewUpdated({
+    ...previewState,
+    itemUpdatedAt: stale.updatedAt,
+    requestId: 5,
+  });
+  expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(4);
+});
+
+test("隐私设置变化会移除旧正文，拒收迟到或遮蔽状态不符的敏感结果", async () => {
+  const full = {
+    ...previewPayload,
+    isSensitive: true,
+    text: "PRIVATE PREVIEW",
+  };
+  const masked = {
+    ...full,
+    text: "****",
+    textCharCount: null,
+    textState: "redacted" as const,
+  };
+  getClipboardPreviewPayload
+    .mockResolvedValueOnce(full)
+    .mockResolvedValueOnce(full)
+    .mockResolvedValueOnce(masked);
+  await emitPreviewUpdated(previewState);
+  expect(container.textContent).toContain(full.text);
+  await act(async () => {
+    settingsState.clipboard.sensitive.redactSecrets = true;
+  });
+  expect(container.textContent).not.toContain(full.text);
+  await emitPreviewUpdated({ ...previewState, requestId: 3 });
+  expect(container.textContent).toContain(masked.text);
+  const pending = deferred<ClipboardPreviewPayload | null>();
+  getClipboardPreviewPayload
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(masked);
+  await act(async () => {
+    settingsState.clipboard.sensitive.redactSecrets = false;
+  });
+  expect(container.textContent).not.toContain(full.text);
+  await act(async () => {
+    settingsState.clipboard.sensitive.redactSecrets = true;
+  });
+  await act(async () => {
+    pending.resolve(full);
+  });
+  expect(container.textContent).toContain(masked.text);
+  expect(container.textContent).not.toContain(full.text);
+});
+
+test.each(["image", "files"] as const)(
+  "文本遮蔽设置不会拒收没有文本状态的敏感 %s，也不让它进入缓存",
+  async (kind) => {
+    await act(async () => {
+      settingsState.clipboard.sensitive.redactSecrets = true;
+    });
+    getClipboardPreviewPayload.mockResolvedValue({
+      ...previewPayload,
+      isSensitive: true,
+      kind,
+      text: null,
+      textCharCount: null,
+      textState: null,
+    });
+    await emitPreviewUpdated(previewState);
+    expect(container.textContent).toContain(kind);
+    await emitPreviewUpdated(null);
+    expect(container.textContent).not.toContain(kind);
+    await emitPreviewUpdated({ ...previewState, requestId: 3, sessionId: 2 });
+    expect(getClipboardPreviewPayload).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(kind);
+  },
+);
 
 test("切换到已缓存条目时当前内容同步保留且不闪 loading", async () => {
   await emitPreviewUpdated(previewState);

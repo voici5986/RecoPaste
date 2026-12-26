@@ -1141,8 +1141,7 @@ fn first_file_path(content: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::clipboard::query::{
-        compute_available_actions, mask_sensitive_text, preview_sub_kind, preview_text,
-        redact_sensitive_list_item,
+        compute_available_actions, mask_sensitive_text, redact_sensitive_list_item,
     };
     use crate::db::items::content_hash;
     use crate::db::models::{ClipboardAction, ClipboardSubKind, Platform};
@@ -1321,62 +1320,6 @@ mod tests {
             item.summary.as_deref(),
             Some("sk-abcdefghijklmnopqrstuvwxyzABCDE1234567890")
         );
-    }
-
-    #[test]
-    fn preview_sub_kind_drops_sensitive_text_subtype_when_redacted() {
-        let item = text_item(Some(ClipboardSubKind::Html), true);
-
-        assert_eq!(preview_sub_kind(&item, true), None);
-    }
-
-    #[test]
-    fn preview_sub_kind_keeps_sensitive_text_subtype_when_not_redacted() {
-        let item = text_item(Some(ClipboardSubKind::Html), true);
-
-        assert_eq!(preview_sub_kind(&item, false), Some(ClipboardSubKind::Html));
-    }
-
-    #[test]
-    fn preview_sub_kind_keeps_regular_text_subtype() {
-        let item = text_item(Some(ClipboardSubKind::Html), false);
-
-        assert_eq!(preview_sub_kind(&item, true), Some(ClipboardSubKind::Html));
-    }
-
-    #[test]
-    fn preview_text_keeps_plain_text_content() {
-        let mut item = text_item(None, false);
-        item.content = "plain text".to_owned();
-
-        assert_eq!(preview_text(&item, false), "plain text");
-    }
-
-    #[test]
-    fn preview_text_uses_search_text_for_html() {
-        let mut item = text_item(Some(ClipboardSubKind::Html), false);
-        item.content = "<b>Hello</b> World".to_owned();
-        item.search_text = Some("Hello World".to_owned());
-
-        assert_eq!(preview_text(&item, false), "Hello World");
-    }
-
-    #[test]
-    fn preview_text_uses_search_text_for_rtf() {
-        let mut item = text_item(Some(ClipboardSubKind::Rtf), false);
-        item.content = r"{\rtf1 Hello World}".to_owned();
-        item.search_text = Some("Hello World".to_owned());
-
-        assert_eq!(preview_text(&item, false), "Hello World");
-    }
-
-    #[test]
-    fn preview_text_masks_sensitive_plain_source() {
-        let mut item = text_item(Some(ClipboardSubKind::Html), true);
-        item.content = "<b>sk-abcdefghijklmnopqrstuvwxyzABCDE1234567890</b>".to_owned();
-        item.search_text = Some("sk-abcdefghijklmnopqrstuvwxyzABCDE1234567890".to_owned());
-
-        assert_eq!(preview_text(&item, true), "sk-a********7890");
     }
 
     #[test]

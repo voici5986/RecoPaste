@@ -2,8 +2,8 @@
 //! 编排子类型识别（[`super::detect`]）与图片落盘（[`super::storage`]）。
 //!
 //! 文本存储语义（按用户采集顺序在 HTML / RTF / plain 之间择一）：
-//! - `content` 存**源表示**（HTML/RTF 原文、或纯文本），供前端渲染与写回；
-//! - `search_text` 存**纯文本**（HTML 去标签 / RTF 用 OS 提供的 plain 文本），供 FTS 检索与纯文本粘贴；
+//! - `content` 存源表示（HTML、RTF 或纯文本），供去重与按原格式写回。
+//! - `search_text` 存系统提供的纯文本，供 FTS 检索、富文本记录的预览与纯文本粘贴。
 //! - 纯文本无富文本时 `sub_kind` 走 url/email/color/path 识别。
 //!
 //! 图片：落盘原图 + 缩略图，`content` 存文件名 `<sha256>.png`，`content_hash` 仍走
@@ -92,7 +92,7 @@ fn files_to_content(files: &[String]) -> String {
 }
 
 /// 文本载荷 → 草稿。优先级来自用户配置：
-/// - html：`content` = HTML 源（`get_html()` 原文，前端 DOMPurify 后渲染），`sub_kind` = Html；
+/// - HTML 的 `content` 保留 `get_html()` 原文，`sub_kind` 为 Html。
 /// - rtf：`content` = RTF 源（`get_rich_text()` 原文），`sub_kind` = Rtf；
 /// - 两者的 `search_text` 都直接用 OS 同时提供的纯文本（`get_text()`）——
 ///   复制富文本时剪贴板本就并存纯文本表示，无需自己解析 HTML/RTF；

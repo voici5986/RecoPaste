@@ -964,31 +964,30 @@ fn resolve_pointer_anchor_rect(source: PreviewRect, pointer_y: Option<f64>) -> P
     }
 }
 
+/// 在工作区边距内选择面板位置。高缩放或狭窄工作区下，前端测量与原生鼠标命中使用同一份可用尺寸。
 fn resolve_panel_rect(
     source_rect: PreviewRect,
     overlay_rect: PreviewRect,
 ) -> (PreviewRect, PreviewPlacement) {
-    let panel_size = (PREVIEW_PANEL_WIDTH, PREVIEW_PANEL_HEIGHT);
+    let bounds = inset_rect(overlay_rect, PREVIEW_PANEL_MARGIN);
+    let width = PREVIEW_PANEL_WIDTH.min(bounds.width);
+    let height = PREVIEW_PANEL_HEIGHT.min(bounds.height);
     let candidates = [
         (
             PreviewPlacement::Right,
-            source_rect.right() + PREVIEW_PANEL_GAP + PREVIEW_PANEL_WIDTH + PREVIEW_PANEL_MARGIN
-                <= overlay_rect.right(),
+            source_rect.right() + PREVIEW_PANEL_GAP + width <= bounds.right(),
         ),
         (
             PreviewPlacement::Left,
-            source_rect.left - PREVIEW_PANEL_GAP - PREVIEW_PANEL_WIDTH - PREVIEW_PANEL_MARGIN
-                >= overlay_rect.left,
+            source_rect.left - PREVIEW_PANEL_GAP - width >= bounds.left,
         ),
         (
             PreviewPlacement::Bottom,
-            source_rect.bottom() + PREVIEW_PANEL_GAP + PREVIEW_PANEL_HEIGHT + PREVIEW_PANEL_MARGIN
-                <= overlay_rect.bottom(),
+            source_rect.bottom() + PREVIEW_PANEL_GAP + height <= bounds.bottom(),
         ),
         (
             PreviewPlacement::Top,
-            source_rect.top - PREVIEW_PANEL_GAP - PREVIEW_PANEL_HEIGHT - PREVIEW_PANEL_MARGIN
-                >= overlay_rect.top,
+            source_rect.top - PREVIEW_PANEL_GAP - height >= bounds.top,
         ),
     ];
 
@@ -996,12 +995,9 @@ fn resolve_panel_rect(
         .iter()
         .find_map(|(placement, fits)| fits.then_some(*placement))
         .unwrap_or(PreviewPlacement::Right);
-    let raw = raw_panel_rect(source_rect, placement, panel_size);
+    let raw = raw_panel_rect(source_rect, placement, (width, height));
 
-    (
-        clamp_rect(raw, inset_rect(overlay_rect, PREVIEW_PANEL_MARGIN)),
-        placement,
-    )
+    (clamp_rect(raw, bounds), placement)
 }
 
 fn raw_panel_rect(
@@ -1376,6 +1372,8 @@ mod tests {
             sub_kind: None,
             updated_at: state.item_updated_at,
             text: None,
+            text_state: None,
+            text_char_count: None,
             image_path: None,
             image_width: None,
             image_height: None,
@@ -1506,6 +1504,32 @@ mod tests {
 
         assert!(matches!(placement, PreviewPlacement::Left));
         assert!(panel.right() < source.left);
+    }
+
+    #[test]
+    fn narrow_preview_keeps_the_panel_and_pointer_bounds_inside_the_work_area() {
+        let mut state = sample_preview_state();
+        state.layout.overlay_rect = PreviewRect {
+            left: 0.0,
+            top: 0.0,
+            width: 344.0,
+            height: 424.0,
+        };
+        let (panel, placement) =
+            resolve_panel_rect(state.layout.source_rect, state.layout.overlay_rect);
+        assert_eq!((panel.width, panel.height), (280.0, 360.0));
+        assert_eq!((panel.left, panel.top), (32.0, 32.0));
+
+        state.layout.panel_rect = panel;
+        state.layout.placement = placement;
+        state.scale_factor = 1.0;
+        state.work_area.x = 0;
+        state.work_area.y = 0;
+        let mut pointer = pointer::PanelPointer::default();
+        pointer.update(Some(&state), Some(360.0));
+        assert!(pointer.contains(311, 391));
+        assert!(!pointer.contains(312, 391));
+        assert!(!pointer.contains(311, 392));
     }
 
     #[test]

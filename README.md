@@ -31,9 +31,10 @@ The default shortcuts are `Alt+Shift+C` to open clipboard history and `Alt+Shift
 - **Keep useful history:** capture plain text, HTML, RTF, images, files, and folders.
 - **Find items quickly:** search clipboard text and notes, or filter by content type and source app.
 - **Stay in control:** pin and favorite items, add notes, create groups, and choose how history is retained. Recent use moves an item to the top.
-- **Preview and reuse:** inspect text, images, and files; copy, paste, paste as plain text, open links, reveal files in Explorer, or drag items into other apps.
+- **Preview and reuse** text, images, and files. Copy, paste, paste as plain text, open links, reveal files in Explorer, or drag items into other apps.
+- **Switch text views** in the preview window. Original text is the default. Enable automatic detection in preferences or choose Markdown or code for the current item. HTML and RTF items also support Markdown when their plain text still contains the markup. Switching views leaves the paste format intact.
 - **Save reusable clips:** keep plain text, Markdown, and code snippets outside automatic history cleanup. Add template fields with `{{name}}`, plus the current date or time. Recognized sensitive clips have their previews hidden and are excluded from plain backups; the local database is not encrypted.
-- **Find and use saved clips:** search by name or content, edit, copy, or paste into the previously active app. Plain text previews default to the original text, and the default can be changed to automatic detection in preferences. You can also choose Markdown, code highlighting, or heuristic preview suggestions for the current preview.
+- **Find and use saved clips** by searching for their name or content. Edit, copy, or paste them into the previously active app.
 - **Protect sensitive content:** RecoPaste skips recognized high-risk values such as private keys, service tokens, AWS credentials, and JWTs by default. This behavior can be changed in preferences.
 - **Back up history and clips:** export and import `.recopastebak` files, including encrypted backups. Plain backups exclude recognized sensitive history items and saved clips.
 

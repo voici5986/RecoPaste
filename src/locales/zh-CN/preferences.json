@@ -461,7 +461,7 @@
           "title": "空格键预览"
         },
         "textMode": {
-          "description": "设置文本预览默认使用自动识别还是直接显示原文。",
+          "description": "自动模式会从纯文本中识别 Markdown 和代码，包括 HTML、RTF 记录附带的纯文本。预览方式不影响粘贴格式。",
           "options": {
             "auto": "自动",
             "plainText": "原文"

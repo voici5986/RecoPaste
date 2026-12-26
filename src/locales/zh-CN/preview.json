@@ -3,6 +3,7 @@
     "content": "暂无预览内容",
     "files": "无文件路径",
     "imageMissing": "图片文件不存在",
+    "noPlainText": "这条记录没有可预览的纯文本",
     "text": "空文本"
   },
   "file": {
@@ -18,6 +19,19 @@
     "characters": "{{count}} 字符",
     "contentViewer": "内容预览器",
     "filesLoaded": "{{count}} 项已加载",
+    "formatFailed": "无法格式化，已显示原文",
+    "noHighlight": "长代码已省略高亮",
+    "redacted": "敏感内容已脱敏",
+    "sensitive": "敏感内容，仅显示原文",
+    "short": {
+      "characters": "{{count}} 字",
+      "formatFailed": "已回退到原文",
+      "noHighlight": "长代码无高亮",
+      "tooComplex": "排版过于复杂"
+    },
+    "source": "剪贴板格式为 {{type}}",
+    "tooComplex": "排版过于复杂，已显示原文",
+    "tooLong": "文本过长，仅显示原文",
     "unknownSize": "未知尺寸"
   },
   "textMode": {
@@ -34,9 +48,17 @@
   },
   "textPreviewLabel": "格式化文本预览",
   "title": {
+    "code": "代码预览",
     "files": "{{count}} 个项目",
     "image": "图片预览",
     "loading": "正在加载",
-    "text": "文本预览"
+    "markdown": "Markdown 预览",
+    "short": {
+      "code": "代码",
+      "markdown": "Markdown",
+      "plainText": "原文"
+    },
+    "text": "文本预览",
+    "unavailable": "预览不可用"
   }
 }

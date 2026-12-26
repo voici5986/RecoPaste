@@ -5,6 +5,7 @@ import {
   type ClipboardPreviewState,
   getClipboardPreviewPayload,
 } from "@/commands";
+import { PREVIEW_TEXT_STATE } from "@/constants/preview";
 import { settingsState } from "@/stores/settings";
 import { log } from "@/utils/log";
 import {
@@ -98,7 +99,12 @@ export function usePreviewPayload(
   }, [resetToken]);
 
   useEffect(() => {
-    if (!active || itemId === null || requestId === null) return;
+    if (!active || itemId === null || requestId === null) {
+      setPayloadResult((current) => {
+        return current?.payload?.isSensitive ? null : current;
+      });
+      return;
+    }
 
     const requestedItemId = itemId;
     const requestedRequestId = requestId;
@@ -136,7 +142,15 @@ export function usePreviewPayload(
           return;
         }
 
-        if (!nextPayload) {
+        if (
+          !nextPayload ||
+          nextPayload.id !== requestedItemId ||
+          nextPayload.updatedAt !== itemUpdatedAt ||
+          (nextPayload.kind === "text" &&
+            nextPayload.isSensitive &&
+            (nextPayload.textState === PREVIEW_TEXT_STATE.REDACTED) !==
+              redactSecrets)
+        ) {
           setPayloadResult({
             itemId: requestedItemId,
             itemUpdatedAt,
@@ -185,6 +199,6 @@ export function usePreviewPayload(
 
   return {
     loadingItemId,
-    payload: payload?.id === itemId ? payload : null,
+    payload: !active && payload?.isSensitive ? null : payload,
   };
 }

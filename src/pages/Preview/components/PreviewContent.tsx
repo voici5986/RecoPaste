@@ -13,12 +13,12 @@ import ScrollArea from "@/components/ScrollArea";
 import VirtuosoScroller, {
   type VirtuosoScrollerChildrenProps,
 } from "@/components/VirtuosoScroller";
-import type { SavedClipFormat } from "@/types/savedClip";
+import { PREVIEW_TEXT_STATE } from "@/constants/preview";
 import { cn } from "@/utils/cn";
-import {
-  detectTextPreviewMode,
-  MAX_RENDERED_PREVIEW_CHARS,
-  type TextPreviewSelection,
+import type {
+  TextPreviewFallback,
+  TextPreviewMode,
+  TextPreviewSelection,
 } from "@/utils/textPreviewMode";
 import {
   PREVIEW_PANEL_BORDER_TOTAL,
@@ -28,6 +28,7 @@ import {
   PREVIEW_TEXT_LINE_HEIGHT,
   PREVIEW_TEXT_VERTICAL_PADDING,
 } from "../constants";
+import type { TextPresentation } from "../textPresentation";
 import {
   buildTextPreviewRowIndex,
   buildTextPreviewRows,
@@ -36,19 +37,20 @@ import {
 
 export interface PreviewContentProps {
   payload: ClipboardPreviewPayload | null;
-  textMode?: TextPreviewSelection;
+  textMode: TextPreviewMode;
+  onRenderFailure?: (reason: TextPreviewFallback) => void;
 }
 
 export interface PreviewHeaderProps {
   payload: ClipboardPreviewPayload | null;
-  textMode?: TextPreviewSelection;
+  presentation: TextPresentation | null;
   onTextModeChange?: (mode: TextPreviewSelection) => void;
-  showTextModeControls?: boolean;
+  compact: boolean;
+  loading: boolean;
 }
 
 interface PayloadViewerProps {
   payload: ClipboardPreviewPayload;
-  textMode?: TextPreviewSelection;
 }
 
 interface TextRowProps {
@@ -57,8 +59,7 @@ interface TextRowProps {
 
 interface TextMeasureProps {
   text: string;
-  textMode?: TextPreviewSelection;
-  canRender?: boolean;
+  textMode: TextPreviewMode;
 }
 
 interface FilePreviewRowProps {
@@ -79,39 +80,68 @@ const FILES_VIRTUOSO_COMPONENTS = {
  * Content Viewer 顶部元信息区。
  */
 const PreviewHeaderComponent: FC<PreviewHeaderProps> = (props) => {
-  const {
-    payload,
-    textMode = "auto",
-    onTextModeChange,
-    showTextModeControls = false,
-  } = props;
+  const { payload, presentation, onTextModeChange, compact, loading } = props;
   const { t } = useTranslation(["preview", "clipboard"]);
-  const title = payload ? previewTitle(t, payload) : t("title.loading");
-  const meta = payload ? previewMeta(t, payload) : t("meta.contentViewer");
+  const title = payload
+    ? previewTitle(t, payload, presentation)
+    : t(loading ? "title.loading" : "title.unavailable");
+  const meta = payload
+    ? previewMeta(t, payload, presentation)
+    : t("meta.contentViewer");
   const typeKey = payload ? (payload.subKind ?? payload.kind) : null;
   const typeLabel = typeKey ? t(`clipboard:types.${typeKey}`) : "";
+  const source = payload?.kind === "text" && payload.subKind && (
+    <span
+      className="text-ant-secondary shrink-0 text-xs"
+      title={t("meta.source", { type: typeLabel })}
+    >
+      {typeLabel}
+    </span>
+  );
+  const short = compact && !!presentation?.selection;
+  const displayTitle = short ? t(`title.short.${presentation.mode}`) : title;
+  const notice = presentation?.notice;
+  const displayMeta =
+    short && payload ? previewMeta(t, payload, presentation, true) : meta;
 
   return (
-    <div className="border-ant-border flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4">
+    <div
+      className={cn(
+        "border-ant-border flex h-12 shrink-0 items-center justify-between border-b",
+        {
+          "gap-1 px-2": short,
+          "gap-2 px-3": !short,
+        },
+      )}
+    >
       <div className="min-w-0">
-        <div className="truncate text-sm font-medium">{title}</div>
-        <div className="text-ant-secondary truncate text-xs">{meta}</div>
+        <div className="flex items-baseline gap-1.5">
+          <span className="truncate text-sm font-medium" title={title}>
+            {displayTitle}
+          </span>
+          {notice && source}
+        </div>
+        <div className="text-ant-secondary flex min-w-0 items-center gap-1.5 text-xs">
+          {!notice && source}
+          {!notice && source && meta && <span aria-hidden>·</span>}
+          <span className="truncate" title={meta}>
+            {displayMeta}
+          </span>
+        </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
-        {showTextModeControls &&
-        payload?.kind === "text" &&
-        payload.subKind === null &&
-        payload.text &&
-        payload.text.length <= MAX_RENDERED_PREVIEW_CHARS ? (
-          <TextModeControls mode={textMode} onChange={onTextModeChange} />
-        ) : null}
-        {payload && (
-          <span className="rounded-1 bg-ant-fill-secondary text-ant-secondary px-2 py-0.5 text-xs">
-            {typeLabel}
-          </span>
-        )}
-      </div>
+      {onTextModeChange && presentation?.selection && (
+        <TextModeControls
+          compact={compact}
+          mode={presentation.selection}
+          onChange={onTextModeChange}
+        />
+      )}
+      {payload && payload.kind !== "text" && (
+        <span className="rounded-1 bg-ant-fill-secondary text-ant-secondary shrink-0 px-2 py-0.5 text-xs">
+          {typeLabel}
+        </span>
+      )}
     </div>
   );
 };
@@ -122,7 +152,7 @@ export const PreviewHeader = memo(PreviewHeaderComponent);
  * 按 payload kind 分发到基础 viewer。
  */
 const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
-  const { payload, textMode = "auto" } = props;
+  const { payload, textMode, onRenderFailure } = props;
   const { t } = useTranslation("preview");
 
   if (!payload) {
@@ -140,38 +170,55 @@ const PreviewContentComponent: FC<PreviewContentProps> = (props) => {
 
   if (payload.kind === "files") return <FilesViewer payload={payload} />;
 
-  return <TextViewer payload={payload} textMode={textMode} />;
+  return (
+    <TextViewer
+      onRenderFailure={onRenderFailure}
+      payload={payload}
+      textMode={textMode}
+    />
+  );
 };
 
 export const PreviewContent = memo(PreviewContentComponent);
 
 /**
- * 文本预览：普通文本用虚拟行；纯文本 Markdown/代码按大小限制进行渲染，HTML/RTF 只展示纯文本回退。
+ * 文本预览与测量共用已确定的视图，只有原文建立虚拟行索引。
  */
-const TextViewer: FC<PayloadViewerProps> = (props) => {
-  const { payload, textMode = "auto" } = props;
+const TextViewer: FC<PreviewContentProps & PayloadViewerProps> = (props) => {
+  const { payload, textMode, onRenderFailure } = props;
   const { t } = useTranslation("preview");
   const text = payload.text ?? "";
-  const renderedMode = resolveRenderedTextMode(text, payload.subKind, textMode);
   const rowIndex = useMemo(() => {
-    return renderedMode ? null : buildTextPreviewRowIndex(text);
-  }, [renderedMode, text]);
+    return textMode === "plainText" ? buildTextPreviewRowIndex(text) : null;
+  }, [textMode, text]);
 
   if (text.length === 0) {
     return (
       <div className="flex min-h-24 items-center justify-center">
         <Empty
-          description={t("empty.text")}
+          description={t(
+            payload.textState === PREVIEW_TEXT_STATE.MISSING ||
+              payload.text === null
+              ? "empty.noPlainText"
+              : "empty.text",
+          )}
           image={Empty.PRESENTED_IMAGE_SIMPLE}
         />
       </div>
     );
   }
 
-  if (renderedMode) {
+  if (textMode !== "plainText") {
     return (
-      <ScrollArea className="max-h-100 min-h-0" contentClassName="px-4 py-2">
-        <RenderedTextPreview format={renderedMode} text={text} />
+      <ScrollArea
+        className="h-full max-h-100 min-h-0"
+        contentClassName="px-4 py-2"
+      >
+        <RenderedTextPreview
+          format={textMode}
+          onRenderFailure={onRenderFailure}
+          text={text}
+        />
       </ScrollArea>
     );
   }
@@ -230,13 +277,12 @@ const MEASURE_ROW_LIMIT = Math.ceil(
  * 复用可见行的排版。每行至少占一个行高，达到面板上限后无需测量剩余文本。
  */
 const TextMeasure: FC<TextMeasureProps> = (props) => {
-  const { text, textMode = "auto", canRender = true } = props;
-  const renderedMode = resolveRenderedTextMode(text, null, textMode);
+  const { text, textMode } = props;
 
-  if (canRender && renderedMode) {
+  if (textMode !== "plainText") {
     return (
       <div className="max-h-100 overflow-hidden px-4 py-2">
-        <RenderedTextPreview format={renderedMode} text={text} />
+        <RenderedTextPreview format={textMode} text={text} />
       </div>
     );
   }
@@ -257,62 +303,53 @@ const TextMeasure: FC<TextMeasureProps> = (props) => {
 export const PreviewTextMeasure = memo(TextMeasure);
 
 interface TextModeControlsProps {
+  compact: boolean;
   mode: TextPreviewSelection;
-  onChange?: (mode: TextPreviewSelection) => void;
+  onChange: (mode: TextPreviewSelection) => void;
 }
 
-const TEXT_MODE_OPTIONS: Array<{ mode: TextPreviewSelection; key: string }> = [
-  { key: "auto", mode: "auto" },
-  { key: "plainText", mode: "plainText" },
-  { key: "markdown", mode: "markdown" },
-  { key: "code", mode: "code" },
-];
+const TEXT_MODE_OPTIONS = ["auto", "plainText", "markdown", "code"] as const;
 
 const TextModeControls: FC<TextModeControlsProps> = (props) => {
-  const { mode, onChange } = props;
+  const { compact, mode, onChange } = props;
   const { t } = useTranslation("preview");
 
   return (
-    <div className="border-ant-border-secondary rounded-1 flex items-center border p-0.5">
+    <div className="bg-ant-fill-tertiary rounded-1.5 flex shrink-0 items-center gap-0.5 p-0.5">
       {TEXT_MODE_OPTIONS.map((option) => {
-        const selected = option.mode === mode;
+        const selected = option === mode;
+        const label = t(`textMode.${option}`);
         const selectMode = () => {
-          onChange?.(option.mode);
+          onChange(option);
         };
 
         return (
           <button
-            aria-label={t(`textMode.${option.key}`)}
+            aria-label={label}
             aria-pressed={selected}
             className={cn(
-              "rounded-0.5 border-0 px-1 py-0.5 text-xs",
-              selected
-                ? "bg-ant-fill-secondary text-ant-text"
-                : "text-ant-secondary bg-transparent",
+              "rounded-1 focus-visible:ring-ant-primary h-6 cursor-pointer border-0 text-xs whitespace-nowrap transition-colors focus-visible:ring-1 motion-reduce:transition-none",
+              {
+                "bg-ant-container text-ant-primary font-medium shadow-sm":
+                  selected,
+                "px-1": compact,
+                "px-1.5": !compact,
+                "text-ant-secondary hover:text-ant-text hover:bg-ant-fill-tertiary bg-transparent":
+                  !selected,
+              },
             )}
-            key={option.mode}
+            key={option}
             onClick={selectMode}
+            title={label}
             type="button"
           >
-            {t(`textMode.short.${option.key}`)}
+            {t(`textMode.short.${option}`)}
           </button>
         );
       })}
     </div>
   );
 };
-
-function resolveRenderedTextMode(
-  text: string,
-  subKind: string | null,
-  selection: TextPreviewSelection,
-): Exclude<SavedClipFormat, "plainText"> | null {
-  if (text.length > MAX_RENDERED_PREVIEW_CHARS) return null;
-  if (selection === "plainText" || subKind !== null) return null;
-
-  const mode = selection === "auto" ? detectTextPreviewMode(text) : selection;
-  return mode === "plainText" ? null : mode;
-}
 
 /**
  * 图片预览：使用原图路径渲染，缺失时降级为空状态。
@@ -484,6 +521,7 @@ const FilePreviewRow: FC<FilePreviewRowProps> = (props) => {
 function previewTitle(
   t: TFunction<"preview">,
   payload: ClipboardPreviewPayload,
+  presentation: TextPresentation | null,
 ) {
   if (payload.kind === "files") {
     return t("title.files", { count: payload.totalFiles });
@@ -492,6 +530,9 @@ function previewTitle(
   if (payload.kind === "image") {
     return t("title.image");
   }
+
+  if (presentation?.mode === "markdown") return t("title.markdown");
+  if (presentation?.mode === "code") return t("title.code");
 
   return t("title.text");
 }
@@ -502,6 +543,8 @@ function previewTitle(
 function previewMeta(
   t: TFunction<"preview">,
   payload: ClipboardPreviewPayload,
+  presentation: TextPresentation | null,
+  compact = false,
 ) {
   if (payload.kind === "files") {
     return t("meta.filesLoaded", { count: payload.files.length });
@@ -517,8 +560,20 @@ function previewMeta(
     return `${dimensions}${size}`;
   }
 
-  return t("meta.characters", {
-    count: payload.size ?? payload.text?.length ?? 0,
+  const notice = presentation?.notice;
+  if (
+    compact &&
+    (notice === "formatFailed" ||
+      notice === "noHighlight" ||
+      notice === "tooComplex")
+  ) {
+    return t(`meta.short.${notice}`);
+  }
+  if (notice) return t(`meta.${notice}`);
+  if (payload.textCharCount === null) return "";
+
+  return t(compact ? "meta.short.characters" : "meta.characters", {
+    count: payload.textCharCount,
   });
 }
 

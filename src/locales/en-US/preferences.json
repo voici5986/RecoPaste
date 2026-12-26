@@ -461,7 +461,7 @@
           "title": "Space Preview"
         },
         "textMode": {
-          "description": "Choose whether text previews use automatic detection or show the original text by default.",
+          "description": "Automatic mode detects Markdown and code in plain text, including text supplied with HTML or RTF. Previewing does not change the paste format.",
           "options": {
             "auto": "Automatic",
             "plainText": "Original"

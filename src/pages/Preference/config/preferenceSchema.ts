@@ -480,7 +480,17 @@ export const preferenceTabs: PreferenceTab[] = [
               type: "segmented",
             },
             id: "preview.textMode",
-            keywords: ["preview", "text", "automatic", "plain", "markdown"],
+            keywords: [
+              "preview",
+              "text",
+              "automatic",
+              "plain",
+              "markdown",
+              "md",
+              "code",
+              "html",
+              "rtf",
+            ],
             path: ["clipboard", "preview", "textMode"],
             value: (settings) => {
               return settings.clipboard.preview.textMode;

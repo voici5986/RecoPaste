@@ -1,4 +1,5 @@
 import type { ClipboardPreviewPayload } from "@/commands";
+import { PREVIEW_TEXT_STATE } from "@/constants/preview";
 import { PREVIEW_CACHE_LIMIT } from "./constants";
 
 /**
@@ -44,6 +45,12 @@ export function writeCachedPayload(
   nextPayload: ClipboardPreviewPayload,
   redactSecrets: boolean,
 ) {
+  if (
+    nextPayload.isSensitive ||
+    nextPayload.textState === PREVIEW_TEXT_STATE.REDACTED
+  )
+    return;
+
   cache.set(cacheKey(nextPayload, redactSecrets), nextPayload);
 
   while (cache.size > PREVIEW_CACHE_LIMIT) {

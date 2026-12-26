@@ -54,6 +54,16 @@ pub struct ClipboardAppView {
     pub updated_at: DateTime<Utc>,
 }
 
+/// 文本的实际展示状态，与记录的来源格式和敏感标记相互独立。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreviewTextState {
+    Plain,
+    Whitespace,
+    Redacted,
+    Missing,
+}
+
 /// 预览窗口专用 payload：只暴露 Content Viewer 渲染所需的归一化字段。
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,8 +72,11 @@ pub struct ClipboardPreviewPayload {
     pub kind: ClipboardKind,
     pub sub_kind: Option<ClipboardSubKind>,
     pub updated_at: DateTime<Utc>,
-    /// 预览窗口展示用纯文本。HTML / RTF 条目返回 `search_text`，不返回富文本源。
+    /// HTML / RTF 只展示系统提供的纯文本，缺失时绝不回退到富文本源。
     pub text: Option<String>,
+    pub text_state: Option<PreviewTextState>,
+    /// 未遮蔽纯文本的 Unicode 标量数，在空白可视化和截断之前计算。
+    pub text_char_count: Option<usize>,
     pub image_path: Option<String>,
     pub image_width: Option<i64>,
     pub image_height: Option<i64>,
@@ -249,6 +262,9 @@ pub(crate) async fn build_clipboard_preview_payload(
     redact_sensitive: bool,
 ) -> Result<ClipboardPreviewPayload> {
     let mut text = None;
+    let mut text_state = None;
+    let mut text_char_count = None;
+    let redacted = item.kind == ClipboardKind::Text && item.is_sensitive && redact_sensitive;
     let mut image_path = None;
     let mut image_exists = false;
     let mut files = Vec::new();
@@ -256,7 +272,31 @@ pub(crate) async fn build_clipboard_preview_payload(
 
     match item.kind {
         ClipboardKind::Text => {
-            text = Some(preview_text(&item, redact_sensitive));
+            let source = match item.sub_kind {
+                Some(ClipboardSubKind::Html | ClipboardSubKind::Rtf) => {
+                    item.search_text.filter(|plain| !plain.is_empty())
+                }
+                _ => Some(item.content),
+            };
+
+            if redacted {
+                text_state = Some(PreviewTextState::Redacted);
+                text = source.as_deref().map(mask_sensitive_text);
+            } else if let Some(source) = source {
+                text_char_count = Some(source.chars().count());
+                if is_whitespace_only(&source) {
+                    text_state = Some(PreviewTextState::Whitespace);
+                    text = Some(super::ingest::visible_whitespace_symbols(
+                        &source,
+                        super::ingest::VISIBLE_WHITESPACE_MAX_CHARS,
+                    ));
+                } else {
+                    text_state = Some(PreviewTextState::Plain);
+                    text = Some(source);
+                }
+            } else {
+                text_state = Some(PreviewTextState::Missing);
+            }
         }
         ClipboardKind::Image => {
             let path = context.image_store.origin_path(&item.content)?;
@@ -274,18 +314,19 @@ pub(crate) async fn build_clipboard_preview_payload(
             .await?;
         }
     }
-    let preview_sub_kind = preview_sub_kind(&item, redact_sensitive);
 
     Ok(ClipboardPreviewPayload {
         id: item.id,
         kind: item.kind,
-        sub_kind: preview_sub_kind,
+        sub_kind: if redacted { None } else { item.sub_kind },
         updated_at: item.updated_at,
         text,
+        text_state,
+        text_char_count,
         image_path,
         image_width: item.width,
         image_height: item.height,
-        size: item.size,
+        size: if redacted { None } else { item.size },
         is_sensitive: item.is_sensitive,
         image_exists,
         files,
@@ -905,38 +946,6 @@ fn mask_sensitive_line(line: &str) -> String {
     [head, "*".repeat(mask_len), tail].concat()
 }
 
-pub(crate) fn preview_sub_kind(
-    item: &ClipboardItem,
-    redact_sensitive: bool,
-) -> Option<ClipboardSubKind> {
-    if redact_sensitive && item.is_sensitive && item.kind == ClipboardKind::Text {
-        return None;
-    }
-    item.sub_kind
-}
-
-pub(crate) fn preview_text(item: &ClipboardItem, redact_sensitive: bool) -> String {
-    let source = match item.sub_kind {
-        Some(ClipboardSubKind::Html | ClipboardSubKind::Rtf) => {
-            item.search_text.as_deref().unwrap_or(&item.content)
-        }
-        _ => &item.content,
-    };
-
-    if is_whitespace_only(source) {
-        return super::ingest::visible_whitespace_symbols(
-            source,
-            super::ingest::VISIBLE_WHITESPACE_MAX_CHARS,
-        );
-    }
-
-    if redact_sensitive && item.is_sensitive {
-        return mask_sensitive_text(source);
-    }
-
-    source.to_owned()
-}
-
 /// 判断文本是否非空且完全由 Unicode 空白字符构成。
 fn is_whitespace_only(text: &str) -> bool {
     !text.is_empty() && text.chars().all(char::is_whitespace)
@@ -1052,26 +1061,149 @@ mod tests {
         }
     }
 
-    #[test]
-    fn whitespace_preview_is_bounded_for_large_payloads() {
+    /// 走实际预览序列化路径，避免只验证内部字段而漏掉跨端命名或空值。
+    async fn preview_json(item: ClipboardItem, redact_sensitive: bool) -> serde_json::Value {
+        let pool = crate::db::test_support::memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let context = ClipboardQueryContext {
+            supervisor: &AppSupervisor::new(),
+            image_store: &ImageStore::for_test(dir.path().to_owned()),
+            app_icon_store: None,
+            file_icon_store: &FileIconStore::for_test(dir.path().to_owned()),
+        };
+        let payload = build_clipboard_preview_payload(&pool, &context, item, redact_sensitive)
+            .await
+            .unwrap();
+
+        serde_json::to_value(payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn preview_uses_the_same_plain_text_across_formats_and_counts_unicode_scalars() {
+        let plain = " # 周报🙂\r\ne\u{301}\t";
+        for (sub_kind, content) in [
+            (None, plain),
+            (Some(ClipboardSubKind::Html), "<b>unrelated source</b>"),
+            (Some(ClipboardSubKind::Rtf), r"{\rtf1 unrelated source}"),
+        ] {
+            let mut item = text_item(content);
+            item.sub_kind = sub_kind;
+            item.search_text = sub_kind.map(|_| plain.to_owned());
+            let payload = preview_json(item, true).await;
+
+            assert_eq!(payload["text"], plain);
+            assert_eq!(payload["textState"], "plain");
+            assert_eq!(payload["textCharCount"], 11);
+            assert_eq!(payload["size"], content.len());
+            assert_eq!(payload["subKind"], serde_json::json!(sub_kind));
+            assert!(!payload.to_string().contains("unrelated source"));
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_distinguishes_missing_rich_fallback_from_empty_plain_text() {
+        for kind in [ClipboardSubKind::Html, ClipboardSubKind::Rtf] {
+            for fallback in [None, Some(String::new())] {
+                let mut item = text_item("private rich source");
+                item.sub_kind = Some(kind);
+                item.search_text = fallback;
+                let payload = preview_json(item.clone(), true).await;
+
+                assert_eq!(payload["text"], serde_json::Value::Null);
+                assert_eq!(payload["textState"], "missing");
+                assert_eq!(payload["textCharCount"], serde_json::Value::Null);
+                assert!(!payload.to_string().contains("private rich source"));
+
+                item.is_sensitive = true;
+                let redacted = preview_json(item, true).await;
+                assert_eq!(redacted["text"], serde_json::Value::Null);
+                assert_eq!(redacted["textState"], "redacted");
+                assert_eq!(redacted["subKind"], serde_json::Value::Null);
+                assert_eq!(redacted["textCharCount"], serde_json::Value::Null);
+                assert_eq!(redacted["size"], serde_json::Value::Null);
+            }
+        }
+
+        let empty = preview_json(text_item(""), false).await;
+        assert_eq!(empty["text"], "");
+        assert_eq!(empty["textState"], "plain");
+        assert_eq!(empty["textCharCount"], 0);
+    }
+
+    #[tokio::test]
+    async fn preview_redaction_precedes_whitespace_and_hides_source_lengths_and_type() {
+        let mut item = text_item("<p>different rich source</p>");
+        item.sub_kind = Some(ClipboardSubKind::Html);
+        item.search_text = Some("abcdefghij".to_owned());
+        item.is_sensitive = true;
+
+        let redacted = preview_json(item.clone(), true).await;
+        assert_eq!(redacted["text"], "abcd**ghij");
+        assert_eq!(redacted["textState"], "redacted");
+        assert_eq!(redacted["subKind"], serde_json::Value::Null);
+        assert_eq!(redacted["textCharCount"], serde_json::Value::Null);
+        assert_eq!(redacted["size"], serde_json::Value::Null);
+        assert!(!redacted.to_string().contains("different rich source"));
+
+        let full = preview_json(item.clone(), false).await;
+        assert_eq!(full["text"], "abcdefghij");
+        assert_eq!(full["textState"], "plain");
+        assert_eq!(full["isSensitive"], true);
+        assert_eq!(full["subKind"], "html");
+        assert_eq!(full["textCharCount"], 10);
+        assert_eq!(full["size"], item.content.len());
+
+        item.search_text = Some(" \t".to_owned());
+        let whitespace = preview_json(item, true).await;
+        assert_eq!(whitespace["text"], "**");
+        assert_eq!(whitespace["textState"], "redacted");
+    }
+
+    #[tokio::test]
+    async fn preview_non_text_payloads_keep_size_and_serialize_null_text_fields() {
+        for (kind, content) in [
+            (ClipboardKind::Image, format!("{}.png", "a".repeat(64))),
+            (ClipboardKind::Files, String::new()),
+        ] {
+            let mut item = text_item(&content);
+            item.kind = kind;
+            item.is_sensitive = true;
+            let payload = preview_json(item, true).await;
+
+            assert_eq!(payload["size"], content.len());
+            for field in ["text", "textState", "textCharCount"] {
+                assert_eq!(payload.get(field), Some(&serde_json::Value::Null));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn whitespace_preview_is_bounded_for_large_payloads() {
         let source = " ".repeat(4 * 1024 * 1024);
         let item = text_item(&source);
 
-        let preview = preview_text(&item, false);
+        let payload = preview_json(item, false).await;
+        let preview = payload["text"].as_str().unwrap();
 
+        assert_eq!(payload["textState"], "whitespace");
+        assert_eq!(payload["textCharCount"], source.len());
         assert_eq!(
             preview.chars().count(),
             super::super::ingest::VISIBLE_WHITESPACE_MAX_CHARS
         );
         assert!(preview.ends_with('…'));
-        assert_eq!(item.content, source);
     }
 
-    #[test]
-    fn whitespace_preview_uses_visible_symbols_when_short() {
-        let item = text_item(" \t\n");
+    #[tokio::test]
+    async fn whitespace_preview_uses_visible_symbols_for_rich_fallback() {
+        let mut item = text_item("<p>not the fallback</p>");
+        item.sub_kind = Some(ClipboardSubKind::Html);
+        item.search_text = Some(" \t\n\u{00a0}".to_owned());
 
-        assert_eq!(preview_text(&item, false), "␠⇥↵");
+        let payload = preview_json(item, false).await;
+        assert_eq!(payload["text"], "␠⇥↵⍽");
+        assert_eq!(payload["textState"], "whitespace");
+        assert_eq!(payload["textCharCount"], 4);
     }
 
     #[test]

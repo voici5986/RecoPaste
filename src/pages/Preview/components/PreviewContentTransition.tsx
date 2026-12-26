@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import type { FC, ReactNode } from "react";
 import { PREVIEW_CONTENT_TRANSITION } from "../constants";
 
@@ -8,24 +8,21 @@ interface PreviewContentTransitionProps {
 }
 
 /**
- * 内容切换时做轻量淡出 / 淡入位移，避免 payload 更换出现硬切。
+ * 只让新内容淡入。切换时立即卸载旧正文和按钮，避免敏感文本或旧操作留在动画里。
  */
 const PreviewContentTransition: FC<PreviewContentTransitionProps> = (props) => {
   const { children, contentKey } = props;
 
   return (
-    <AnimatePresence initial={false} mode="popLayout">
-      <motion.div
-        animate={{ opacity: 1, y: 0 }}
-        className="flex min-h-0 flex-1 flex-col"
-        exit={{ opacity: 0, y: -1 }}
-        initial={{ opacity: 0, y: 1 }}
-        key={contentKey}
-        transition={PREVIEW_CONTENT_TRANSITION}
-      >
-        {children}
-      </motion.div>
-    </AnimatePresence>
+    <motion.div
+      animate={{ opacity: 1, y: 0 }}
+      className="flex min-h-0 flex-1 flex-col"
+      initial={{ opacity: 0, y: 1 }}
+      key={contentKey}
+      transition={PREVIEW_CONTENT_TRANSITION}
+    >
+      {children}
+    </motion.div>
   );
 };
 
