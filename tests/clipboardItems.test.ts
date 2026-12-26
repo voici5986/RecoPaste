@@ -26,14 +26,26 @@ let root: ReturnType<typeof createRoot>;
 let result: ReturnType<typeof useClipboardItems>;
 let rows: ClipboardItem[];
 
-function Probe(props: { keyword: string; paused: boolean }) {
-  result = useClipboardItems({ keyword: props.keyword }, props.paused);
+function Probe(props: {
+  keyword: string;
+  paused: boolean;
+  selectedId: string | null;
+}) {
+  result = useClipboardItems(
+    { keyword: props.keyword },
+    props.paused,
+    props.selectedId,
+  );
   return null;
 }
 
-async function render(keyword = "", paused = false) {
+async function render(
+  keyword = "",
+  paused = false,
+  selectedId: string | null = null,
+) {
   await act(async () => {
-    root.render(createElement(Probe, { keyword, paused }));
+    root.render(createElement(Probe, { keyword, paused, selectedId }));
   });
 }
 
@@ -326,6 +338,65 @@ test("休眠保留已加载视口和总数，恢复后重复报告视口不查�
     result.loadRange(60, 70);
   });
   expect(result.getItem(65)).toBe(row);
+  expect(list).not.toHaveBeenCalled();
+});
+
+test("深页休眠保留首页、跨页置顶、选中与点取行，裁掉的行回滚时重新加载", async () => {
+  for (const row of rows.slice(0, 35)) row.isPinned = true;
+  await render("pins");
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+  await act(async () => {
+    result.loadRange(120, 130);
+  });
+  await act(async () => {
+    result.loadItemAt(55);
+  });
+  const visible = result.getItem(120);
+  expect(result.getItem(56)?.id).toBe("56");
+  list.mockClear();
+
+  await render("pins", true, "53");
+  expect(countLeadingPinnedItems(result.getItem)).toBe(35);
+  expect(result.findItemById("53")).toBe(rows[53]);
+  expect(result.getItem(55)).toBe(rows[55]);
+  expect(result.getItem(56)).toBeNull();
+  expect(result.getItem(89)).toBeNull();
+  expect(result.getItem(90)).toBe(rows[90]);
+  expect(result.getItem(179)).toBe(rows[179]);
+  expect(result.hasPendingRefresh).toBe(false);
+
+  await render("pins", false, "53");
+  await act(async () => {
+    result.loadRange(120, 130);
+  });
+  expect(result.getItem(120)).toBe(visible);
+  expect(list).not.toHaveBeenCalled();
+  await act(async () => {
+    result.loadRange(60, 70);
+  });
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(result.getItem(56)).toBe(rows[56]);
+});
+
+test("回顶休眠裁掉远端缓存，首屏和预取页原样恢复", async () => {
+  await act(async () => {
+    result.loadRange(90, 100);
+  });
+  await act(async () => {
+    result.loadRange(0, 10);
+  });
+  expect(result.getItem(90)).toBe(rows[90]);
+  list.mockClear();
+  await render("", true);
+  expect(result.getItem(90)).toBeNull();
+  expect(result.getItem(0)).toBe(rows[0]);
+  expect(result.getItem(59)).toBe(rows[59]);
+  await render();
+  await act(async () => {
+    result.loadRange(0, 10);
+  });
   expect(list).not.toHaveBeenCalled();
 });
 

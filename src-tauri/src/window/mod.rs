@@ -2,6 +2,8 @@ pub mod lifecycle;
 pub(super) mod position;
 pub mod preview;
 mod state;
+#[cfg(target_os = "windows")]
+mod webview_memory;
 
 pub mod windows;
 
@@ -91,6 +93,20 @@ pub(super) fn emit_visibility(app_handle: &AppHandle, label: &str, visible: bool
     }
 }
 
+/// Wry 在窗口线程内直接执行闭包，后台调用则等待结果，等待期间不持有建窗锁。
+pub(crate) fn on_window_thread<T: Send + 'static>(
+    app: &AppHandle,
+    apply: impl FnOnce(&AppHandle) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(apply(&handle));
+    })
+    .map_err(|error| anyhow::anyhow!(error))?;
+    receiver.recv().map_err(|error| anyhow::anyhow!(error))?
+}
+
 pub(super) fn get_window(app_handle: &AppHandle, label: &str) -> Result<WebviewWindow> {
     app_handle
         .get_webview_window(label)
@@ -110,6 +126,23 @@ pub fn take_pending_quick_paste() -> bool {
 }
 
 fn show_window_with_mode(app_handle: &AppHandle, label: &str, quick_paste: bool) -> Result<()> {
+    if label == CLIPBOARD_WINDOW_LABEL {
+        // 在同一 UI 线程任务内恢复控制器并显示，避免隐藏计时器在两者之间再次降内存。
+        return on_window_thread(app_handle, move |app| {
+            let window = get_window(app, CLIPBOARD_WINDOW_LABEL)?;
+            webview_memory::set_idle(&window, false);
+            let result = show_prepared_window(app, CLIPBOARD_WINDOW_LABEL, quick_paste);
+            if result.is_err() && matches!(window.is_visible(), Ok(false)) {
+                webview_memory::set_idle(&window, true);
+            }
+            result
+        });
+    }
+    show_prepared_window(app_handle, label, quick_paste)
+}
+
+/// 主窗口已开始恢复渲染，定位后再激活并通知前端。次级窗口仍可按需重建。
+fn show_prepared_window(app_handle: &AppHandle, label: &str, quick_paste: bool) -> Result<()> {
     // 销毁后重建：`DestroyWhenIdle` 窗口空闲超时后 WebView 已被销毁，打开时按 descriptor
     // 的 build fn 重新建窗。重建后窗口为 `visible: false`，下方走与既有一致的恢复 + show 流程。
     if app_handle.get_webview_window(label).is_none() {

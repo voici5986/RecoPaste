@@ -1,7 +1,7 @@
 import { useMount } from "ahooks";
 import type { MenuProps } from "antd";
 import type { ChangeEvent, FC } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 import {
@@ -125,7 +125,7 @@ const Header: FC = () => {
   };
 
   /**
-   * 递增 token 触发搜索框在窗口完成显示后的下一帧聚焦。
+   * 递增 token，让搜索框在显示后的首次绘制前尝试聚焦。
    */
   const focusSearch = () => {
     setSearchFocusToken((current) => {
@@ -201,7 +201,7 @@ const Header: FC = () => {
   };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅在生命周期可见性变化时执行搜索框打开/隐藏偏好
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (previousWindowVisibleRef.current === lifecycle.visible) return;
 
     previousWindowVisibleRef.current = lifecycle.visible;

@@ -7,6 +7,7 @@ import Header from "@/pages/Clipboard/components/Header";
 import { replaceSearchInputText } from "@/pages/Clipboard/components/SearchInput";
 import { clipboardViewState } from "@/stores/clipboardView";
 import { clipboardWindowState } from "@/stores/clipboardWindow";
+import { settingsState } from "@/stores/settings";
 import { deferred } from "./deferred";
 
 const mocks = vi.hoisted(() => {
@@ -145,8 +146,47 @@ afterEach(async () => {
   });
   vi.restoreAllMocks();
   vi.useRealTimers();
+  settingsState.clipboard.search.defaultFocus = false;
   container.remove();
   clipboardWindowState.savedClipsOpen = false;
+});
+
+test("主窗口恢复且文档已有焦点时，默认搜索不等待首帧和原生回执", async () => {
+  await renderHeader(false);
+  settingsState.clipboard.search.defaultFocus = true;
+  vi.useFakeTimers();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const focus = deferred<void>();
+  vi.mocked(commands.setClipboardWindowEditing).mockReturnValueOnce(
+    focus.promise,
+  );
+  await renderHeader(true);
+  const input = container.querySelector("input") as HTMLInputElement;
+  expect(document.activeElement).toBe(input);
+  await act(async () => {
+    replaceSearchInputText(input, "r");
+  });
+  focus.resolve(void 0);
+  expect(clipboardViewState.keyword).toBe("r");
+  expect(input.selectionStart).toBe(1);
+});
+
+test("文档未激活时立即请求原生聚焦，隐藏后忽略回执", async () => {
+  await renderHeader(false);
+  settingsState.clipboard.search.defaultFocus = true;
+  vi.useFakeTimers();
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const focus = deferred<void>();
+  vi.mocked(commands.setClipboardWindowEditing).mockReturnValueOnce(
+    focus.promise,
+  );
+  await renderHeader(true);
+  expect(commands.setClipboardWindowEditing).toHaveBeenCalledWith(true);
+  await renderHeader(false);
+  await act(async () => {
+    focus.resolve(void 0);
+  });
+  expect(document.activeElement).not.toBe(container.querySelector("input"));
 });
 
 test("打开收藏后不消费迟到的快捷键补领回执，隐藏再快速打开聚焦历史搜索", async () => {

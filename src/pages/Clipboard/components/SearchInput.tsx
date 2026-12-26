@@ -110,17 +110,21 @@ const SearchInput: FC<SearchInputProps> = (props) => {
     inputRef.current?.blur();
   }, [blurToken, cancelQuickPasteHandoff]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (focusToken <= 0 || quickPastePendingRef.current) return;
+    if (!windowLifecycleState.visible || clipboardWindowState.savedClipsOpen)
+      return;
 
-    const requestId = focusRequestRef.current;
-    const frame = requestAnimationFrame(() => {
-      if (requestId === focusRequestRef.current) void focusSearch();
-    });
+    // 默认聚焦时 Rust 已在显示窗口时激活编辑，文档拿到焦点即可接收首字符。
+    if (document.hasFocus()) {
+      const input = inputRef.current;
+      if (input?.input && document.activeElement !== input.input) {
+        input.focus({ cursor: "all" });
+      }
+      if (input?.input && document.activeElement === input.input) return;
+    }
 
-    return () => {
-      cancelAnimationFrame(frame);
-    };
+    void focusSearch();
   }, [focusToken, focusSearch]);
 
   useLayoutEffect(() => {

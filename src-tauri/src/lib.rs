@@ -319,6 +319,14 @@ pub fn run() {
         .build(context)
         .expect("error while running tauri application")
         .run(|app_handle, event| {
+            if let tauri::RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Destroyed,
+                ..
+            } = &event
+            {
+                window::lifecycle::on_destroyed(app_handle, label);
+            }
             if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
                 if app_handle
                     .try_state::<core::supervisor::AppSupervisor>()

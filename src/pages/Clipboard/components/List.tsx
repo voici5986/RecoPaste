@@ -247,6 +247,7 @@ const List: FC = () => {
       kind: category ?? void 0,
     },
     !lifecycle.visible && lifecycle.phase !== "hiddenWarm",
+    selectedId,
   );
   const totalRef = useRef(total);
   totalRef.current = total;

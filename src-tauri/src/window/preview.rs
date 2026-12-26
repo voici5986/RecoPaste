@@ -2,7 +2,7 @@
 //!
 //! 预览窗口是局部透明窗口：Rust 负责按需建窗、复用窗口、
 //! 收集坐标上下文并广播，前端在该窗口内渲染预览内容与连接曲线。
-//! 轻量模式在鼠标悬停等待期间预热并按空闲时间释放，性能模式在列表首屏后预热并保留。
+//! 轻量模式在鼠标悬停等待期间预热并按空闲时间释放，性能模式在列表首屏后预热并延长复用时间。
 
 #![allow(clippy::unused_unit)]
 
@@ -28,7 +28,9 @@ use tauri::{
 use crate::core::events::PREVIEW_UPDATED_EVENT;
 use crate::core::Result;
 
-use super::{get_window, lifecycle, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL};
+use super::{
+    get_window, lifecycle, on_window_thread, CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL,
+};
 
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
@@ -219,20 +221,6 @@ impl PreviewVisibilityGate {
     }
 }
 
-/// Wry 在窗口线程内直接执行闭包，后台调用则等待结果，等待期间不持有预览锁。
-fn on_preview_thread<T: Send + 'static>(
-    app: &AppHandle,
-    apply: impl FnOnce(&AppHandle) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let _ = sender.send(apply(&handle));
-    })
-    .map_err(|error| anyhow::anyhow!(error))?;
-    receiver.recv().map_err(|error| anyhow::anyhow!(error))?
-}
-
 impl PreviewWindowCreation {
     fn hidden_reason(&self) -> &'static str {
         match self {
@@ -259,6 +247,10 @@ pub async fn show_clipboard_preview(
         return Ok(None);
     }
 
+    let _show = lifecycle::reserve_show(app, CLIPBOARD_PREVIEW_WINDOW_LABEL).await?;
+    if !PREVIEW_VISIBILITY_GATE.is_latest(request_id) {
+        return Ok(None);
+    }
     let window = ensure_preview_window(app)?;
     let geometry_generation = PREVIEW_GEOMETRY_INVALIDATION_GENERATION.load(Ordering::SeqCst);
     let monitor = resolve_preview_monitor(app)?;
@@ -273,7 +265,7 @@ pub async fn show_clipboard_preview(
         scale_factor,
         clipboard_window.as_ref(),
     );
-    on_preview_thread(app, move |app| {
+    on_window_thread(app, move |app| {
         if PREVIEW_SUPPRESSED.load(Ordering::SeqCst) || !is_clipboard_window_visible(app) {
             return Ok(None);
         }
@@ -403,7 +395,7 @@ pub fn update_clipboard_preview_position(
         return Ok(PREVIEW_VISIBILITY_GATE.is_active(request_id));
     }
 
-    let applied = on_preview_thread(app, move |_| {
+    let applied = on_window_thread(app, move |_| {
         if !PREVIEW_VISIBILITY_GATE.is_active(request_id) {
             return Ok(false);
         }
@@ -438,7 +430,7 @@ pub fn close_clipboard_preview_now(app: &AppHandle) -> Result<()> {
 /// 关闭先取消在途查询，在窗口线程一次完成清空状态和隐藏或安排退出动画。
 fn close_preview(app: &AppHandle, immediate: bool) -> Result<()> {
     let request_id = PREVIEW_VISIBILITY_GATE.begin_request();
-    on_preview_thread(app, move |app| {
+    on_window_thread(app, move |app| {
         PREVIEW_VISIBILITY_GATE
             .close(request_id, || {
                 let window = app.get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL);
@@ -683,7 +675,7 @@ fn schedule_preview_window_hide(app: AppHandle, window: WebviewWindow, request_i
         if shutdown.is_shutdown_requested() {
             return;
         }
-        if let Err(error) = on_preview_thread(&app, move |app| {
+        if let Err(error) = on_window_thread(&app, move |app| {
             PREVIEW_VISIBILITY_GATE
                 .hide_if_active(request_id, || hide_preview_window(app, &window))
                 .unwrap_or(Ok(()))
@@ -724,13 +716,8 @@ fn validate_anchor(anchor: &PreviewAnchorRect) -> Result<()> {
 
 /// 取预览窗口；已被空闲销毁（或尚未创建）时按需重建。
 fn ensure_preview_window(app: &AppHandle) -> Result<WebviewWindow> {
-    if app
-        .get_webview_window(CLIPBOARD_PREVIEW_WINDOW_LABEL)
-        .is_none()
-    {
-        build_clipboard_preview_window(app)?;
-    }
-
+    // 预热建窗注册句柄后还要登记隐藏状态，等同一把建窗锁释放后才能开始显示。
+    build_clipboard_preview_window(app)?;
     get_window(app, CLIPBOARD_PREVIEW_WINDOW_LABEL)
 }
 
@@ -1292,6 +1279,21 @@ mod tests {
                     let original = layout;
                     let view = viewport::localize(&mut layout, &area, scale, Some(&main));
                     assert!(view.size.width < area.size.width);
+                    // 通常的左右布局最多覆盖半张卡片、间距、面板与绘制边距。
+                    assert!(f64::from(view.size.width) <= 770.0 * scale + 2.0);
+                    let local_width = f64::from(view.size.width) / scale;
+                    let center = layout.source_rect.center_x();
+                    assert!(
+                        center >= 8.0 - 1e-6 && center + 8.0 <= local_width + 1e-6,
+                        "scale={scale}, center={center}, width={local_width}"
+                    );
+                    match layout.placement {
+                        PreviewPlacement::Left => assert!(layout.source_rect.left >= 0.0),
+                        PreviewPlacement::Right => {
+                            assert!(layout.source_rect.right() <= local_width)
+                        }
+                        _ => panic!("expected lateral placement"),
+                    }
                     if let Some(last) = previous {
                         assert_eq!(last, (view.position, view.size));
                     }

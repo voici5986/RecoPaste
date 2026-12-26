@@ -77,7 +77,7 @@ pub async fn get_context_submenu_payload(
 #[tauri::command]
 pub async fn show_context_submenu(app: AppHandle, input: ShowContextSubmenuInput) -> Result<()> {
     let _task = super::track_operation(&app, "show-context-submenu")?;
-    crate::menu::context_window::show_submenu(&app, input)
+    crate::menu::context_window::show_submenu(&app, input).await
 }
 
 /// Hides the secondary Windows custom context-menu window.

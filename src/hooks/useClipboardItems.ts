@@ -38,6 +38,7 @@ interface FetchRangeOptions {
 export const useClipboardItems = (
   query: ClipboardItemQuery,
   paused = false,
+  selectedId: string | null = null,
 ) => {
   const queryKey = buildQueryKey(query);
   const queryRef = useRef(query);
@@ -1019,6 +1020,48 @@ export const useClipboardItems = (
     }
     if (!pendingRefreshRef.current) void refreshVisibleFiles();
   }, [commitPendingRefresh, paused, refreshVisibleFiles, resetLoadingRanges]);
+
+  useEffect(() => {
+    if (!paused || !cacheValidRef.current || !totalValidRef.current) return;
+
+    const { start, end } = viewRangeRef.current;
+    const total = totalRef.current;
+    // 新视口仍在加载时，旧行是唤醒时唯一可用的画面。
+    if (
+      start >= total ||
+      !isRangeLoaded(loadedIndicesRef.current, {
+        end: Math.min(end, total - 1),
+        start,
+      })
+    )
+      return;
+
+    // 与 loadRange 的预取边界一致，唤醒后重复报告相同视口无需重新取数。
+    const keep = normalizeFetchRange(
+      start - PRELOAD_ROWS,
+      end + PRELOAD_ROWS,
+      total,
+    );
+    if (!keep) return;
+
+    const items = itemsRef.current;
+    const headEnd = Math.max(PAGE_SIZE - 1, getLeadingPinnedEnd(items));
+    let next: Map<number, ClipboardItem> | null = null;
+    for (const [index, item] of items) {
+      if (
+        index <= headEnd ||
+        (index >= keep.start && index <= keep.end) ||
+        index === pointIndexRef.current ||
+        item.id === selectedId
+      )
+        continue;
+
+      next ??= new Map(items);
+      next.delete(index);
+      loadedIndicesRef.current.delete(index);
+    }
+    if (next) commitItems(next);
+  }, [commitItems, paused, selectedId]);
 
   return {
     cacheValid,

@@ -14,14 +14,14 @@ mod descriptor;
 pub use descriptor::{descriptor_for, descriptors};
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::core::events::{WINDOW_BEFORE_DESTROY_EVENT, WINDOW_LIFECYCLE_EVENT};
 use crate::settings::{SettingsStore, Window};
-use tokio::sync::watch;
+use tokio::sync::{watch, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 /// 非剪贴板窗口最短销毁空闲时间，避免用户把窗口设置成近乎瞬时销毁导致重建闪烁。
 const MIN_IDLE_DESTROY_SECS: u64 = 5;
@@ -29,6 +29,8 @@ const MIN_IDLE_DESTROY_SECS: u64 = 5;
 const MAX_IDLE_DESTROY_SECS: u64 = 24 * 60 * 60;
 /// 剪贴板窗口隐藏后进入 dormant 的宽限时间；剪贴板窗口不销毁，只暂停非必要工作。
 const CLIPBOARD_DORMANT_SECS: u64 = 5;
+/// 性能模式让预览和菜单跨短时切换复用，长时间隐藏后仍回收次级窗口。
+const PERFORMANCE_WARM_SECS: u64 = 180;
 /// 销毁前给前端保存草稿 / 申请 keepalive 的时间。
 const BEFORE_DESTROY_DEADLINE_MS: u64 = 500;
 /// keepalive lease 的默认兜底时长。
@@ -74,18 +76,18 @@ fn idle_policy(label: &str, settings: &Window) -> IdlePolicy {
             IdlePolicy::Keep
         };
     }
-    if !settings.lightweight_mode
+    let timeout = u64::from(settings.idle_destroy_seconds)
+        .clamp(MIN_IDLE_DESTROY_SECS, MAX_IDLE_DESTROY_SECS);
+    let keep_warm = !settings.lightweight_mode
         && !matches!(
             label,
             super::PREFERENCE_WINDOW_LABEL | super::ONBOARDING_WINDOW_LABEL
-        )
-    {
-        return IdlePolicy::Keep;
-    }
-    IdlePolicy::Destroy(Duration::from_secs(
-        u64::from(settings.idle_destroy_seconds)
-            .clamp(MIN_IDLE_DESTROY_SECS, MAX_IDLE_DESTROY_SECS),
-    ))
+        );
+    IdlePolicy::Destroy(Duration::from_secs(if keep_warm {
+        timeout.max(PERFORMANCE_WARM_SECS)
+    } else {
+        timeout
+    }))
 }
 
 fn current_policy(app: &AppHandle, label: &str) -> IdlePolicy {
@@ -101,6 +103,9 @@ struct RuntimeState {
     phase: LifecyclePhase,
     policy: IdlePolicy,
     timer: watch::Sender<()>,
+    // 显示共享读锁，最终销毁只尝试写锁，绝不让窗口线程等待后台建窗。
+    show_gate: Arc<RwLock<()>>,
+    destroying: Option<OwnedRwLockWriteGuard<()>>,
     /// 单调递增代次：每次从非可见状态进入 `Visible` 自增。空闲销毁计时器捕获进入
     /// `HiddenWarm` 时的代次，到点若代次已变，说明计时器已过期，直接放弃销毁。
     generation: u64,
@@ -129,6 +134,8 @@ impl RuntimeState {
 
         Self {
             dirty_owners: HashSet::new(),
+            show_gate: Arc::default(),
+            destroying: None,
             generation: 0,
             hidden_at: None,
             keepalive_leases: HashMap::new(),
@@ -163,12 +170,22 @@ impl RuntimeState {
         }
 
         if matches!(phase, LifecyclePhase::Destroyed) {
+            self.destroying = None;
             self.hidden_at = None;
             self.dirty_owners.clear();
             self.keepalive_leases.clear();
         }
 
         self.phase = phase;
+    }
+
+    /// 已有显示请求持有窗口时推迟回收。写锁一直保留至 Tauri 注销旧窗口。
+    fn begin_destroy(&mut self) -> bool {
+        let Ok(guard) = self.show_gate.clone().try_write_owned() else {
+            return false;
+        };
+        self.destroying = Some(guard);
+        true
     }
 
     /// 清理过期 keepalive，返回仍然有效的数量。
@@ -317,8 +334,43 @@ fn manager(app: &AppHandle) -> Option<tauri::State<'_, WindowLifecycleManager>> 
     app.try_state::<WindowLifecycleManager>()
 }
 
+/// 异步打开预览或菜单时，在取句柄前预约显示，直到最后一次原生窗口操作完成。
+/// 已提交的 destroy 可能仍在事件队列中，此时让后台请求等待旧句柄真正注销。
+pub(crate) async fn reserve_show(
+    app: &AppHandle,
+    label: &'static str,
+) -> crate::core::Result<OwnedRwLockReadGuard<()>> {
+    let gate = app.state::<WindowLifecycleManager>().with_states(|states| {
+        states
+            .entry(label.to_owned())
+            .or_insert_with(RuntimeState::new)
+            .show_gate
+            .clone()
+    });
+    tokio::time::timeout(Duration::from_secs(5), gate.read_owned())
+        .await
+        .map_err(|_| anyhow::anyhow!("window destruction timed out: {label}").into())
+}
+
+/// RunEvent 在窗口从注册表移除后到达，此时才能唤醒正在等待同名窗口的显示请求。
+pub(crate) fn on_destroyed(app: &AppHandle, label: &str) {
+    let Some(manager) = manager(app) else { return };
+    if manager.with_states(|states| {
+        states
+            .get(label)
+            .is_some_and(|state| state.destroying.is_some())
+    }) {
+        manager.transition(app, label, LifecyclePhase::Destroyed, "idle-destroy");
+    }
+}
+
 /// 窗口显示成功后记录 `Visible`。
 pub fn on_shown(app: &AppHandle, label: &str) {
+    if label != super::CLIPBOARD_WINDOW_LABEL {
+        if let Some(window) = app.get_webview_window(label) {
+            super::webview_memory::set_idle(&window, false);
+        }
+    }
     if let Some(manager) = manager(app) {
         manager.transition(app, label, LifecyclePhase::Visible, "show");
     }
@@ -408,6 +460,9 @@ pub fn on_ready(app: &AppHandle, label: &str) {
 
         if should_transition {
             manager.transition(app, label, LifecyclePhase::Ready, "ready");
+            if label == super::CLIPBOARD_WINDOW_LABEL {
+                schedule_webview_idle(app, label, Duration::ZERO);
+            }
         } else {
             log::debug!("window ready acknowledged without phase change: {label}");
         }
@@ -594,6 +649,9 @@ fn schedule_hidden(app: &AppHandle, label: &str, generation: u64) {
     }) else {
         return;
     };
+    if policy != IdlePolicy::Dormant {
+        schedule_webview_idle(app, label, elapsed);
+    }
     match policy {
         IdlePolicy::Keep => {}
         IdlePolicy::Dormant => {
@@ -608,6 +666,27 @@ fn schedule_hidden(app: &AppHandle, label: &str, generation: u64) {
         }
         IdlePolicy::Destroy(timeout) => {
             schedule_idle_destroy(app, label, generation, timeout.saturating_sub(elapsed))
+        }
+    }
+}
+
+/// 快速开关不反复收缩工作集。阶段切换会使 timer 失效，执行前还需检查真实窗口。
+fn schedule_webview_idle(app: &AppHandle, label: &str, elapsed: Duration) {
+    let name = label.to_owned();
+    schedule_main_thread_after(
+        app,
+        label,
+        Duration::from_secs(CLIPBOARD_DORMANT_SECS).saturating_sub(elapsed),
+        "reduce hidden WebView memory",
+        move |main| reduce_hidden_webview(&main, &name),
+    );
+}
+
+/// 主线程执行时原生窗口可能已经显示，但生命周期事件仍在队列中。
+fn reduce_hidden_webview(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
+        if matches!(window.is_visible(), Ok(false)) {
+            super::webview_memory::set_idle(&window, true);
         }
     }
 }
@@ -632,6 +711,7 @@ fn try_enter_dormant(app: &AppHandle, label: &str, generation: u64) {
     }
 
     manager.transition(app, label, LifecyclePhase::Dormant, "idle-dormant");
+    reduce_hidden_webview(app, label);
 }
 
 /// 启动一次性空闲销毁计时器。捕获进入隐藏态时的 `generation`，到点回主线程校验后销毁。
@@ -786,7 +866,7 @@ fn finish_destroy_idle(app: &AppHandle, label: &str, generation: u64) {
                 return DestroyCheck::Stale;
             }
 
-            if state.destroy_blocked() {
+            if state.destroy_blocked() || !state.begin_destroy() {
                 DestroyCheck::Protected
             } else {
                 DestroyCheck::Proceed
@@ -822,11 +902,17 @@ fn finish_destroy_idle(app: &AppHandle, label: &str, generation: u64) {
         // destroy 直接释放 WebView，绕过拦截。
         if let Err(err) = window.destroy() {
             log::error!("idle destroy window failed for {label}: {err}");
-            return;
+            manager.with_states(|states| {
+                if let Some(state) = states.get_mut(label) {
+                    state.destroying = None;
+                    state.hidden_at = Some(Instant::now());
+                }
+            });
+            manager.transition(app, label, LifecyclePhase::HiddenWarm, "destroy-failed");
         }
+    } else {
+        on_destroyed(app, label);
     }
-
-    manager.transition(app, label, LifecyclePhase::Destroyed, "idle-destroy");
 }
 
 #[cfg(test)]
@@ -834,7 +920,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modes_keep_frequent_windows_only_in_performance_mode() {
+    fn performance_keeps_main_and_delays_reclaiming_frequent_secondary_windows() {
         use super::super::{
             CLIPBOARD_PREVIEW_WINDOW_LABEL, CLIPBOARD_WINDOW_LABEL, ONBOARDING_WINDOW_LABEL,
             PREFERENCE_WINDOW_LABEL,
@@ -850,20 +936,18 @@ mod tests {
             timeout
         );
         window.lightweight_mode = false;
+        let warm = IdlePolicy::Destroy(Duration::from_secs(180));
         assert_eq!(
             idle_policy(CLIPBOARD_WINDOW_LABEL, &window),
             IdlePolicy::Keep
         );
-        assert_eq!(
-            idle_policy(CLIPBOARD_PREVIEW_WINDOW_LABEL, &window),
-            IdlePolicy::Keep
-        );
+        assert_eq!(idle_policy(CLIPBOARD_PREVIEW_WINDOW_LABEL, &window), warm);
         assert_eq!(
             idle_policy(
                 crate::menu::context_window::CONTEXT_MENU_WINDOW_LABEL,
                 &window
             ),
-            IdlePolicy::Keep
+            warm
         );
         assert_eq!(idle_policy(PREFERENCE_WINDOW_LABEL, &window), timeout);
         assert_eq!(idle_policy(ONBOARDING_WINDOW_LABEL, &window), timeout);
@@ -871,6 +955,18 @@ mod tests {
         assert_eq!(
             idle_policy(PREFERENCE_WINDOW_LABEL, &window),
             IdlePolicy::Destroy(Duration::from_secs(10))
+        );
+        assert_eq!(idle_policy(CLIPBOARD_PREVIEW_WINDOW_LABEL, &window), warm);
+        window.idle_destroy_seconds = 600;
+        assert_eq!(
+            idle_policy(CLIPBOARD_PREVIEW_WINDOW_LABEL, &window),
+            IdlePolicy::Destroy(Duration::from_secs(600))
+        );
+        window.lightweight_mode = true;
+        window.idle_destroy_seconds = 1;
+        assert_eq!(
+            idle_policy(CLIPBOARD_PREVIEW_WINDOW_LABEL, &window),
+            IdlePolicy::Destroy(Duration::from_secs(5))
         );
     }
 
@@ -939,6 +1035,23 @@ mod tests {
             descriptor::RetainPolicy::DestroyWhenIdle
         );
         assert!(descriptor.build.is_some());
+    }
+
+    #[tokio::test]
+    async fn showing_and_destroying_never_share_an_old_handle() {
+        let mut state = RuntimeState::new();
+        state.transition_phase(LifecyclePhase::DestroyPending, Instant::now());
+        let gate = state.show_gate.clone();
+        let show = gate.clone().read_owned().await;
+        let newer = gate.clone().read_owned().await;
+        assert!(!state.begin_destroy());
+        drop(show);
+        assert!(!state.begin_destroy());
+        drop(newer);
+        assert!(state.begin_destroy());
+        assert!(gate.try_read().is_err());
+        state.transition_phase(LifecyclePhase::Destroyed, Instant::now());
+        assert!(gate.try_read().is_ok());
     }
 
     #[test]

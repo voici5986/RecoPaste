@@ -56,6 +56,9 @@ rand = "0.10"
 zeroize = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# 与 Tauri 使用的 WebView2 COM 绑定保持同一套 Windows 接口类型。
+webview2-com = "0.39"
+webview2-windows-core = { package = "windows-core", version = "0.62" }
 winapi = { version = "0.3", features = [
     "winuser",
     "processthreadsapi",

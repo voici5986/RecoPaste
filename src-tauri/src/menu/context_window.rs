@@ -9,6 +9,7 @@
 //!   即 hide（不用轮询）。
 //! - 菜单项点击：前端直接 emit `clipboard://menu-action` 给剪贴板窗口。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tauri::{
@@ -22,7 +23,7 @@ use crate::commands::{
 use crate::core::events::{CONTEXT_MENU_SHOW_EVENT, CONTEXT_SUBMENU_SHOW_EVENT};
 use crate::core::{AppError, Result};
 use crate::settings::Language;
-use crate::window::lifecycle;
+use crate::window::{lifecycle, on_window_thread};
 
 use super::clipboard_item::{
     ClipboardItemMenuRequest, ClipboardMenuAction, ClipboardMenuGroup, ACTION_GROUPS,
@@ -41,6 +42,9 @@ const MENU_PADDING_Y: u32 = 8; // 上下各 4
 const SURFACE_BORDER: u32 = 2;
 const SUBMENU_GAP: u32 = 4;
 
+// 关闭或切换条目会使正在等候销毁、建窗的旧请求失效。
+static ROOT_REQUEST: AtomicU64 = AtomicU64::new(0);
+static SUBMENU_REQUEST: AtomicU64 = AtomicU64::new(0);
 static CONTEXT_BUILD_LOCK: Mutex<()> = Mutex::new(());
 static CONTEXT_MENU_PAYLOAD: LazyLock<Mutex<Option<ContextMenuShowPayload>>> =
     LazyLock::new(|| Mutex::new(None));
@@ -109,12 +113,13 @@ fn build_menu_window(
         .build()
         .map_err(|err| AppError::Other(anyhow::anyhow!("build {label} window: {err}")))?;
 
+    lifecycle::on_hidden(app, label, "menu-create");
     Ok(())
 }
 
 /// 在当前光标处弹出列表项右键菜单。算好 size + position → `set_size`
 /// → `set_position` → emit 数据 → `show`。
-pub(super) fn show_for_clipboard_item(
+pub(super) async fn show_for_clipboard_item(
     app: &AppHandle,
     request: &ClipboardItemMenuRequest,
 ) -> Result<()> {
@@ -139,72 +144,106 @@ pub(super) fn show_for_clipboard_item(
         is_pinned: request.is_pinned,
         groups,
     };
-    set_context_menu_payload(Some(payload.clone()));
-
-    hide_submenu(app);
+    let request_id = ROOT_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
+    let _show = lifecycle::reserve_show(app, CONTEXT_MENU_WINDOW_LABEL).await?;
     build_context_menu_window(app)?;
 
-    let window = app
-        .get_webview_window(CONTEXT_MENU_WINDOW_LABEL)
-        .ok_or_else(|| AppError::Other(anyhow::anyhow!("context-menu window missing")))?;
+    on_window_thread(app, move |app| {
+        if ROOT_REQUEST.load(Ordering::SeqCst) != request_id {
+            return Ok(());
+        }
+        hide_submenu(app);
+        set_context_menu_payload(Some(payload.clone()));
+        let window = app
+            .get_webview_window(CONTEXT_MENU_WINDOW_LABEL)
+            .ok_or_else(|| AppError::Other(anyhow::anyhow!("context-menu window missing")))?;
 
-    let (x, y) = compute_position(&window, width, height)?;
+        let (x, y) = compute_position(&window, width, height)?;
 
-    window
-        .set_size(LogicalSize::new(width as f64, height as f64))
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu set_size: {err}")))?;
-    window
-        .set_position(LogicalPosition::new(x as f64, y as f64))
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu set_position: {err}")))?;
+        window
+            .set_size(LogicalSize::new(width as f64, height as f64))
+            .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu set_size: {err}")))?;
+        window
+            .set_position(LogicalPosition::new(x as f64, y as f64))
+            .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu set_position: {err}")))?;
 
-    window
-        .emit(CONTEXT_MENU_SHOW_EVENT, payload)
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu emit show: {err}")))?;
-    window
-        .show()
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu show: {err}")))?;
-    lifecycle::on_shown(app, CONTEXT_MENU_WINDOW_LABEL);
+        window
+            .emit(CONTEXT_MENU_SHOW_EVENT, payload)
+            .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu emit show: {err}")))?;
+        window
+            .show()
+            .map_err(|err| AppError::Other(anyhow::anyhow!("context-menu show: {err}")))?;
+        lifecycle::on_shown(app, CONTEXT_MENU_WINDOW_LABEL);
 
-    Ok(())
+        Ok(())
+    })
 }
 
 /// 根据一级菜单项矩形显示二级菜单窗口。
-pub fn show_submenu(app: &AppHandle, input: ShowContextSubmenuInput) -> Result<()> {
+pub async fn show_submenu(app: &AppHandle, input: ShowContextSubmenuInput) -> Result<()> {
     if input.groups.is_empty() {
         hide_submenu(app);
 
         return Ok(());
     }
 
-    set_context_submenu_payload(Some(input.clone()));
+    let request_id = SUBMENU_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
+    let _show = lifecycle::reserve_show(app, CONTEXT_SUBMENU_WINDOW_LABEL).await?;
     build_context_submenu_window(app)?;
 
-    let root = app
-        .get_webview_window(CONTEXT_MENU_WINDOW_LABEL)
-        .ok_or_else(|| AppError::Other(anyhow::anyhow!("context-menu window missing")))?;
-    let submenu = app
-        .get_webview_window(CONTEXT_SUBMENU_WINDOW_LABEL)
-        .ok_or_else(|| AppError::Other(anyhow::anyhow!("context-submenu window missing")))?;
+    on_window_thread(app, move |app| {
+        let Some(root) = app.get_webview_window(CONTEXT_MENU_WINDOW_LABEL) else {
+            return Ok(());
+        };
+        if !submenu_is_current(
+            request_id,
+            SUBMENU_REQUEST.load(Ordering::SeqCst),
+            &input.item_id,
+            context_menu_payload()
+                .as_ref()
+                .map(|menu| menu.item_id.as_str()),
+            root.is_visible().unwrap_or(false),
+        ) {
+            return Ok(());
+        }
+        set_context_submenu_payload(Some(input.clone()));
+        let submenu = app
+            .get_webview_window(CONTEXT_SUBMENU_WINDOW_LABEL)
+            .ok_or_else(|| AppError::Other(anyhow::anyhow!("context-submenu window missing")))?;
 
-    let (width, height) = compute_submenu_size(input.groups.len() as u32);
-    let (x, y) = compute_submenu_position(&root, &input.anchor, width, height)?;
+        let (width, height) = compute_submenu_size(input.groups.len() as u32);
+        let (x, y) = compute_submenu_position(&root, &input.anchor, width, height)?;
 
-    submenu
-        .set_size(LogicalSize::new(width as f64, height as f64))
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu set_size: {err}")))?;
-    submenu
-        .set_position(LogicalPosition::new(x as f64, y as f64))
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu set_position: {err}")))?;
+        submenu
+            .set_size(LogicalSize::new(width as f64, height as f64))
+            .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu set_size: {err}")))?;
+        submenu
+            .set_position(LogicalPosition::new(x as f64, y as f64))
+            .map_err(|err| {
+                AppError::Other(anyhow::anyhow!("context-submenu set_position: {err}"))
+            })?;
 
-    submenu
-        .emit(CONTEXT_SUBMENU_SHOW_EVENT, input)
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu emit show: {err}")))?;
-    submenu
-        .show()
-        .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu show: {err}")))?;
-    lifecycle::on_shown(app, CONTEXT_SUBMENU_WINDOW_LABEL);
+        submenu
+            .emit(CONTEXT_SUBMENU_SHOW_EVENT, input)
+            .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu emit show: {err}")))?;
+        submenu
+            .show()
+            .map_err(|err| AppError::Other(anyhow::anyhow!("context-submenu show: {err}")))?;
+        lifecycle::on_shown(app, CONTEXT_SUBMENU_WINDOW_LABEL);
 
-    Ok(())
+        Ok(())
+    })
+}
+
+/// 子菜单建窗期间，父菜单可能已收起、切换条目，或鼠标已移出该菜单项。
+fn submenu_is_current(
+    request: u64,
+    latest: u64,
+    item: &str,
+    root_item: Option<&str>,
+    visible: bool,
+) -> bool {
+    request == latest && visible && root_item == Some(item)
 }
 
 fn build_groups(
@@ -435,6 +474,8 @@ fn set_context_submenu_payload(payload: Option<ShowContextSubmenuInput>) {
 
 /// 隐藏菜单窗。给鼠标钩子 / 剪贴板窗口隐藏等外部触发处用。
 pub fn hide(app: &AppHandle) {
+    ROOT_REQUEST.fetch_add(1, Ordering::SeqCst);
+    SUBMENU_REQUEST.fetch_add(1, Ordering::SeqCst);
     set_context_menu_payload(None);
     set_context_submenu_payload(None);
 
@@ -452,6 +493,7 @@ pub fn hide(app: &AppHandle) {
 
 /// 隐藏二级菜单窗。
 pub fn hide_submenu(app: &AppHandle) {
+    SUBMENU_REQUEST.fetch_add(1, Ordering::SeqCst);
     set_context_submenu_payload(None);
 
     let Some(window) = app.get_webview_window(CONTEXT_SUBMENU_WINDOW_LABEL) else {
@@ -511,6 +553,15 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn stale_submenu_cannot_reopen_after_hide_or_item_change() {
+        assert!(submenu_is_current(7, 7, "a", Some("a"), true));
+        assert!(!submenu_is_current(7, 8, "a", Some("a"), true));
+        assert!(!submenu_is_current(7, 7, "a", Some("b"), true));
+        assert!(!submenu_is_current(7, 7, "a", Some("a"), false));
+        assert!(!submenu_is_current(7, 7, "a", None, true));
     }
 
     #[test]

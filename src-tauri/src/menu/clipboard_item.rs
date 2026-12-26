@@ -178,5 +178,5 @@ pub async fn popup_clipboard_item_menu(
         has_note: input.has_note,
     };
 
-    super::context_window::show_for_clipboard_item(&app, &request)
+    super::context_window::show_for_clipboard_item(&app, &request).await
 }
