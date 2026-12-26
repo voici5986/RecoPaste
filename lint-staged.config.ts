@@ -1,7 +1,7 @@
 import type { Configuration } from "lint-staged";
 
 const config: Configuration = {
-  "**/*.{ts,tsx,js,jsx,json,jsonc,css}": [
+  "**/*.{ts,tsx,js,jsx,json,jsonc,css,html,md}": [
     "biome check --write --no-errors-on-unmatched",
   ],
   "src-tauri/**/*.{rs,toml,lock}": () => {
