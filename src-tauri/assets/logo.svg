@@ -1,0 +1,27 @@
+<svg fill="none" role="img" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <title>RecoPaste</title>
+  <rect fill="#142D45" height="1024" rx="222" width="1024" />
+
+  <path
+    d="M250 268c0-28 22-50 50-50h287l119 119v354c0 28-22 50-50 50H300c-28 0-50-22-50-50V268Z"
+    fill="#31C8B8"
+  />
+  <path d="M587 218v102c0 10 8 18 18 18h101L587 218Z" fill="#1D9F99" />
+
+  <path
+    d="M362 365c0-28 22-50 50-50h235l119 119v309c0 28-22 50-50 50H412c-28 0-50-22-50-50V365Z"
+    fill="#F5F2E9"
+  />
+  <path d="M647 315v102c0 10 8 18 18 18h101L647 315Z" fill="#D9E5DE" />
+
+  <path d="M453 509h196" stroke="#142D45" stroke-linecap="round" stroke-width="40" />
+  <path d="M453 585h132" stroke="#142D45" stroke-linecap="round" stroke-width="40" />
+  <path d="M453 661h105" stroke="#31AFA6" stroke-linecap="round" stroke-width="40" />
+  <path
+    d="M623 661h61m0 0-27-27m27 27-27 27"
+    stroke="#F2A75B"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="34"
+  />
+</svg>

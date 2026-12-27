@@ -1,0 +1,92 @@
+[package]
+name = "RecoPaste"
+version = "0.1.1"
+description = "A local-first clipboard manager for Windows."
+authors = ["voici5986"]
+license = "Apache-2.0"
+repository = "https://github.com/voici5986/RecoPaste"
+readme = "../README.md"
+publish = false
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "reco_paste_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["protocol-asset", "tray-icon", "image-ico"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tauri-plugin-log = "2"
+log = "0.4"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "chrono", "migrate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+blake3 = "1"
+clipboard-rs = "0.3"
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+tokio = { version = "1", features = ["macros", "time"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2.9"
+tauri-plugin-prevent-default = "6"
+auto-launch = "0.6"
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
+file_icon_provider = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+png = "0.18"
+tauri-plugin-os = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+walkdir = "3"
+tempfile = "3"
+argon2 = "0.6"
+chacha20poly1305 = "0.11"
+rand = "0.10"
+zeroize = "1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# 与 Tauri 使用的 WebView2 COM 绑定保持同一套 Windows 接口类型。
+webview2-com = "0.39"
+webview2-windows-core = { package = "windows-core", version = "0.62" }
+winapi = { version = "0.3", features = [
+    "winuser",
+    "processthreadsapi",
+    "handleapi",
+    "winbase",
+    "winnt",
+    "minwindef",
+    "windef",
+] }
+windows-registry = "0.101"
+windows-result = "0.101"
+windows-core = "0.101"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Memory",
+    "Win32_System_DataExchange",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

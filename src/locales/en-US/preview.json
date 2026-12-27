@@ -1,0 +1,66 @@
+{
+  "empty": {
+    "content": "No preview content",
+    "files": "No file paths",
+    "imageMissing": "Image file does not exist",
+    "imageUnavailable": "Image preview unavailable",
+    "noPlainText": "This item has no plain text to preview",
+    "text": "Empty text"
+  },
+  "file": {
+    "folder": "Folder",
+    "item": "File",
+    "missingPath": "Path unavailable",
+    "shownCount": "Showing first {{shown}} of {{total}} items"
+  },
+  "image": {
+    "alt": "Clipboard image preview",
+    "showOriginal": "Load original image"
+  },
+  "meta": {
+    "characters": "{{count}} characters",
+    "contentViewer": "Content Viewer",
+    "filesLoaded": "{{count}} items loaded",
+    "formatFailed": "Formatting failed",
+    "noHighlight": "Highlighting skipped",
+    "redacted": "Sensitive text masked",
+    "sensitive": "Sensitive text shown as plain text",
+    "short": {
+      "characters": "{{count}} chars",
+      "formatFailed": "Format failed",
+      "noHighlight": "No highlight",
+      "tooComplex": "Too complex"
+    },
+    "source": "Clipboard format is {{type}}",
+    "tooComplex": "Layout too complex",
+    "tooLong": "Long text shown as plain text",
+    "unknownSize": "Unknown size"
+  },
+  "textMode": {
+    "auto": "Auto detect",
+    "code": "Code highlighting",
+    "markdown": "Markdown rendering",
+    "plainText": "Plain text",
+    "short": {
+      "auto": "Auto",
+      "code": "Code",
+      "markdown": "MD",
+      "plainText": "Text"
+    }
+  },
+  "textPreviewLabel": "Formatted text preview",
+  "title": {
+    "code": "Code preview",
+    "files": "{{count}} items",
+    "image": "Image preview",
+    "loading": "Loading",
+    "markdown": "Markdown preview",
+    "short": {
+      "code": "Code",
+      "markdown": "Markdown",
+      "plainText": "Text"
+    },
+    "text": "Text preview",
+    "unavailable": "Preview unavailable"
+  }
+}

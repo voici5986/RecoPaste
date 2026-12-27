@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Windows context-menu windows may emit menu actions to the clipboard window.",
+  "identifier": "context-menus",
+  "permissions": ["core:event:allow-emit-to"],
+  "platforms": ["windows"],
+  "windows": ["context-menu", "context-submenu"]
+}

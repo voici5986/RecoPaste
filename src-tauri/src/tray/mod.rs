@@ -1,0 +1,228 @@
+//! 系统托盘：Rust 侧实现。
+//!
+//! - icon 使用 `assets/tray.ico`，作为 Tauri 资源打包。
+//! - 菜单文案做 i18n，跟随 `Appearance.language` 即时切换（见 [`crate::i18n::tray`]）。
+//! - 显隐跟随 `General.tray_icon`；语言或显隐变更后由 `commands/settings.rs` 调用 [`apply`] 同步。
+
+use anyhow::Context;
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem};
+use tauri::path::BaseDirectory;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::clipboard::WatcherPause;
+use crate::core::logging::safe_path_basename;
+use crate::core::Result;
+use crate::i18n::tray as tray_i18n;
+use crate::i18n::tray::Key;
+use crate::settings::{Language, Settings};
+use crate::window::CLIPBOARD_WINDOW_LABEL;
+use crate::window::{self, PREFERENCE_WINDOW_LABEL};
+
+const TRAY_ID: &str = "app-tray";
+const GITHUB_URL: &str = "https://github.com/voici5986/RecoPaste";
+
+const MENU_PREFERENCE: &str = "tray::preference";
+const MENU_TOGGLE_LISTEN: &str = "tray::toggle_listen";
+const MENU_OPEN_SOURCE: &str = "tray::open_source";
+const MENU_RELAUNCH: &str = "tray::relaunch";
+const MENU_EXIT: &str = "tray::exit";
+
+pub fn init(app: &AppHandle, settings: &Settings) -> Result<()> {
+    let lang = settings.appearance.language;
+    let version = app.package_info().version.to_string();
+    let paused = app
+        .try_state::<WatcherPause>()
+        .map(|s| s.is_paused())
+        .unwrap_or(false);
+
+    let icon = load_icon(app)?;
+    let menu = build_menu(app, lang, &version, paused)?;
+
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
+        .icon_templated(icon)
+        .show_menu_on_left_click(false)
+        .tooltip(format!("RecoPaste v{version}"))
+        .menu(&menu)
+        .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
+        .on_tray_icon_event(|tray, event| {
+            // Windows 左键单击显剪贴板窗口。
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle().clone();
+                if let Err(err) = window::show_window(&app, CLIPBOARD_WINDOW_LABEL) {
+                    log::error!("tray left-click show main failed: {err:?}");
+                }
+            }
+        })
+        .build(app)
+        .context("build tray icon failed")?;
+
+    if let Err(err) = tray.set_visible(settings.general.tray_icon) {
+        log::warn!("tray set_visible on init failed: {err}");
+    }
+
+    Ok(())
+}
+
+/// 根据最新 settings 更新菜单和可见性。语言变了就重建菜单；显隐位变了就 set_visible。
+pub fn apply(app: &AppHandle, settings: &Settings) -> Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    let version = app.package_info().version.to_string();
+    let paused = app
+        .try_state::<WatcherPause>()
+        .map(|s| s.is_paused())
+        .unwrap_or(false);
+    let menu = build_menu(app, settings.appearance.language, &version, paused)?;
+    tray.set_menu(Some(menu)).context("tray set_menu failed")?;
+    tray.set_visible(settings.general.tray_icon)
+        .context("tray set_visible failed")?;
+    Ok(())
+}
+
+/// 重建菜单但不动可见性，用于「停止/开启监听」翻转后只刷文案。
+fn rebuild_menu(app: &AppHandle) -> Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    let lang = app
+        .try_state::<crate::settings::SettingsStore>()
+        .map(|s| s.snapshot().appearance.language)
+        .unwrap_or_default();
+    let version = app.package_info().version.to_string();
+    let paused = app
+        .try_state::<WatcherPause>()
+        .map(|s| s.is_paused())
+        .unwrap_or(false);
+    let menu = build_menu(app, lang, &version, paused)?;
+    tray.set_menu(Some(menu)).context("tray set_menu failed")?;
+    Ok(())
+}
+
+fn load_icon(app: &AppHandle) -> Result<Image<'static>> {
+    let relative = "assets/tray.ico";
+    let path = app
+        .path()
+        .resolve(relative, BaseDirectory::Resource)
+        .with_context(|| format!("resolve tray icon resource {relative}"))?;
+    Ok(Image::from_path(&path)
+        .with_context(|| format!("load tray icon from {}", safe_path_basename(&path)))?)
+}
+
+fn build_menu(
+    app: &AppHandle,
+    lang: Language,
+    version: &str,
+    paused: bool,
+) -> Result<Menu<tauri::Wry>> {
+    let preference = MenuItem::with_id(
+        app,
+        MENU_PREFERENCE,
+        tray_i18n::label(lang, Key::Preference),
+        true,
+        None::<&str>,
+    )
+    .context("build preference menu item")?;
+    let toggle_listen = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_LISTEN,
+        tray_i18n::label(
+            lang,
+            if paused {
+                Key::StartListening
+            } else {
+                Key::StopListening
+            },
+        ),
+        true,
+        None::<&str>,
+    )
+    .context("build toggle_listen menu item")?;
+    let open_source = MenuItem::with_id(
+        app,
+        MENU_OPEN_SOURCE,
+        tray_i18n::label(lang, Key::OpenSourceAddress),
+        true,
+        None::<&str>,
+    )
+    .context("build open_source menu item")?;
+    let version_item = MenuItem::with_id(
+        app,
+        "tray::version",
+        format!("{} {}", tray_i18n::label(lang, Key::Version), version),
+        false,
+        None::<&str>,
+    )
+    .context("build version menu item")?;
+    let relaunch = MenuItem::with_id(
+        app,
+        MENU_RELAUNCH,
+        tray_i18n::label(lang, Key::Relaunch),
+        true,
+        None::<&str>,
+    )
+    .context("build relaunch menu item")?;
+    let exit = MenuItem::with_id(
+        app,
+        MENU_EXIT,
+        tray_i18n::label(lang, Key::Exit),
+        true,
+        None::<&str>,
+    )
+    .context("build exit menu item")?;
+    let sep1 = PredefinedMenuItem::separator(app).context("build separator")?;
+    let sep2 = PredefinedMenuItem::separator(app).context("build separator")?;
+
+    MenuBuilder::new(app)
+        .items(&[
+            &preference,
+            &toggle_listen,
+            &sep1,
+            &open_source,
+            &sep2,
+            &version_item,
+            &relaunch,
+            &exit,
+        ])
+        .build()
+        .context("build tray menu")
+        .map_err(Into::into)
+}
+
+fn handle_menu_event(app: &AppHandle, id: &str) {
+    match id {
+        MENU_PREFERENCE => {
+            if let Err(err) = window::show_window(app, PREFERENCE_WINDOW_LABEL) {
+                log::error!("tray open preference failed: {err:?}");
+            }
+        }
+        MENU_TOGGLE_LISTEN => {
+            if let Some(pause) = app.try_state::<WatcherPause>() {
+                let next = !pause.is_paused();
+                pause.set_paused(next);
+                log::info!("clipboard watcher paused = {next}");
+                if let Err(err) = rebuild_menu(app) {
+                    log::warn!("rebuild tray menu after toggle failed: {err}");
+                }
+            }
+        }
+        MENU_OPEN_SOURCE => {
+            if let Err(err) = app.opener().open_url(GITHUB_URL, None::<&str>) {
+                log::error!("tray open url failed: {err:?}");
+            }
+        }
+        MENU_RELAUNCH => {
+            crate::begin_app_shutdown(app, tauri::RESTART_EXIT_CODE);
+        }
+        MENU_EXIT => app.exit(0),
+        _ => {}
+    }
+}

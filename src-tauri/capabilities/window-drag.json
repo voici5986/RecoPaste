@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Allows draggable title regions in the main, preference, and onboarding windows.",
+  "identifier": "window-drag",
+  "permissions": ["core:window:allow-start-dragging"],
+  "windows": ["clipboard", "preference", "onboarding"]
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "assetProtocol": {
+        "enable": true,
+        "scope": {
+          "allow": [],
+          "requireLiteralLeadingDot": true
+        }
+      },
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; form-action 'self'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws:; object-src 'none'; base-uri 'self'; form-action 'self'"
+    },
+    "windows": [
+      {
+        "alwaysOnTop": true,
+        "decorations": false,
+        "focusable": false,
+        "height": 600,
+        "label": "clipboard",
+        "maximizable": false,
+        "minHeight": 600,
+        "minWidth": 360,
+        "skipTaskbar": true,
+        "title": "RecoPaste",
+        "transparent": true,
+        "url": "index.html/#/",
+        "visible": false,
+        "width": 360
+      }
+    ]
+  },
+  "build": {
+    "beforeBuildCommand": "pnpm build",
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist"
+  },
+  "bundle": {
+    "active": true,
+    "copyright": "Copyright 2026 ayangweb and RecoPaste contributors",
+    "createUpdaterArtifacts": false,
+    "fileAssociations": [
+      {
+        "description": "RecoPaste history backup",
+        "ext": ["recopastebak"],
+        "mimeType": "application/vnd.recopaste.backup",
+        "name": "RecoPaste Backup"
+      }
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "license": "Apache-2.0",
+    "licenseFile": "../LICENSE",
+    "resources": ["assets/tray.ico"],
+    "shortDescription": "RecoPaste",
+    "targets": ["nsis"]
+  },
+  "identifier": "com.voici5986.recopaste",
+  "productName": "RecoPaste",
+  "version": "../package.json"
+}

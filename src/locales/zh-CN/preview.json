@@ -1,0 +1,66 @@
+{
+  "empty": {
+    "content": "暂无预览内容",
+    "files": "无文件路径",
+    "imageMissing": "图片文件不存在",
+    "imageUnavailable": "无法生成图片预览",
+    "noPlainText": "这条记录没有可预览的纯文本",
+    "text": "空文本"
+  },
+  "file": {
+    "folder": "文件夹",
+    "item": "文件",
+    "missingPath": "路径已失效",
+    "shownCount": "仅显示前 {{shown}} 项，共 {{total}} 项"
+  },
+  "image": {
+    "alt": "剪贴板图片预览",
+    "showOriginal": "加载原图"
+  },
+  "meta": {
+    "characters": "{{count}} 字符",
+    "contentViewer": "内容预览器",
+    "filesLoaded": "{{count}} 项已加载",
+    "formatFailed": "无法格式化，已显示原文",
+    "noHighlight": "长代码已省略高亮",
+    "redacted": "敏感内容已脱敏",
+    "sensitive": "敏感内容，仅显示原文",
+    "short": {
+      "characters": "{{count}} 字",
+      "formatFailed": "已回退到原文",
+      "noHighlight": "长代码无高亮",
+      "tooComplex": "排版过于复杂"
+    },
+    "source": "剪贴板格式为 {{type}}",
+    "tooComplex": "排版过于复杂，已显示原文",
+    "tooLong": "文本过长，仅显示原文",
+    "unknownSize": "未知尺寸"
+  },
+  "textMode": {
+    "auto": "自动识别",
+    "code": "代码高亮",
+    "markdown": "Markdown 渲染",
+    "plainText": "纯文本",
+    "short": {
+      "auto": "自动",
+      "code": "代码",
+      "markdown": "MD",
+      "plainText": "原文"
+    }
+  },
+  "textPreviewLabel": "格式化文本预览",
+  "title": {
+    "code": "代码预览",
+    "files": "{{count}} 个项目",
+    "image": "图片预览",
+    "loading": "正在加载",
+    "markdown": "Markdown 预览",
+    "short": {
+      "code": "代码",
+      "markdown": "Markdown",
+      "plainText": "原文"
+    },
+    "text": "文本预览",
+    "unavailable": "预览不可用"
+  }
+}
